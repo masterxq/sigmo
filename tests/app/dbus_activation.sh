@@ -4,7 +4,8 @@
 #   1. the launcher path: Activate on org.sigmo.Sigmo starts "sigmo --background" through the service file, then shows
 #      the window;
 #   2. Open (links from the browser) and ActivateAction reach the running instance;
-#   3. the autostart path: "sigmo --background" started directly owns the name, a second start forwards to it.
+#   3. the autostart path: "sigmo --background" started directly owns the name, a second start forwards to it;
+#   4. links are not written to the log.
 #
 # Usage: dbus_activation.sh <sigmo executable> <work directory>
 set -u
@@ -74,6 +75,10 @@ if [ "${1:-}" = "--inner" ]; then
     timeout 15 "$SIGMO" --mock sgnl://signal.me/#p/+490000000000 > "$WORK/second.log" 2>&1 \
         || fail "second start did not end cleanly"
     kill -0 "$first" 2>/dev/null || fail "first instance is gone"
+    wait_log "link received" || fail "the forwarded link did not arrive"
+    # Links carry phone numbers, group keys and captcha tokens: never in the log.
+    grep -q "490000000000" "$LOG" && fail "phone number from a link in the log"
+    grep -q "test-token" "$WORK"/*.log && fail "captcha token in the log"
     kill "$first"
     wait "$first" 2>/dev/null
     echo "PASS"

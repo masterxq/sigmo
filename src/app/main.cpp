@@ -61,7 +61,8 @@ void handleUrls(const QStringList &urls, SigmoApi *api, Application *app)
         } else if (scheme == u"sgnl") {
             // Group invite links and contact links: shown in the window; the UI decides what to do with them.
             app->showWindow();
-            qCInfo(lcMain) << "signal link received:" << url;
+            // Only where the link points: the rest carries phone numbers or group keys and invite passwords.
+            qCInfo(lcMain) << "signal link received for" << QUrl(url).host();
         }
     }
 }
