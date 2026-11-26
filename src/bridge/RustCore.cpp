@@ -124,7 +124,16 @@ QJsonValue RustCore::query(const QJsonObject &q)
         qCWarning(lcCore) << "query answer is no JSON:" << q.value(u"q").toString() << error.errorString();
         return {};
     }
-    return doc.object().value(u"v");
+    const QJsonValue value = doc.object().value(u"v");
+    // Failed queries answer {"error": "..."}; callers expect null for "nothing there".
+    if (value.isObject()) {
+        const QJsonObject o = value.toObject();
+        if (o.size() == 1 && o.contains(u"error")) {
+            qCWarning(lcCore) << "query failed:" << q.value(u"q").toString() << o.value(u"error").toString();
+            return QJsonValue(QJsonValue::Null);
+        }
+    }
+    return value;
 }
 
 void RustCore::shutdown()
