@@ -1,0 +1,1382 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Timeline database (`sigmo.db`): threads, messages, reactions, edits, receipts, drafts, unread counters,
+//! contacts and the outgoing queue. Synchronous (rusqlite on the shared SQLCipher build), so the same code
+//! serves the core thread (writer) and the query path (separate read-only connection, WAL).
+
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
+use serde_json::{json, Value};
+
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS threads (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    avatar TEXT NOT NULL DEFAULT '',
+    last_ts INTEGER NOT NULL DEFAULT 0,
+    last_snippet TEXT NOT NULL DEFAULT '',
+    last_author TEXT NOT NULL DEFAULT '',
+    unread INTEGER NOT NULL DEFAULT 0,
+    muted_until INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0,
+    draft TEXT NOT NULL DEFAULT '',
+    blocked INTEGER NOT NULL DEFAULT 0,
+    left_group INTEGER NOT NULL DEFAULT 0,
+    member_count INTEGER NOT NULL DEFAULT 0,
+    expire_timer INTEGER NOT NULL DEFAULT 0,
+    master_key BLOB,
+    revision INTEGER NOT NULL DEFAULT 0,
+    description TEXT NOT NULL DEFAULT '',
+    members TEXT NOT NULL DEFAULT '[]',
+    pending TEXT NOT NULL DEFAULT '[]',
+    invite_link TEXT NOT NULL DEFAULT '',
+    i_am_admin INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY,
+    thread TEXT NOT NULL,
+    author TEXT NOT NULL,
+    outgoing INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    ts_server INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    edited INTEGER NOT NULL DEFAULT 0,
+    edit_ts INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'text',
+    quote_author TEXT,
+    quote_ts INTEGER,
+    quote_body TEXT,
+    attachments TEXT NOT NULL DEFAULT '[]',
+    expires_in INTEGER NOT NULL DEFAULT 0,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    local_id TEXT NOT NULL DEFAULT '',
+    UNIQUE (author, ts)
+);
+CREATE INDEX IF NOT EXISTS messages_thread_ts ON messages (thread, ts, id);
+CREATE TABLE IF NOT EXISTS reactions (
+    message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    author TEXT NOT NULL,
+    emoji TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    PRIMARY KEY (message_id, author)
+);
+CREATE TABLE IF NOT EXISTS edits (
+    message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    ts INTEGER NOT NULL,
+    body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS receipts (
+    message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    recipient TEXT NOT NULL,
+    status TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    PRIMARY KEY (message_id, recipient)
+);
+CREATE TABLE IF NOT EXISTS contacts (
+    aci TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    profile_name TEXT NOT NULL DEFAULT '',
+    number TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    avatar TEXT NOT NULL DEFAULT '',
+    blocked INTEGER NOT NULL DEFAULT 0,
+    identity_key BLOB,
+    verified INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    thread TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    message_id INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created INTEGER NOT NULL
+);
+"#;
+
+/// Status order for outgoing messages; receipts only move it forward.
+fn status_rank(s: &str) -> i32 {
+    match s {
+        "pending" => 0,
+        "sent" => 1,
+        "delivered" => 2,
+        "read" => 3,
+        _ => -1,
+    }
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn apply_key(conn: &Connection, key: &str) -> Result<()> {
+    if !key.is_empty() {
+        conn.pragma_update(None, "key", key)?;
+    }
+    // Fails with "file is not a database" when the key is wrong.
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
+        .context("cannot open timeline database (wrong key?)")?;
+    Ok(())
+}
+
+/// A message to insert.
+#[derive(Debug, Clone, Default)]
+pub struct NewMessage {
+    pub thread: String,
+    pub author: String,
+    pub outgoing: bool,
+    pub ts: i64,
+    pub ts_server: i64,
+    pub status: String,
+    pub body: String,
+    pub kind: String,
+    pub quote: Option<(String, i64, String)>,
+    pub attachments: Vec<Value>,
+    pub expires_in: i64,
+    pub read: bool,
+    pub local_id: String,
+}
+
+/// An entry of the outgoing queue.
+#[derive(Debug, Clone)]
+pub struct OutboxItem {
+    pub id: i64,
+    pub kind: String,
+    pub thread: String,
+    pub payload: Value,
+    pub message_id: Option<i64>,
+    pub attempts: i64,
+}
+
+/// Read access, shared by the writer and the read-only query connection.
+pub struct Reader {
+    conn: Connection,
+}
+
+/// Writer used by the core thread.
+pub struct Timeline {
+    conn: Connection,
+    self_aci: String,
+}
+
+impl Reader {
+    pub fn open(path: &Path, key: &str) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        apply_key(&conn, key)?;
+        conn.busy_timeout(std::time::Duration::from_millis(500))?;
+        Ok(Self { conn })
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Answers a query object `{"q": ...}` as defined in the interface description.
+    pub fn query(&self, q: &Value) -> Result<Value> {
+        query(&self.conn, q)
+    }
+}
+
+impl Timeline {
+    pub fn open(path: &Path, key: &str) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        apply_key(&conn, key)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.execute_batch(SCHEMA)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        let self_aci = kv_get(&conn, "aci")?.unwrap_or_default();
+        Ok(Self { conn, self_aci })
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn self_aci(&self) -> &str {
+        &self.self_aci
+    }
+
+    pub fn set_self_aci(&mut self, aci: &str) -> Result<()> {
+        self.kv_set("aci", aci)?;
+        self.self_aci = aci.to_owned();
+        Ok(())
+    }
+
+    pub fn query(&self, q: &Value) -> Result<Value> {
+        query(&self.conn, q)
+    }
+
+    pub fn kv_get(&self, k: &str) -> Result<Option<String>> {
+        kv_get(&self.conn, k)
+    }
+
+    pub fn kv_set(&self, k: &str, v: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT (k) DO UPDATE SET v = excluded.v",
+            params![k, v],
+        )?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------------------------------------- threads
+
+    /// Creates the thread if missing. Returns true when it was created.
+    pub fn ensure_thread(&self, id: &str, kind: &str, title: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO threads (id, kind, title) VALUES (?1, ?2, ?3)",
+            params![id, kind, title],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn thread_exists(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT 1 FROM threads WHERE id = ?1", [id], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    pub fn set_thread_field(&self, id: &str, field: ThreadField, value: rusqlite::types::Value) -> Result<()> {
+        let sql = format!("UPDATE threads SET {} = ?2 WHERE id = ?1", field.column());
+        self.conn.execute(&sql, params![id, value])?;
+        Ok(())
+    }
+
+    pub fn thread_master_key(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row("SELECT master_key FROM threads WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .flatten())
+    }
+
+    pub fn thread_muted(&self, id: &str, now: i64) -> Result<bool> {
+        let m: Option<i64> = self
+            .conn
+            .query_row("SELECT muted_until FROM threads WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        Ok(matches!(m, Some(-1)) || m.is_some_and(|m| m > now))
+    }
+
+    pub fn thread_json(&self, id: &str) -> Result<Option<Value>> {
+        thread_json(&self.conn, id)
+    }
+
+    /// Recomputes last activity, snippet and unread counter of a thread.
+    pub fn refresh_thread(&self, id: &str) -> Result<()> {
+        let last: Option<(i64, String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT ts, body, author, attachments FROM messages
+                 WHERE thread = ?1 AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT 1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let (ts, snippet, author) = match last {
+            Some((ts, body, author, atts)) => (ts, snippet_of(&body, &atts), author),
+            None => (0, String::new(), String::new()),
+        };
+        self.conn.execute(
+            "UPDATE threads SET
+                last_ts = MAX(?2, CASE WHEN ?2 = 0 THEN 0 ELSE last_ts END),
+                last_snippet = ?3, last_author = ?4,
+                unread = (SELECT COUNT(*) FROM messages
+                          WHERE thread = ?1 AND outgoing = 0 AND is_read = 0 AND deleted = 0 AND kind = 'text')
+             WHERE id = ?1",
+            params![id, ts, snippet, author],
+        )?;
+        Ok(())
+    }
+
+    /// Sum of unread messages over all threads that are not muted.
+    pub fn unread_total(&self) -> Result<i64> {
+        unread_total(&self.conn, now_ms())
+    }
+
+    /// Removes a thread and its history.
+    pub fn delete_thread(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM messages WHERE thread = ?1", [id])?;
+        self.conn.execute("DELETE FROM outbox WHERE thread = ?1", [id])?;
+        self.conn.execute("DELETE FROM threads WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    // --------------------------------------------------------------------------------------------- messages
+
+    /// Inserts a message. Returns None when (author, ts) already exists.
+    pub fn insert_message(&self, m: &NewMessage) -> Result<Option<i64>> {
+        let (qa, qt, qb) = match &m.quote {
+            Some((a, t, b)) => (Some(a.as_str()), Some(*t), Some(b.as_str())),
+            None => (None, None, None),
+        };
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO messages
+             (thread, author, outgoing, ts, ts_server, status, body, kind, quote_author, quote_ts, quote_body,
+              attachments, expires_in, is_read, local_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                m.thread,
+                m.author,
+                m.outgoing,
+                m.ts,
+                m.ts_server,
+                m.status,
+                m.body,
+                if m.kind.is_empty() { "text" } else { m.kind.as_str() },
+                qa,
+                qt,
+                qb,
+                Value::Array(m.attachments.clone()).to_string(),
+                m.expires_in,
+                m.read || m.outgoing,
+                m.local_id,
+            ],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "UPDATE threads SET last_ts = MAX(last_ts, ?2), archived = CASE WHEN ?3 THEN archived ELSE 0 END
+             WHERE id = ?1",
+            params![m.thread, m.ts, m.outgoing],
+        )?;
+        self.refresh_thread(&m.thread)?;
+        Ok(Some(id))
+    }
+
+    pub fn find_message(&self, author: &str, ts: i64) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, thread FROM messages WHERE author = ?1 AND ts = ?2",
+                params![author, ts],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn message_json(&self, id: i64) -> Result<Option<Value>> {
+        message_json(&self.conn, id)
+    }
+
+    pub fn message_thread(&self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT thread FROM messages WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Author and timestamp of a message (its Signal identity).
+    pub fn message_ref(&self, id: i64) -> Result<Option<(String, i64)>> {
+        Ok(self
+            .conn
+            .query_row("SELECT author, ts FROM messages WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    }
+
+    /// Sets or removes a reaction. Returns the target message id when it is known.
+    pub fn apply_reaction(
+        &self,
+        target_author: &str,
+        target_ts: i64,
+        reactor: &str,
+        emoji: &str,
+        remove: bool,
+        ts: i64,
+    ) -> Result<Option<i64>> {
+        let Some((id, _)) = self.find_message(target_author, target_ts)? else {
+            return Ok(None);
+        };
+        if remove {
+            self.conn.execute(
+                "DELETE FROM reactions WHERE message_id = ?1 AND author = ?2 AND (emoji = ?3 OR ?3 = '')",
+                params![id, reactor, emoji],
+            )?;
+        } else {
+            // One reaction per author; a newer one replaces the older.
+            self.conn.execute(
+                "INSERT INTO reactions (message_id, author, emoji, ts) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (message_id, author) DO UPDATE SET emoji = excluded.emoji, ts = excluded.ts
+                 WHERE excluded.ts >= reactions.ts",
+                params![id, reactor, emoji, ts],
+            )?;
+        }
+        Ok(Some(id))
+    }
+
+    /// Applies an edit by the original author. Returns the message id when applied.
+    pub fn apply_edit(&self, author: &str, target_ts: i64, body: &str, edit_ts: i64) -> Result<Option<i64>> {
+        let Some((id, _)) = self.find_message(author, target_ts)? else {
+            return Ok(None);
+        };
+        let (deleted, prev_edit_ts): (bool, i64) = self.conn.query_row(
+            "SELECT deleted, edit_ts FROM messages WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if deleted || edit_ts < prev_edit_ts {
+            return Ok(None);
+        }
+        self.conn.execute(
+            "INSERT INTO edits (message_id, ts, body) SELECT id, CASE WHEN edit_ts = 0 THEN ts ELSE edit_ts END, body
+             FROM messages WHERE id = ?1",
+            [id],
+        )?;
+        self.conn.execute(
+            "UPDATE messages SET body = ?2, edited = 1, edit_ts = ?3 WHERE id = ?1",
+            params![id, body, edit_ts],
+        )?;
+        let thread = self.message_thread(id)?.unwrap_or_default();
+        self.refresh_thread(&thread)?;
+        Ok(Some(id))
+    }
+
+    /// Marks a message as deleted for everyone (only by its author).
+    pub fn apply_remote_delete(&self, author: &str, target_ts: i64) -> Result<Option<i64>> {
+        let Some((id, thread)) = self.find_message(author, target_ts)? else {
+            return Ok(None);
+        };
+        self.conn.execute(
+            "UPDATE messages SET deleted = 1, body = '', attachments = '[]', quote_author = NULL, quote_ts = NULL,
+             quote_body = NULL, is_read = 1 WHERE id = ?1",
+            [id],
+        )?;
+        self.conn.execute("DELETE FROM reactions WHERE message_id = ?1", [id])?;
+        self.conn.execute("DELETE FROM edits WHERE message_id = ?1", [id])?;
+        self.refresh_thread(&thread)?;
+        Ok(Some(id))
+    }
+
+    /// Removes a message locally. Returns its thread.
+    pub fn delete_local(&self, id: i64) -> Result<Option<String>> {
+        let thread = self.message_thread(id)?;
+        if let Some(t) = &thread {
+            self.conn.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+            self.refresh_thread(t)?;
+        }
+        Ok(thread)
+    }
+
+    pub fn set_status(&self, id: i64, status: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE messages SET status = ?2 WHERE id = ?1", params![id, status])?;
+        Ok(())
+    }
+
+    pub fn set_ts_server(&self, id: i64, ts_server: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE messages SET ts_server = ?2 WHERE id = ?1", params![id, ts_server])?;
+        Ok(())
+    }
+
+    pub fn set_attachments(&self, id: i64, attachments: &[Value]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET attachments = ?2 WHERE id = ?1",
+            params![id, Value::Array(attachments.to_vec()).to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Raw attachment list including private fields (pointer).
+    pub fn attachments_raw(&self, id: i64) -> Result<Vec<Value>> {
+        let s: Option<String> = self
+            .conn
+            .query_row("SELECT attachments FROM messages WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        Ok(s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
+    }
+
+    /// Applies a delivery or read receipt from `recipient` for our messages sent at `timestamps`.
+    /// Returns the ids whose visible status changed.
+    pub fn apply_receipt(&self, recipient: &str, timestamps: &[i64], status: &str, ts: i64) -> Result<Vec<i64>> {
+        let mut changed = Vec::new();
+        for &t in timestamps {
+            let Some((id, _)) = self.find_message(&self.self_aci, t)? else {
+                continue;
+            };
+            self.conn.execute(
+                "INSERT INTO receipts (message_id, recipient, status, ts) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (message_id, recipient) DO UPDATE SET status = excluded.status, ts = excluded.ts
+                 WHERE excluded.status = 'read' OR receipts.status <> 'read'",
+                params![id, recipient, status, ts],
+            )?;
+            let cur: String = self
+                .conn
+                .query_row("SELECT status FROM messages WHERE id = ?1", [id], |r| r.get(0))?;
+            if status_rank(status) > status_rank(&cur) {
+                self.set_status(id, status)?;
+                changed.push(id);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Marks incoming messages of a thread up to `up_to_ts` as read.
+    /// Returns (author, ts) of the newly read messages, for read receipts.
+    pub fn mark_read(&self, thread: &str, up_to_ts: i64) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT author, ts FROM messages
+             WHERE thread = ?1 AND outgoing = 0 AND is_read = 0 AND ts <= ?2 ORDER BY ts",
+        )?;
+        let refs = stmt
+            .query_map(params![thread, up_to_ts], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<(String, i64)>, _>>()?;
+        self.conn.execute(
+            "UPDATE messages SET is_read = 1 WHERE thread = ?1 AND outgoing = 0 AND is_read = 0 AND ts <= ?2",
+            params![thread, up_to_ts],
+        )?;
+        self.refresh_thread(thread)?;
+        Ok(refs)
+    }
+
+    /// Marks messages read that were read on another device. Returns the affected threads.
+    pub fn mark_read_refs(&self, refs: &[(String, i64)]) -> Result<Vec<String>> {
+        let mut threads = Vec::new();
+        for (author, ts) in refs {
+            if let Some((id, thread)) = self.find_message(author, *ts)? {
+                // Reading a message implies the older ones in the thread are read as well.
+                let n = self.conn.execute(
+                    "UPDATE messages SET is_read = 1
+                     WHERE thread = ?1 AND outgoing = 0 AND is_read = 0
+                       AND ts <= (SELECT ts FROM messages WHERE id = ?2)",
+                    params![thread, id],
+                )?;
+                if n > 0 && !threads.contains(&thread) {
+                    threads.push(thread);
+                }
+            }
+        }
+        for t in &threads {
+            self.refresh_thread(t)?;
+        }
+        Ok(threads)
+    }
+
+    /// Records the expiry timer of a thread.
+    pub fn set_expire_timer(&self, thread: &str, seconds: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE threads SET expire_timer = ?2 WHERE id = ?1", params![thread, seconds])?;
+        Ok(())
+    }
+
+    /// Deletes messages whose timer ran out. Returns (thread, id) pairs.
+    pub fn expire_messages(&self, now: i64) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT thread, id FROM messages
+             WHERE expires_in > 0 AND is_read = 1 AND (CASE WHEN ts_server > 0 THEN ts_server ELSE ts END)
+                   + expires_in * 1000 <= ?1",
+        )?;
+        let rows = stmt
+            .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<(String, i64)>, _>>()?;
+        for (thread, id) in &rows {
+            self.conn.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+            self.refresh_thread(thread)?;
+        }
+        Ok(rows)
+    }
+
+    // --------------------------------------------------------------------------------------------- contacts
+
+    /// Updates known fields of a contact; empty strings keep the stored value.
+    pub fn upsert_contact(&self, aci: &str, name: &str, profile_name: &str, number: &str, username: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "INSERT INTO contacts (aci, name, profile_name, number, username) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (aci) DO UPDATE SET
+                name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE name END,
+                profile_name = CASE WHEN excluded.profile_name <> '' THEN excluded.profile_name ELSE profile_name END,
+                number = CASE WHEN excluded.number <> '' THEN excluded.number ELSE number END,
+                username = CASE WHEN excluded.username <> '' THEN excluded.username ELSE username END
+             WHERE excluded.name <> name OR excluded.profile_name <> profile_name
+                OR excluded.number <> number OR excluded.username <> username",
+            params![aci, name, profile_name, number, username],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn set_contact_avatar(&self, aci: &str, path: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO contacts (aci, avatar) VALUES (?1, ?2) ON CONFLICT (aci) DO UPDATE SET avatar = excluded.avatar",
+            params![aci, path],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_contact_blocked(&self, aci: &str, blocked: bool) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO contacts (aci, blocked) VALUES (?1, ?2) ON CONFLICT (aci) DO UPDATE SET blocked = excluded.blocked",
+            params![aci, blocked],
+        )?;
+        Ok(())
+    }
+
+    pub fn contact_blocked(&self, aci: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT blocked FROM contacts WHERE aci = ?1", [aci], |r| r.get(0))
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Stores an identity key. Returns true when a different key was known before (identity change).
+    pub fn set_identity(&self, aci: &str, key: &[u8]) -> Result<bool> {
+        let old: Option<Option<Vec<u8>>> = self
+            .conn
+            .query_row("SELECT identity_key FROM contacts WHERE aci = ?1", [aci], |r| r.get(0))
+            .optional()?;
+        let changed = matches!(&old, Some(Some(k)) if k.as_slice() != key);
+        self.conn.execute(
+            "INSERT INTO contacts (aci, identity_key) VALUES (?1, ?2)
+             ON CONFLICT (aci) DO UPDATE SET identity_key = excluded.identity_key,
+                verified = CASE WHEN identity_key IS excluded.identity_key THEN verified ELSE 0 END",
+            params![aci, key],
+        )?;
+        Ok(changed)
+    }
+
+    pub fn set_verified(&self, aci: &str, verified: bool) -> Result<()> {
+        self.conn
+            .execute("UPDATE contacts SET verified = ?2 WHERE aci = ?1", params![aci, verified])?;
+        Ok(())
+    }
+
+    /// Display name: contact name, profile name, number, or the ACI.
+    pub fn display_name(&self, aci: &str) -> Result<String> {
+        display_name(&self.conn, aci)
+    }
+
+    /// Updates the title of a contact thread from the contact's display name.
+    pub fn refresh_contact_thread_title(&self, aci: &str) -> Result<Option<String>> {
+        let id = format!("c:{aci}");
+        if !self.thread_exists(&id)? {
+            return Ok(None);
+        }
+        let name = self.display_name(aci)?;
+        let avatar: String = self
+            .conn
+            .query_row("SELECT avatar FROM contacts WHERE aci = ?1", [aci], |r| r.get(0))
+            .optional()?
+            .unwrap_or_default();
+        let blocked = self.contact_blocked(aci)?;
+        self.conn.execute(
+            "UPDATE threads SET title = ?2, avatar = ?3, blocked = ?4 WHERE id = ?1",
+            params![id, name, avatar, blocked],
+        )?;
+        Ok(Some(id))
+    }
+
+    // ----------------------------------------------------------------------------------------------- outbox
+
+    pub fn outbox_push(&self, kind: &str, thread: &str, payload: &Value, message_id: Option<i64>) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO outbox (kind, thread, payload, message_id, created) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![kind, thread, payload.to_string(), message_id, now_ms()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// All queued items in insertion order.
+    pub fn outbox_items(&self) -> Result<Vec<OutboxItem>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, kind, thread, payload, message_id, attempts FROM outbox ORDER BY id")?;
+        let items = stmt
+            .query_map([], |r| {
+                let payload: String = r.get(3)?;
+                Ok(OutboxItem {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    thread: r.get(2)?,
+                    payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+                    message_id: r.get(4)?,
+                    attempts: r.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(items)
+    }
+
+    pub fn outbox_len(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get(0))?)
+    }
+
+    pub fn outbox_done(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Records a failed attempt; returns the attempt count.
+    pub fn outbox_failed(&self, id: i64, error: &str) -> Result<i64> {
+        self.conn.execute(
+            "UPDATE outbox SET attempts = attempts + 1, last_error = ?2 WHERE id = ?1",
+            params![id, error],
+        )?;
+        Ok(self
+            .conn
+            .query_row("SELECT attempts FROM outbox WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0))
+    }
+}
+
+/// Thread columns that may be set directly.
+#[derive(Debug, Clone, Copy)]
+pub enum ThreadField {
+    Title,
+    Avatar,
+    Muted,
+    Archived,
+    Draft,
+    Blocked,
+    Left,
+    MemberCount,
+    MasterKey,
+    Revision,
+    Description,
+    Members,
+    Pending,
+    InviteLink,
+    IAmAdmin,
+}
+
+impl ThreadField {
+    fn column(self) -> &'static str {
+        match self {
+            ThreadField::Title => "title",
+            ThreadField::Avatar => "avatar",
+            ThreadField::Muted => "muted_until",
+            ThreadField::Archived => "archived",
+            ThreadField::Draft => "draft",
+            ThreadField::Blocked => "blocked",
+            ThreadField::Left => "left_group",
+            ThreadField::MemberCount => "member_count",
+            ThreadField::MasterKey => "master_key",
+            ThreadField::Revision => "revision",
+            ThreadField::Description => "description",
+            ThreadField::Members => "members",
+            ThreadField::Pending => "pending",
+            ThreadField::InviteLink => "invite_link",
+            ThreadField::IAmAdmin => "i_am_admin",
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------- read side
+
+fn kv_get(conn: &Connection, k: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT v FROM kv WHERE k = ?1", [k], |r| r.get(0))
+        .optional()?)
+}
+
+fn snippet_of(body: &str, attachments: &str) -> String {
+    if !body.is_empty() {
+        return body.chars().take(200).collect();
+    }
+    let atts: Vec<Value> = serde_json::from_str(attachments).unwrap_or_default();
+    atts.first()
+        .map(|a| {
+            let name = a["name"].as_str().unwrap_or_default();
+            if name.is_empty() {
+                a["mime"].as_str().unwrap_or_default().to_owned()
+            } else {
+                name.to_owned()
+            }
+        })
+        .unwrap_or_default()
+}
+
+fn unread_total(conn: &Connection, now: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(unread), 0) FROM threads WHERE muted_until <> -1 AND muted_until <= ?1",
+        [now],
+        |r| r.get(0),
+    )?)
+}
+
+fn display_name(conn: &Connection, aci: &str) -> Result<String> {
+    let row: Option<(String, String, String, String)> = conn
+        .query_row(
+            "SELECT name, profile_name, number, username FROM contacts WHERE aci = ?1",
+            [aci],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((n, _, _, _)) if !n.is_empty() => n,
+        Some((_, p, _, _)) if !p.is_empty() => p,
+        Some((_, _, num, _)) if !num.is_empty() => num,
+        Some((_, _, _, u)) if !u.is_empty() => u,
+        _ => aci.to_owned(),
+    })
+}
+
+const THREAD_COLS: &str = "id, kind, title, avatar, last_ts, last_snippet, last_author, unread, muted_until, archived,
+    draft, blocked, left_group, member_count";
+
+fn thread_from_row(r: &Row) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": r.get::<_, String>(0)?,
+        "kind": r.get::<_, String>(1)?,
+        "title": r.get::<_, String>(2)?,
+        "avatar": r.get::<_, String>(3)?,
+        "last_ts": r.get::<_, i64>(4)?,
+        "last_snippet": r.get::<_, String>(5)?,
+        "last_author": r.get::<_, String>(6)?,
+        "unread": r.get::<_, i64>(7)?,
+        "muted_until": r.get::<_, i64>(8)?,
+        "archived": r.get::<_, bool>(9)?,
+        "draft": r.get::<_, String>(10)?,
+        "typing": [],
+        "blocked": r.get::<_, bool>(11)?,
+        "left": r.get::<_, bool>(12)?,
+        "member_count": r.get::<_, i64>(13)?,
+    }))
+}
+
+pub fn thread_json(conn: &Connection, id: &str) -> Result<Option<Value>> {
+    let sql = format!("SELECT {THREAD_COLS} FROM threads WHERE id = ?1");
+    Ok(conn.query_row(&sql, [id], thread_from_row).optional()?)
+}
+
+fn threads_json(conn: &Connection, archived: bool) -> Result<Value> {
+    let sql = format!("SELECT {THREAD_COLS} FROM threads WHERE archived = ?1 ORDER BY last_ts DESC, id");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map([archived], thread_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Value::Array(rows))
+}
+
+const MSG_COLS: &str = "id, thread, author, outgoing, ts, ts_server, status, body, edited, deleted, kind,
+    quote_author, quote_ts, quote_body, attachments, expires_in";
+
+fn message_from_row(conn: &Connection, self_aci: &str, r: &Row) -> Result<Value> {
+    let id: i64 = r.get(0)?;
+    let author: String = r.get(2)?;
+    let outgoing: bool = r.get(3)?;
+    let quote = match (r.get::<_, Option<String>>(11)?, r.get::<_, Option<i64>>(12)?) {
+        (Some(qa), Some(qt)) => json!({
+            "author": qa,
+            "author_name": display_name(conn, &qa)?,
+            "ts": qt,
+            "body": r.get::<_, Option<String>>(13)?.unwrap_or_default(),
+        }),
+        _ => Value::Null,
+    };
+    let atts: String = r.get(14)?;
+    let atts: Vec<Value> = serde_json::from_str(&atts).unwrap_or_default();
+    let atts: Vec<Value> = atts.into_iter().map(public_attachment).collect();
+
+    let mut reactions: Vec<Value> = Vec::new();
+    let mut stmt = conn.prepare("SELECT emoji, author FROM reactions WHERE message_id = ?1 ORDER BY ts")?;
+    let mut rows = stmt.query([id])?;
+    while let Some(row) = rows.next()? {
+        let emoji: String = row.get(0)?;
+        let who: String = row.get(1)?;
+        if let Some(e) = reactions.iter_mut().find(|e| e["emoji"] == emoji.as_str()) {
+            e["count"] = json!(e["count"].as_i64().unwrap_or(0) + 1);
+            if who == self_aci {
+                e["mine"] = json!(true);
+            }
+            e["authors"].as_array_mut().expect("array").push(json!(who));
+        } else {
+            reactions.push(json!({"emoji": emoji, "count": 1, "mine": who == self_aci, "authors": [who]}));
+        }
+    }
+
+    Ok(json!({
+        "id": id,
+        "thread": r.get::<_, String>(1)?,
+        "author_name": if outgoing { String::new() } else { display_name(conn, &author)? },
+        "author": author,
+        "outgoing": outgoing,
+        "ts": r.get::<_, i64>(4)?,
+        "ts_server": r.get::<_, i64>(5)?,
+        "status": r.get::<_, String>(6)?,
+        "body": r.get::<_, String>(7)?,
+        "edited": r.get::<_, bool>(8)?,
+        "deleted": r.get::<_, bool>(9)?,
+        "kind": r.get::<_, String>(10)?,
+        "quote": quote,
+        "reactions": reactions,
+        "attachments": atts,
+        "expires_in": r.get::<_, i64>(15)?,
+    }))
+}
+
+/// Strips private fields (the encrypted pointer) from an attachment entry.
+fn public_attachment(mut a: Value) -> Value {
+    if let Some(o) = a.as_object_mut() {
+        o.retain(|k, _| !k.starts_with('_'));
+    }
+    a
+}
+
+pub fn message_json(conn: &Connection, id: i64) -> Result<Option<Value>> {
+    let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
+    let sql = format!("SELECT {MSG_COLS} FROM messages WHERE id = ?1");
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query([id])?;
+    match rows.next()? {
+        Some(r) => Ok(Some(message_from_row(conn, &self_aci, r)?)),
+        None => Ok(None),
+    }
+}
+
+fn messages_json(conn: &Connection, thread: &str, before_id: Option<i64>, limit: i64) -> Result<Value> {
+    let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
+    let limit = if limit <= 0 { 50 } else { limit.min(500) };
+    let mut out = Vec::new();
+    match before_id {
+        Some(b) => {
+            let sql = format!(
+                "SELECT {MSG_COLS} FROM messages m WHERE thread = ?1 AND
+                 (ts, id) < (SELECT ts, id FROM messages WHERE id = ?2) ORDER BY ts DESC, id DESC LIMIT ?3"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let mut rows = stmt.query(params![thread, b, limit])?;
+            while let Some(r) = rows.next()? {
+                out.push(message_from_row(conn, &self_aci, r)?);
+            }
+        }
+        None => {
+            let sql = format!("SELECT {MSG_COLS} FROM messages WHERE thread = ?1 ORDER BY ts DESC, id DESC LIMIT ?2");
+            let mut stmt = conn.prepare(&sql)?;
+            let mut rows = stmt.query(params![thread, limit])?;
+            while let Some(r) = rows.next()? {
+                out.push(message_from_row(conn, &self_aci, r)?);
+            }
+        }
+    }
+    out.reverse();
+    Ok(Value::Array(out))
+}
+
+fn contacts_json(conn: &Connection, filter: &str) -> Result<Value> {
+    let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
+    let mut stmt = conn.prepare(
+        "SELECT aci, name, profile_name, number, username, avatar, blocked FROM contacts
+         WHERE aci <> ?1 AND (name <> '' OR profile_name <> '' OR number <> '' OR username <> '')
+         ORDER BY CASE WHEN name <> '' THEN name WHEN profile_name <> '' THEN profile_name ELSE number END COLLATE NOCASE",
+    )?;
+    let f = filter.to_lowercase();
+    let rows = stmt
+        .query_map([self_aci], |r| {
+            let name: String = r.get(1)?;
+            let profile: String = r.get(2)?;
+            let number: String = r.get(3)?;
+            let username: String = r.get(4)?;
+            let display = if !name.is_empty() {
+                name
+            } else if !profile.is_empty() {
+                profile
+            } else {
+                number.clone()
+            };
+            Ok(json!({
+                "aci": r.get::<_, String>(0)?,
+                "name": display,
+                "number": number,
+                "username": username,
+                "avatar": r.get::<_, String>(5)?,
+                "blocked": r.get::<_, bool>(6)?,
+            }))
+        })?
+        .filter_map(|r| r.ok())
+        .filter(|c| {
+            f.is_empty()
+                || ["name", "number", "username"]
+                    .iter()
+                    .any(|k| c[*k].as_str().unwrap_or_default().to_lowercase().contains(&f))
+        })
+        .collect();
+    Ok(Value::Array(rows))
+}
+
+fn account_json(conn: &Connection) -> Result<Value> {
+    let get = |k: &str| -> Result<String> { Ok(kv_get(conn, k)?.unwrap_or_default()) };
+    let state = get("state")?;
+    Ok(json!({
+        "ev": "account_state",
+        "state": if state.is_empty() { "unregistered".to_owned() } else { state },
+        "number": get("number")?,
+        "aci": get("aci")?,
+        "device_id": get("device_id")?.parse::<i64>().unwrap_or(0),
+        "primary": get("primary")? == "1",
+    }))
+}
+
+fn profile_json(conn: &Connection) -> Result<Value> {
+    let get = |k: &str| -> Result<String> { Ok(kv_get(conn, k)?.unwrap_or_default()) };
+    Ok(json!({
+        "given_name": get("profile.given_name")?,
+        "family_name": get("profile.family_name")?,
+        "about": get("profile.about")?,
+        "avatar": get("profile.avatar")?,
+        "number": get("number")?,
+        "username": get("profile.username")?,
+    }))
+}
+
+fn group_json(conn: &Connection, id: &str) -> Result<Value> {
+    let row = conn
+        .query_row(
+            "SELECT title, description, avatar, members, pending, invite_link, i_am_admin FROM threads
+             WHERE id = ?1 AND kind = 'group'",
+            [id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, bool>(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((title, description, avatar, members, pending, invite_link, admin)) = row else {
+        return Ok(Value::Null);
+    };
+    let mut members: Vec<Value> = serde_json::from_str(&members).unwrap_or_default();
+    for m in &mut members {
+        let aci = m["aci"].as_str().unwrap_or_default().to_owned();
+        m["name"] = json!(display_name(conn, &aci)?);
+    }
+    let mut pending: Vec<Value> = serde_json::from_str(&pending).unwrap_or_default();
+    for m in &mut pending {
+        let aci = m["aci"].as_str().unwrap_or_default().to_owned();
+        m["name"] = json!(display_name(conn, &aci)?);
+    }
+    Ok(json!({
+        "thread": id,
+        "title": title,
+        "description": description,
+        "avatar": avatar,
+        "members": members,
+        "pending": pending,
+        "invite_link": invite_link,
+        "i_am_admin": admin,
+    }))
+}
+
+fn identity_json(conn: &Connection, aci: &str) -> Result<Value> {
+    let row: Option<(Option<Vec<u8>>, bool)> = conn
+        .query_row("SELECT identity_key, verified FROM contacts WHERE aci = ?1", [aci], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let (theirs, verified) = row.unwrap_or((None, false));
+    let own_key = kv_get(conn, "identity_key")?.and_then(|h| hex::decode(h).ok());
+    let own_aci = kv_get(conn, "aci")?.unwrap_or_default();
+    let safety_number = match (own_key, theirs) {
+        (Some(own), Some(theirs)) => crate::identity::safety_number(&own_aci, &own, aci, &theirs).unwrap_or_default(),
+        _ => String::new(),
+    };
+    Ok(json!({"safety_number": safety_number, "verified": verified}))
+}
+
+/// Dispatches a read-only query.
+pub fn query(conn: &Connection, q: &Value) -> Result<Value> {
+    let s = |k: &str| q[k].as_str().unwrap_or_default();
+    match s("q") {
+        "account" => account_json(conn),
+        "threads" => threads_json(conn, q["archived"].as_bool().unwrap_or(false)),
+        "thread" => Ok(thread_json(conn, s("thread"))?.unwrap_or(Value::Null)),
+        "messages" => messages_json(
+            conn,
+            s("thread"),
+            q["before_id"].as_i64().filter(|b| *b > 0),
+            q["limit"].as_i64().unwrap_or(50),
+        ),
+        "message" => Ok(message_json(conn, q["id"].as_i64().unwrap_or(0))?.unwrap_or(Value::Null)),
+        "contacts" => contacts_json(conn, s("filter")),
+        "profile" => profile_json(conn),
+        "group" => group_json(conn, s("group")),
+        "identity" => identity_json(conn, s("aci")),
+        "unread_total" => Ok(json!(unread_total(conn, now_ms())?)),
+        other => anyhow::bail!("unknown query: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ME: &str = "11111111-1111-1111-1111-111111111111";
+    const BOB: &str = "22222222-2222-2222-2222-222222222222";
+
+    fn db() -> (tempfile::TempDir, Timeline) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = Timeline::open(&dir.path().join("sigmo.db"), "test-key").unwrap();
+        t.set_self_aci(ME).unwrap();
+        t.ensure_thread(&format!("c:{BOB}"), "contact", "Bob").unwrap();
+        (dir, t)
+    }
+
+    fn incoming(t: &Timeline, ts: i64, body: &str) -> i64 {
+        t.insert_message(&NewMessage {
+            thread: format!("c:{BOB}"),
+            author: BOB.into(),
+            ts,
+            status: "received".into(),
+            body: body.into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap()
+    }
+
+    fn outgoing(t: &Timeline, ts: i64, body: &str) -> i64 {
+        t.insert_message(&NewMessage {
+            thread: format!("c:{BOB}"),
+            author: ME.into(),
+            outgoing: true,
+            ts,
+            status: "pending".into(),
+            body: body.into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn encrypted_database_needs_key() {
+        let (dir, t) = db();
+        incoming(&t, 1000, "hi");
+        drop(t);
+        let path = dir.path().join("sigmo.db");
+        assert!(Timeline::open(&path, "wrong").is_err());
+        assert!(Reader::open(&path, "").is_err());
+        let r = Reader::open(&path, "test-key").unwrap();
+        let msgs = r.query(&json!({"q": "messages", "thread": format!("c:{BOB}")})).unwrap();
+        assert_eq!(msgs[0]["body"], "hi");
+    }
+
+    #[test]
+    fn duplicates_are_ignored_and_unread_counts() {
+        let (_d, t) = db();
+        incoming(&t, 1000, "a");
+        assert!(t
+            .insert_message(&NewMessage {
+                thread: format!("c:{BOB}"),
+                author: BOB.into(),
+                ts: 1000,
+                status: "received".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_none());
+        incoming(&t, 2000, "b");
+        outgoing(&t, 3000, "c");
+        let th = t.thread_json(&format!("c:{BOB}")).unwrap().unwrap();
+        assert_eq!(th["unread"], 2);
+        assert_eq!(th["last_ts"], 3000);
+        assert_eq!(th["last_snippet"], "c");
+        assert_eq!(t.unread_total().unwrap(), 2);
+
+        let read = t.mark_read(&format!("c:{BOB}"), 1500).unwrap();
+        assert_eq!(read, vec![(BOB.to_owned(), 1000)]);
+        assert_eq!(t.unread_total().unwrap(), 1);
+
+        // Read on another device: the referenced message and older ones.
+        let threads = t.mark_read_refs(&[(BOB.to_owned(), 2000)]).unwrap();
+        assert_eq!(threads, vec![format!("c:{BOB}")]);
+        assert_eq!(t.unread_total().unwrap(), 0);
+    }
+
+    #[test]
+    fn muted_threads_do_not_count() {
+        let (_d, t) = db();
+        incoming(&t, 1000, "a");
+        t.set_thread_field(&format!("c:{BOB}"), ThreadField::Muted, (-1i64).into()).unwrap();
+        assert_eq!(t.unread_total().unwrap(), 0);
+        assert!(t.thread_muted(&format!("c:{BOB}"), now_ms()).unwrap());
+        t.set_thread_field(&format!("c:{BOB}"), ThreadField::Muted, 0i64.into()).unwrap();
+        assert_eq!(t.unread_total().unwrap(), 1);
+    }
+
+    #[test]
+    fn reactions_set_replace_remove() {
+        let (_d, t) = db();
+        let id = incoming(&t, 1000, "a");
+        assert_eq!(t.apply_reaction(BOB, 1000, ME, "👍", false, 1).unwrap(), Some(id));
+        t.apply_reaction(BOB, 1000, BOB, "👍", false, 2).unwrap();
+        let m = t.message_json(id).unwrap().unwrap();
+        assert_eq!(m["reactions"][0]["count"], 2);
+        assert_eq!(m["reactions"][0]["mine"], true);
+
+        // Replacing my reaction.
+        t.apply_reaction(BOB, 1000, ME, "❤️", false, 3).unwrap();
+        let m = t.message_json(id).unwrap().unwrap();
+        assert_eq!(m["reactions"].as_array().unwrap().len(), 2);
+        // An older reaction does not override a newer one.
+        t.apply_reaction(BOB, 1000, ME, "😂", false, 2).unwrap();
+        let m = t.message_json(id).unwrap().unwrap();
+        assert!(m["reactions"].as_array().unwrap().iter().any(|r| r["emoji"] == "❤️"));
+
+        t.apply_reaction(BOB, 1000, ME, "❤️", true, 4).unwrap();
+        let m = t.message_json(id).unwrap().unwrap();
+        assert_eq!(m["reactions"].as_array().unwrap().len(), 1);
+        assert_eq!(m["reactions"][0]["mine"], false);
+
+        // Unknown target.
+        assert_eq!(t.apply_reaction(BOB, 9999, ME, "👍", false, 5).unwrap(), None);
+    }
+
+    #[test]
+    fn edits_only_by_author_and_in_order() {
+        let (_d, t) = db();
+        let id = incoming(&t, 1000, "helo");
+        assert_eq!(t.apply_edit(ME, 1000, "hijack", 2000).unwrap(), None);
+        assert_eq!(t.apply_edit(BOB, 1000, "hello", 2000).unwrap(), Some(id));
+        // A late, older edit is ignored.
+        assert_eq!(t.apply_edit(BOB, 1000, "helo again", 1500).unwrap(), None);
+        let m = t.message_json(id).unwrap().unwrap();
+        assert_eq!(m["body"], "hello");
+        assert_eq!(m["edited"], true);
+        let history: i64 = t
+            .conn()
+            .query_row("SELECT COUNT(*) FROM edits WHERE message_id = ?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(history, 1);
+    }
+
+    #[test]
+    fn remote_delete_and_local_delete() {
+        let (_d, t) = db();
+        let a = incoming(&t, 1000, "secret");
+        let b = incoming(&t, 2000, "keep");
+        t.apply_reaction(BOB, 1000, ME, "👍", false, 1).unwrap();
+        assert_eq!(t.apply_remote_delete(BOB, 1000).unwrap(), Some(a));
+        let m = t.message_json(a).unwrap().unwrap();
+        assert_eq!(m["deleted"], true);
+        assert_eq!(m["body"], "");
+        assert_eq!(m["reactions"].as_array().unwrap().len(), 0);
+        // Deleted messages cannot be edited.
+        assert_eq!(t.apply_edit(BOB, 1000, "x", 3000).unwrap(), None);
+        assert_eq!(t.unread_total().unwrap(), 1);
+
+        assert_eq!(t.delete_local(b).unwrap(), Some(format!("c:{BOB}")));
+        assert!(t.message_json(b).unwrap().is_none());
+        let th = t.thread_json(&format!("c:{BOB}")).unwrap().unwrap();
+        assert_eq!(th["unread"], 0);
+        assert_eq!(th["last_snippet"], "");
+    }
+
+    #[test]
+    fn receipts_move_status_forward() {
+        let (_d, t) = db();
+        let id = outgoing(&t, 1000, "out");
+        t.set_status(id, "sent").unwrap();
+        assert_eq!(t.apply_receipt(BOB, &[1000], "read", 5).unwrap(), vec![id]);
+        // A late delivery receipt does not downgrade.
+        assert!(t.apply_receipt(BOB, &[1000], "delivered", 6).unwrap().is_empty());
+        assert_eq!(t.message_json(id).unwrap().unwrap()["status"], "read");
+    }
+
+    #[test]
+    fn paging_returns_oldest_first() {
+        let (_d, t) = db();
+        let ids: Vec<i64> = (1..=5).map(|i| incoming(&t, i * 1000, &format!("m{i}"))).collect();
+        let r = t
+            .query(&json!({"q": "messages", "thread": format!("c:{BOB}"), "limit": 2}))
+            .unwrap();
+        assert_eq!(r[0]["body"], "m4");
+        assert_eq!(r[1]["body"], "m5");
+        let r = t
+            .query(&json!({"q": "messages", "thread": format!("c:{BOB}"), "limit": 2, "before_id": ids[3]}))
+            .unwrap();
+        assert_eq!(r[0]["body"], "m2");
+        assert_eq!(r[1]["body"], "m3");
+    }
+
+    #[test]
+    fn outbox_queue() {
+        let (_d, t) = db();
+        let id = outgoing(&t, 1000, "out");
+        let q = t.outbox_push("message", &format!("c:{BOB}"), &json!({"ts": 1000}), Some(id)).unwrap();
+        t.outbox_push("receipt", &format!("c:{BOB}"), &json!({}), None).unwrap();
+        let items = t.outbox_items().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].kind, "message");
+        assert_eq!(items[0].payload["ts"], 1000);
+        assert_eq!(t.outbox_failed(q, "network").unwrap(), 1);
+        assert_eq!(t.outbox_failed(q, "network").unwrap(), 2);
+        t.outbox_done(q).unwrap();
+        assert_eq!(t.outbox_len().unwrap(), 1);
+    }
+
+    #[test]
+    fn contacts_names_and_identity() {
+        let (_d, t) = db();
+        assert_eq!(t.display_name(BOB).unwrap(), BOB);
+        t.upsert_contact(BOB, "", "Bobby", "+491234", "").unwrap();
+        assert_eq!(t.display_name(BOB).unwrap(), "Bobby");
+        t.upsert_contact(BOB, "Bob B.", "", "", "").unwrap();
+        assert_eq!(t.display_name(BOB).unwrap(), "Bob B.");
+        assert_eq!(t.refresh_contact_thread_title(BOB).unwrap(), Some(format!("c:{BOB}")));
+        assert_eq!(t.thread_json(&format!("c:{BOB}")).unwrap().unwrap()["title"], "Bob B.");
+        let c = t.query(&json!({"q": "contacts", "filter": "bob"})).unwrap();
+        assert_eq!(c.as_array().unwrap().len(), 1);
+
+        assert!(!t.set_identity(BOB, &[1, 2, 3]).unwrap());
+        t.set_verified(BOB, true).unwrap();
+        assert!(!t.set_identity(BOB, &[1, 2, 3]).unwrap());
+        assert!(t.set_identity(BOB, &[4, 5, 6]).unwrap());
+        let v: bool = t
+            .conn()
+            .query_row("SELECT verified FROM contacts WHERE aci = ?1", [BOB], |r| r.get(0))
+            .unwrap();
+        assert!(!v, "a new identity key resets verification");
+    }
+
+    #[test]
+    fn quotes_and_attachments_in_json() {
+        let (_d, t) = db();
+        incoming(&t, 1000, "original");
+        let id = t
+            .insert_message(&NewMessage {
+                thread: format!("c:{BOB}"),
+                author: ME.into(),
+                outgoing: true,
+                ts: 2000,
+                status: "pending".into(),
+                body: "reply".into(),
+                quote: Some((BOB.into(), 1000, "original".into())),
+                attachments: vec![json!({"index": 0, "mime": "image/png", "_pointer": "abc", "state": "remote"})],
+                ..Default::default()
+            })
+            .unwrap()
+            .unwrap();
+        let m = t.message_json(id).unwrap().unwrap();
+        assert_eq!(m["quote"]["ts"], 1000);
+        assert_eq!(m["quote"]["author"], BOB);
+        assert!(m["attachments"][0].get("_pointer").is_none());
+        assert_eq!(t.attachments_raw(id).unwrap()[0]["_pointer"], "abc");
+    }
+}

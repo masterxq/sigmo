@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[workspace]
+members = ["sigmo-core", "sigmo-ffi", "sigmo-cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+rust-version = "1.94"
+
+[workspace.dependencies]
+# presage and libsignal-service must match: presage pins libsignal-service itself.
+presage = { git = "https://github.com/whisperfish/presage", rev = "17337b09ccfcbf8f07a752bb8d1047758e470611", features = ["cdsi"] }
+presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "17337b09ccfcbf8f07a752bb8d1047758e470611", features = ["cdsi"] }
+sigmo-core = { path = "sigmo-core" }
+
+anyhow = "1"
+futures = "0.3"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.48", features = ["rt", "sync", "time", "macros"] }
+tracing = "0.1"
+
+# unoptimized ML-KEM can stack-overflow when decrypting PQXDH prekey messages
+[profile.dev.package.libcrux-ml-kem]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+# Same SQLCipher-capable libsqlite3-sys as presage, so the presage store and the timeline database share one copy.
+[patch.crates-io]
+libsqlite3-sys = { git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
