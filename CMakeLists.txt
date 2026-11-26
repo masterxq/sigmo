@@ -13,16 +13,26 @@ include(KDECMakeSettings)
 include(KDECompilerSettings NO_POLICY_SCOPE)
 include(ECMQmlModule)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Quick Qml QuickControls2 DBus Network Svg Concurrent Test)
-find_package(KF6 6.10 REQUIRED COMPONENTS Kirigami Notifications StatusNotifierItem I18n CoreAddons DBusAddons
-             Config WindowSystem)
-find_package(KF6 6.10 COMPONENTS People Contacts Prison)
-find_package(KF6KirigamiAddons 1.4 REQUIRED)
-find_package(QCoro6 REQUIRED COMPONENTS Core DBus)
-find_package(KUnifiedPush)
+include(FeatureSummary)
 
 option(SIGMO_WITH_RUST_CORE "Build and link the Rust core (off: MockCore only, for UI work)" ON)
 option(BUILD_TESTING "Build tests" ON)
+
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Quick Qml QuickControls2 DBus Network Svg Concurrent)
+if(BUILD_TESTING)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
+endif()
+find_package(KF6 6.10 REQUIRED COMPONENTS Kirigami Notifications StatusNotifierItem I18n CoreAddons DBusAddons
+             Config WindowSystem)
+# Phone book access (optional, read only).
+find_package(KF6 6.10 COMPONENTS People)
+set_package_properties(KF6People PROPERTIES TYPE RECOMMENDED PURPOSE "Names and photos from the phone book")
+find_package(KF6KirigamiAddons 1.4 REQUIRED)
+if(COMMAND qt_policy)
+    # Extra qmldir files for QML subdirectories (components/, pages/).
+    qt_policy(SET QTP0004 NEW)
+endif()
+# Runtime-only QML modules (not linked): org.kde.prison for QR codes, QtMultimedia for voice messages.
 
 # Common interface every C++ part links against (CoreBackend, shared helpers).
 add_library(sigmo_common INTERFACE)
@@ -42,3 +52,5 @@ if(BUILD_TESTING)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+feature_summary(WHAT ALL INCLUDE_QUIET_PACKAGES FATAL_ON_MISSING_REQUIRED_PACKAGES)
