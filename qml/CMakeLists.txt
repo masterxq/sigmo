@@ -3,6 +3,8 @@
 # Q_IMPORT_QML_PLUGIN(org_sigmo_uiPlugin) and load engine.loadFromModule("org.sigmo.ui", "Main").
 # The C++ side (module org.sigmo.models) must be registered first via SigmoModels::initialize().
 set_source_files_properties(components/Style.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+# Imported by path ("../js/Emoji.js"), not as a module type; no qmldir entry.
+set_source_files_properties(js/Emoji.js PROPERTIES QT_QML_SKIP_QMLDIR_ENTRY TRUE)
 set_source_files_properties(${CMAKE_SOURCE_DIR}/data/icons/org.sigmo.Sigmo.svg PROPERTIES QT_RESOURCE_ALIAS images/sigmo.svg)
 
 qt_add_library(sigmo_qml STATIC)

@@ -2,3 +2,6 @@
 /core/target/
 *.user
 .cache/
+
+# Editor backups
+*~
