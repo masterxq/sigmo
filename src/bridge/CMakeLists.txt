@@ -6,3 +6,9 @@ add_library(sigmo_bridge STATIC
     DatabaseKey.cpp DatabaseKey.h
 )
 target_link_libraries(sigmo_bridge PUBLIC sigmo_common Qt6::Core PRIVATE qt6keychain)
+
+if(SIGMO_WITH_RUST_CORE)
+    target_sources(sigmo_bridge PRIVATE RustCore.cpp RustCore.h)
+    target_link_libraries(sigmo_bridge PUBLIC sigmo_core)
+    target_compile_definitions(sigmo_bridge PUBLIC SIGMO_WITH_RUST_CORE)
+endif()

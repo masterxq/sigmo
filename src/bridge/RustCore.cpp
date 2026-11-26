@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "RustCore.h"
+
+#include "sigmo/event_sink.h"
+#include "sigmo_core/lib.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLoggingCategory>
+#include <QMetaObject>
+
+#include <mutex>
+
+Q_LOGGING_CATEGORY(lcCore, "sigmo.core")
+
+// Lets the core thread reach the RustCore object as long as it exists. The core thread can outlive RustCore when
+// shutdown() runs into its time limit, so the pointer is cleared under the mutex before RustCore goes away.
+struct RustCore::Relay {
+    std::mutex mutex;
+    RustCore *target = nullptr;
+};
+
+struct RustCore::Handle {
+    rust::Box<sigmo::ffi::CoreHandle> core;
+};
+
+namespace
+{
+class Sink : public sigmo::ffi::EventSink
+{
+public:
+    explicit Sink(std::shared_ptr<RustCore::Relay> relay)
+        : m_relay(std::move(relay))
+    {
+    }
+
+    void deliver(rust::Str json) const override
+    {
+        QByteArray copy(json.data(), qsizetype(json.size()));
+        std::lock_guard lock(m_relay->mutex);
+        if (RustCore *target = m_relay->target) {
+            QMetaObject::invokeMethod(
+                target,
+                [target, copy = std::move(copy)] {
+                    target->handleEvent(copy);
+                },
+                Qt::QueuedConnection);
+        }
+    }
+
+private:
+    std::shared_ptr<RustCore::Relay> m_relay;
+};
+
+QByteArray toJson(const QJsonObject &o)
+{
+    return QJsonDocument(o).toJson(QJsonDocument::Compact);
+}
+}
+
+RustCore::RustCore(QObject *parent)
+    : CoreBackend(parent)
+    , m_relay(std::make_shared<Relay>())
+{
+    m_relay->target = this;
+}
+
+RustCore::~RustCore()
+{
+    shutdown();
+    std::lock_guard lock(m_relay->mutex);
+    m_relay->target = nullptr;
+}
+
+QString RustCore::start(const QString &dataDir, const QString &dbKey)
+{
+    if (m_handle) {
+        return {};
+    }
+    const QByteArray dir = dataDir.toUtf8();
+    const QByteArray key = dbKey.toUtf8();
+    try {
+        auto core = sigmo::ffi::sigmo_core_start(rust::Str(dir.constData(), dir.size()),
+                                                 rust::Str(key.constData(), key.size()),
+                                                 std::make_unique<Sink>(m_relay));
+        m_handle = std::make_unique<Handle>(Handle{std::move(core)});
+    } catch (const rust::Error &e) {
+        qCWarning(lcCore) << "core start failed:" << e.what();
+        return QString::fromUtf8(e.what());
+    }
+    return {};
+}
+
+bool RustCore::isRunning() const
+{
+    return bool(m_handle);
+}
+
+qint64 RustCore::command(const QJsonObject &cmd)
+{
+    if (!m_handle) {
+        qCWarning(lcCore) << "command while core is not running:" << cmd.value(u"cmd").toString();
+        return 0;
+    }
+    const QByteArray json = toJson(cmd);
+    return qint64(m_handle->core->command(rust::Str(json.constData(), json.size())));
+}
+
+QJsonValue RustCore::query(const QJsonObject &q)
+{
+    if (!m_handle) {
+        return {};
+    }
+    const QByteArray json = toJson(q);
+    const rust::String answer = m_handle->core->query(rust::Str(json.constData(), json.size()));
+    QJsonParseError error;
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(answer.data(), qsizetype(answer.size())), &error);
+    if (error.error != QJsonParseError::NoError) {
+        qCWarning(lcCore) << "query answer is no JSON:" << q.value(u"q").toString() << error.errorString();
+        return {};
+    }
+    if (doc.isArray()) {
+        return doc.array();
+    }
+    return doc.object();
+}
+
+void RustCore::shutdown()
+{
+    if (m_handle) {
+        m_handle->core->shutdown();
+        m_handle.reset();
+    }
+}
+
+void RustCore::handleEvent(const QByteArray &json)
+{
+    QJsonParseError error;
+    const QJsonObject event = QJsonDocument::fromJson(json, &error).object();
+    if (error.error != QJsonParseError::NoError) {
+        qCWarning(lcCore) << "event is no JSON:" << error.errorString();
+        return;
+    }
+    Q_EMIT this->event(event.value(u"ev").toString(), event);
+}
