@@ -47,7 +47,7 @@ fn require_registered(core: &Core) -> Result<()> {
 }
 
 /// Next free timestamp for our own messages ((author, ts) identifies a message).
-fn own_timestamp(core: &Core) -> i64 {
+pub(crate) fn own_timestamp(core: &Core) -> i64 {
     let db = core.db.borrow();
     let me = db.self_aci().to_owned();
     let mut ts = now_ms();
@@ -65,24 +65,70 @@ fn queue(core: &Core, kind: &str, thread: &str, payload: Value, message_id: Opti
 
 // ---------------------------------------------------------------------------------------------------- commands
 
+/// An attachment of the `send` command or of a queued message: a path, or `{path, voice_note}`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OutgoingFile {
+    pub path: String,
+    pub voice_note: bool,
+}
+
+pub(crate) fn outgoing_files(v: &Value) -> Vec<OutgoingFile> {
+    v.as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|a| match a {
+            Value::String(p) => Some(OutgoingFile { path: p.clone(), voice_note: false }),
+            Value::Object(o) => Some(OutgoingFile {
+                path: o.get("path")?.as_str()?.to_owned(),
+                voice_note: o.get("voice_note").and_then(Value::as_bool).unwrap_or(false),
+            }),
+            _ => None,
+        })
+        .filter(|f| !f.path.is_empty())
+        .collect()
+}
+
+/// Creates the thread of an outgoing action if needed (groups must exist).
+fn ensure_own_thread(core: &Core, thread: &str, tref: &ThreadRef) -> Result<()> {
+    let db = core.db.borrow();
+    if db.thread_exists(thread)? {
+        return Ok(());
+    }
+    let kind = match tref {
+        ThreadRef::Contact(_) => "contact",
+        ThreadRef::Group(_) => bail!("unknown group"),
+        ThreadRef::SelfNote => "self",
+    };
+    db.ensure_thread(thread, kind, "")?;
+    if let ThreadRef::Contact(u) = tref {
+        db.refresh_contact_thread_title(&u.to_string())?;
+    }
+    Ok(())
+}
+
 pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     require_registered(core)?;
     let (thread, tref) = thread_arg(cmd)?;
     let body = s(cmd, "body").to_owned();
-    let files: Vec<String> = cmd["attachments"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect())
-        .unwrap_or_default();
+    let files = outgoing_files(&cmd["attachments"]);
     if body.trim().is_empty() && files.is_empty() {
         bail!("empty message");
     }
     let mut attachments = Vec::new();
-    for (i, path) in files.iter().enumerate() {
+    for (i, f) in files.iter().enumerate() {
+        let path = &f.path;
         let meta = std::fs::metadata(path).with_context(|| format!("cannot read {path}"))?;
         let mime = mime_guess::from_path(path).first_or_octet_stream().to_string();
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        attachments.push(json!({"index": i, "mime": mime, "file": path, "thumb": "", "width": 0, "height": 0,
-            "size": meta.len(), "name": name, "state": "ready"}));
+        let mut a = json!({"index": i, "mime": mime, "file": path, "thumb": "", "width": 0, "height": 0,
+            "size": meta.len(), "name": name, "voice_note": f.voice_note, "state": "ready"});
+        if mime.starts_with("audio/") {
+            if let Some(ms) = crate::audio::file_duration_ms(path) {
+                a["duration_ms"] = json!(ms);
+            }
+        }
+        attachments.push(a);
     }
     let quote = match (cmd["quote"]["author"].as_str(), cmd["quote"]["ts"].as_i64()) {
         (Some(a), Some(t)) => {
@@ -104,22 +150,9 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         .conn()
         .query_row("SELECT expire_timer FROM threads WHERE id = ?1", [&thread], |r| r.get(0))
         .unwrap_or(0);
+    ensure_own_thread(core, &thread, &tref)?;
     let id = {
         let db = core.db.borrow();
-        let kind = match tref {
-            ThreadRef::Contact(_) => "contact",
-            ThreadRef::Group(_) => "group",
-            ThreadRef::SelfNote => "self",
-        };
-        if !db.thread_exists(&thread)? {
-            if kind == "group" {
-                bail!("unknown group");
-            }
-            db.ensure_thread(&thread, kind, "")?;
-            if let ThreadRef::Contact(u) = &tref {
-                db.refresh_contact_thread_title(&u.to_string())?;
-            }
-        }
         let me = db.self_aci().to_owned();
         let id = db.insert_message(&NewMessage {
             thread: thread.clone(),
@@ -145,7 +178,7 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         "ts": ts,
         "body": body,
         "quote": quote.map(|(a, t, b)| json!({"author": a, "ts": t, "body": b})),
-        "attachments": files,
+        "attachments": files.iter().map(|f| json!({"path": f.path, "voice_note": f.voice_note})).collect::<Vec<_>>(),
         "expires_in": expires_in,
     });
     queue(core, "message", &thread, payload, Some(id))?;
@@ -278,6 +311,42 @@ pub async fn typing(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     Ok(json!({"sent": true}))
 }
 
+/// `thread_set_expiry {thread, seconds}`: disappearing messages for a chat (0 = off). One-to-one chats and the
+/// note to self get a timer update message through the queue; groups change their group state on the server.
+pub async fn thread_set_expiry(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    require_registered(core)?;
+    let (thread, tref) = thread_arg(cmd)?;
+    let seconds = cmd["seconds"].as_i64().ok_or_else(|| anyhow!("missing seconds"))?;
+    let seconds = u32::try_from(seconds).map_err(|_| anyhow!("invalid seconds: {seconds}"))?;
+    if let ThreadRef::Group(_) = tref {
+        return crate::groups::set_expiry(core, &thread, seconds).await;
+    }
+    ensure_own_thread(core, &thread, &tref)?;
+    let ts = own_timestamp(core);
+    let (id, version) = {
+        let db = core.db.borrow();
+        let version = db.change_expire_timer(&thread, i64::from(seconds))?;
+        let id = db
+            .insert_message(&NewMessage {
+                thread: thread.clone(),
+                author: db.self_aci().to_owned(),
+                outgoing: true,
+                ts,
+                status: "pending".into(),
+                body: format!("expire_timer:{seconds}"),
+                kind: "system".into(),
+                read: true,
+                ..Default::default()
+            })?
+            .ok_or_else(|| anyhow!("duplicate timestamp"))?;
+        (id, version)
+    };
+    queue(core, "expire_timer", &thread, json!({"ts": ts, "seconds": seconds, "version": version}), Some(id))?;
+    core.emit_message(id, true);
+    core.emit_thread(&thread);
+    Ok(json!({"thread": thread, "seconds": seconds}))
+}
+
 pub fn set_draft(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (thread, _) = thread_arg(cmd)?;
     core.db.borrow().set_thread_field(&thread, ThreadField::Draft, s(cmd, "text").to_owned().into())?;
@@ -398,10 +467,8 @@ pub async fn flush_outbox(core: &Rc<Core>) {
         match send_item(core, &item).await {
             Ok(()) => {
                 let _ = core.db.borrow().outbox_done(item.id);
-                if item.kind == "message" {
-                    if let Some(id) = item.message_id {
-                        mark_status(core, id, "sent");
-                    }
+                if let Some(id) = item.message_id.filter(|_| carries_message(&item)) {
+                    mark_status(core, id, "sent");
                 }
             }
             Err(e) => {
@@ -438,7 +505,7 @@ pub(crate) fn on_send_error(core: &Core, item: &OutboxItem, e: &anyhow::Error) -
     warn!(kind = %item.kind, attempts, permanent, error = %text, "sending failed");
     if permanent || attempts >= MAX_ATTEMPTS {
         let _ = core.db.borrow().outbox_done(item.id);
-        if let Some(id) = item.message_id.filter(|_| item.kind == "message") {
+        if let Some(id) = item.message_id.filter(|_| carries_message(item)) {
             mark_status(core, id, "failed");
         }
         core.emit_error("send", text);
@@ -446,6 +513,12 @@ pub(crate) fn on_send_error(core: &Core, item: &OutboxItem, e: &anyhow::Error) -
     } else {
         false
     }
+}
+
+/// Whether the item's `message_id` is the message it sends (its status follows the item), not a message it
+/// refers to (edits).
+fn carries_message(item: &OutboxItem) -> bool {
+    matches!(item.kind.as_str(), "message" | "expire_timer")
 }
 
 fn mark_status(core: &Core, id: i64, status: &str) {
@@ -560,29 +633,39 @@ async fn deliver(core: &Rc<Core>, thread: &str, body: ContentBody, ts: u64) -> R
     Ok(())
 }
 
-fn data_message_base(core: &Core, thread: &str, ts: u64) -> Result<DataMessage> {
+/// `DataMessage.flags`: the message changes the chat's disappearing-messages timer.
+const FLAG_EXPIRATION_TIMER_UPDATE: u32 = 2;
+
+/// A data message with the thread's group context and its current disappearing-messages timer. Every message
+/// of a one-to-one chat carries timer and timer version, as in Signal's clients (a receiver adopts a timer with a
+/// newer version); groups keep the timer in the group state.
+pub(crate) fn data_message_base(core: &Core, thread: &str, ts: u64) -> Result<DataMessage> {
     let mut dm = DataMessage { timestamp: Some(ts), ..Default::default() };
+    let (timer, version) = core.db.borrow().expire_timer(thread)?;
+    dm.expire_timer = u32::try_from(timer).ok().filter(|t| *t > 0);
     if thread.starts_with("g:") {
         dm.group_v2 = Some(group_context(core, thread)?);
+    } else {
+        dm.expire_timer_version = Some(u32::try_from(version).unwrap_or(1).max(1));
     }
     Ok(dm)
 }
 
-async fn upload(core: &Rc<Core>, files: &[String]) -> Result<Vec<AttachmentPointer>> {
+async fn upload(core: &Rc<Core>, files: &[OutgoingFile]) -> Result<Vec<AttachmentPointer>> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
     let mut specs = Vec::new();
-    for path in files {
-        let bytes = std::fs::read(path)?;
-        let p = std::path::Path::new(path);
+    for f in files {
+        let bytes = std::fs::read(&f.path)?;
+        let p = std::path::Path::new(&f.path);
         specs.push((
             AttachmentSpec {
                 content_type: mime_guess::from_path(p).first_or_octet_stream().to_string(),
                 length: bytes.len(),
                 file_name: p.file_name().map(|n| n.to_string_lossy().into_owned()),
                 preview: None,
-                voice_note: None,
+                voice_note: f.voice_note.then_some(true),
                 borderless: None,
                 width: None,
                 height: None,
@@ -623,11 +706,14 @@ async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
                     ..Default::default()
                 });
             }
-            let files: Vec<String> = p["attachments"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect())
-                .unwrap_or_default();
-            dm.attachments = upload(core, &files).await?;
+            dm.attachments = upload(core, &outgoing_files(&p["attachments"])).await?;
+            deliver(core, &item.thread, dm.into(), ts).await
+        }
+        "expire_timer" => {
+            let mut dm = data_message_base(core, &item.thread, ts)?;
+            dm.flags = Some(FLAG_EXPIRATION_TIMER_UPDATE);
+            dm.expire_timer = Some(p["seconds"].as_u64().and_then(|s| u32::try_from(s).ok()).unwrap_or(0));
+            dm.expire_timer_version = p["version"].as_u64().and_then(|v| u32::try_from(v).ok());
             deliver(core, &item.thread, dm.into(), ts).await
         }
         "reaction" => {

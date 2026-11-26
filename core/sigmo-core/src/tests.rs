@@ -515,3 +515,248 @@ fn pruning_presage_messages_keeps_the_account() {
         assert!(f.core.store.is_registered().await);
     });
 }
+
+fn expire_update(ts: u64, seconds: u32, version: Option<u32>) -> DataMessage {
+    DataMessage {
+        flags: Some(data_message::Flags::ExpirationTimerUpdate as u32),
+        expire_timer: Some(seconds),
+        expire_timer_version: version,
+        timestamp: Some(ts),
+        ..Default::default()
+    }
+}
+
+fn system_bodies(f: &Fixture, thread: &str) -> Vec<(String, bool, String)> {
+    f.query(json!({"q": "messages", "thread": thread}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["kind"] == "system")
+        .map(|m| {
+            (
+                m["body"].as_str().unwrap().to_owned(),
+                m["outgoing"].as_bool().unwrap(),
+                m["author"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn own_expiry_change_is_queued_and_shown() {
+    run(async {
+        let f = Fixture::new().await;
+        crate::receive::ingest(&f.core, &f.text(1000, "hi")).await.unwrap();
+        f.take_events();
+        let r = crate::send::thread_set_expiry(&f.core, &json!({"thread": f.bob_thread(), "seconds": 3600}))
+            .await
+            .unwrap();
+        assert_eq!(r, json!({"thread": f.bob_thread(), "seconds": 3600}));
+        let ev = f.take_events();
+        let m = &ev.iter().find(|e| e["ev"] == "message_new").unwrap()["message"];
+        assert_eq!(m["kind"], "system");
+        assert_eq!(m["body"], "expire_timer:3600");
+        assert_eq!(m["outgoing"], true);
+        assert_eq!(m["author"], f.me.to_string());
+        assert_eq!(m["status"], "pending");
+        let t = ev.iter().rev().find(|e| e["ev"] == "thread_updated").unwrap();
+        assert_eq!(t["thread"]["expire_timer"], 3600);
+        assert_eq!(t["thread"]["unread"], 1, "a system entry is not unread");
+
+        let items = f.core.db.borrow().outbox_items().unwrap();
+        let item = items.iter().find(|i| i.kind == "expire_timer").unwrap();
+        assert_eq!(item.payload["seconds"], 3600);
+        assert_eq!(item.payload["version"], 2);
+        assert_eq!(item.message_id, m["id"].as_i64());
+
+        // Later messages carry timer and version.
+        let dm = crate::send::data_message_base(&f.core, &f.bob_thread(), 5).unwrap();
+        assert_eq!((dm.expire_timer, dm.expire_timer_version), (Some(3600), Some(2)));
+        let r = crate::send::send(&f.core, &json!({"thread": f.bob_thread(), "body": "secret"})).await.unwrap();
+        assert_eq!(f.query(json!({"q": "message", "id": r["message_id"]}))["expires_in"], 3600);
+        crate::send::thread_set_expiry(&f.core, &json!({"thread": f.bob_thread(), "seconds": 0})).await.unwrap();
+        let dm = crate::send::data_message_base(&f.core, &f.bob_thread(), 6).unwrap();
+        assert_eq!((dm.expire_timer, dm.expire_timer_version), (None, Some(3)));
+
+        assert!(crate::send::thread_set_expiry(&f.core, &json!({"thread": f.bob_thread(), "seconds": -1})).await.is_err());
+        assert!(crate::send::thread_set_expiry(&f.core, &json!({"thread": f.bob_thread()})).await.is_err());
+        // Groups change the group state on the server; an unknown group fails before that.
+        let g = crate::ids::group_thread(&[9u8; 32]);
+        let e = crate::send::thread_set_expiry(&f.core, &json!({"thread": g, "seconds": 60})).await.unwrap_err();
+        assert!(e.to_string().starts_with("unknown group"), "{e}");
+    });
+}
+
+#[test]
+fn incoming_expiry_changes() {
+    run(async {
+        let f = Fixture::new().await;
+        let th = f.bob_thread();
+        // Explicit update from Bob.
+        let c = f.content(f.bob, 1000, expire_update(1000, 600, Some(2)).into());
+        crate::receive::ingest(&f.core, &c).await.unwrap();
+        assert_eq!(f.query(json!({"q": "thread", "thread": th}))["expire_timer"], 600);
+        assert_eq!(system_bodies(&f, &th), vec![("expire_timer:600".into(), false, f.bob.to_string())]);
+        let ev = f.take_events();
+        assert!(!Fixture::names(&ev).contains(&"notify".to_owned()));
+
+        // A stale update (older version) changes nothing.
+        let c = f.content(f.bob, 2000, expire_update(2000, 60, Some(1)).into());
+        crate::receive::ingest(&f.core, &c).await.unwrap();
+        assert_eq!(f.query(json!({"q": "thread", "thread": th}))["expire_timer"], 600);
+        assert_eq!(system_bodies(&f, &th).len(), 1);
+
+        // An ordinary message with a newer timer: the change shows up before it.
+        let dm = DataMessage {
+            body: Some("now a day".into()),
+            expire_timer: Some(86400),
+            expire_timer_version: Some(3),
+            timestamp: Some(3000),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, 3000, dm.into())).await.unwrap();
+        assert_eq!(f.query(json!({"q": "thread", "thread": th}))["expire_timer"], 86400);
+        let msgs = f.query(json!({"q": "messages", "thread": th}));
+        let n = msgs.as_array().unwrap().len();
+        assert_eq!(msgs[n - 2]["body"], "expire_timer:86400");
+        assert_eq!(msgs[n - 1]["body"], "now a day");
+        assert_eq!(msgs[n - 1]["expires_in"], 86400);
+
+        // Our own change on another device: outgoing, authored by us.
+        let sent = SyncMessage {
+            content: Some(sync_message::Content::Sent(sync_message::Sent {
+                destination_service_id: Some(f.bob.to_string()),
+                timestamp: Some(4000),
+                message: Some(expire_update(4000, 0, Some(4))),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.me, 4000, sent.into())).await.unwrap();
+        assert_eq!(f.query(json!({"q": "thread", "thread": th}))["expire_timer"], 0);
+        assert_eq!(system_bodies(&f, &th).last().unwrap(), &("expire_timer:0".into(), true, f.me.to_string()));
+    });
+}
+
+#[test]
+fn group_timer_changes_come_from_the_group_state() {
+    use presage::libsignal_service::groups_v2::{Role, Timer};
+    use presage::model::groups::{Group, Member};
+    use presage::store::ContentsStore;
+    run(async {
+        let f = Fixture::new().await;
+        let mk = [5u8; 32];
+        let thread = crate::ids::group_thread(&mk);
+        let member = |u: Uuid| Member {
+            aci: Aci::from(u),
+            role: Role::Default,
+            profile_key: ProfileKey::create([2u8; 32]),
+            joined_at_revision: 0,
+            label: None,
+            label_emoji: None,
+        };
+        let group = |revision: u32, timer: Option<u32>| Group {
+            title: "G".into(),
+            avatar: String::new(),
+            disappearing_messages_timer: timer.map(|duration| Timer { duration }),
+            access_control: None,
+            revision,
+            members: vec![member(f.me), member(f.bob)],
+            pending_members: vec![],
+            requesting_members: vec![],
+            invite_link_password: vec![],
+            description: None,
+        };
+        let store = f.core.store.clone();
+        store.save_group(mk, group(1, None)).await.unwrap();
+        crate::groups::refresh_from_store(&f.core, &mk).await;
+        assert_eq!(f.query(json!({"q": "thread", "thread": thread}))["expire_timer"], 0);
+
+        let change = |rev: u32, ts: u64| DataMessage {
+            timestamp: Some(ts),
+            group_v2: Some(presage::libsignal_service::proto::GroupContextV2 {
+                master_key: Some(mk.to_vec()),
+                revision: Some(rev),
+                group_change: Some(vec![1, 2, 3]),
+            }),
+            ..Default::default()
+        };
+        // Bob sets a timer: the change is fetched into the store (here: put there), the entry names the timer.
+        store.save_group(mk, group(2, Some(3600))).await.unwrap();
+        crate::receive::ingest(&f.core, &f.content(f.bob, 1000, change(2, 1000).into())).await.unwrap();
+        assert_eq!(f.query(json!({"q": "thread", "thread": thread}))["expire_timer"], 3600);
+        assert_eq!(system_bodies(&f, &thread), vec![("expire_timer:3600".into(), false, f.bob.to_string())]);
+
+        // Another change (title) stays `group_update`; we switched the timer off on another device.
+        store.save_group(mk, Group { title: "H".into(), ..group(3, Some(3600)) }).await.unwrap();
+        crate::receive::ingest(&f.core, &f.content(f.bob, 2000, change(3, 2000).into())).await.unwrap();
+        store.save_group(mk, group(4, None)).await.unwrap();
+        let sent = SyncMessage {
+            content: Some(sync_message::Content::Sent(sync_message::Sent {
+                timestamp: Some(3000),
+                message: Some(change(4, 3000)),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.me, 3000, sent.into())).await.unwrap();
+        assert_eq!(f.query(json!({"q": "thread", "thread": thread}))["expire_timer"], 0);
+        let entries = system_bodies(&f, &thread);
+        assert_eq!(entries[1], ("group_update".into(), false, f.bob.to_string()));
+        assert_eq!(entries[2], ("expire_timer:0".into(), true, f.me.to_string()));
+    });
+}
+
+#[test]
+fn voice_notes() {
+    use presage::libsignal_service::proto::AttachmentPointer;
+    run(async {
+        let f = Fixture::new().await;
+        let pointer = |flags: Option<u32>| AttachmentPointer {
+            content_type: Some("audio/aac".into()),
+            size: Some(100),
+            flags,
+            ..Default::default()
+        };
+        let dm = DataMessage {
+            attachments: vec![pointer(Some(1)), pointer(Some(2)), pointer(None)],
+            timestamp: Some(1000),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, 1000, dm.into())).await.unwrap();
+        let m = &f.query(json!({"q": "messages", "thread": f.bob_thread()}))[0];
+        let voice: Vec<bool> = m["attachments"].as_array().unwrap().iter().map(|a| a["voice_note"].as_bool().unwrap()).collect();
+        assert_eq!(voice, vec![true, false, false]);
+        assert!(m["attachments"][0].get("duration_ms").is_none(), "unknown until downloaded");
+
+        // Sending: a path, or {path, voice_note}; the playing time comes from the file.
+        let dir = tempfile::tempdir().unwrap();
+        let rec = dir.path().join("rec.aac");
+        let mut adts = Vec::new();
+        for _ in 0..47 {
+            // 47 frames of 1024 samples at 48 kHz = 1002 ms.
+            let len = 9usize;
+            adts.extend([0xff, 0xf1, (1 << 6) | (3 << 2), 0x80, (len >> 3) as u8, (((len & 7) << 5) | 0x1f) as u8, 0xfc, 0, 0]);
+        }
+        std::fs::write(&rec, adts).unwrap();
+        let doc = dir.path().join("notes.txt");
+        std::fs::write(&doc, "x").unwrap();
+        let r = crate::send::send(
+            &f.core,
+            &json!({"thread": f.bob_thread(), "attachments": [
+                {"path": rec.display().to_string(), "voice_note": true}, doc.display().to_string()]}),
+        )
+        .await
+        .unwrap();
+        let m = f.query(json!({"q": "message", "id": r["message_id"]}));
+        assert_eq!(m["attachments"][0]["voice_note"], true);
+        assert_eq!(m["attachments"][0]["duration_ms"], 1002);
+        assert_eq!(m["attachments"][1]["voice_note"], false);
+        assert!(m["attachments"][1].get("duration_ms").is_none());
+        let item = f.core.db.borrow().outbox_items().unwrap().into_iter().find(|i| i.kind == "message").unwrap();
+        let files = crate::send::outgoing_files(&item.payload["attachments"]);
+        assert_eq!(files.iter().map(|f| f.voice_note).collect::<Vec<_>>(), vec![true, false]);
+        // Queue entries written before voice notes existed (plain paths) still work.
+        assert_eq!(crate::send::outgoing_files(&json!(["/a", {"path": "/b"}, 3, {"voice_note": true}])).len(), 2);
+    });
+}

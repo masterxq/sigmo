@@ -26,6 +26,8 @@ use crate::ids::{self, SELF_THREAD};
 use crate::timeline::{now_ms, NewMessage};
 
 const FLAG_EXPIRATION_TIMER_UPDATE: u32 = 2;
+/// `AttachmentPointer.flags`: recorded voice message.
+pub(crate) const FLAG_VOICE_MESSAGE: u32 = 1;
 
 /// Opens the receive connection. On a running connection only the mode changes; `drain` on a connection whose
 /// queue is already empty reports `queue_empty` again and disconnects. Reconnecting after a loss is up to the caller.
@@ -184,15 +186,12 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
             if is_blocked(core, &thread, &sender) {
                 return Ok(());
             }
-            if let Some(mk) = group_master_key(dm) {
-                if group_needs_refresh(core, &thread, dm) {
-                    crate::groups::refresh_from_store(core, &mk).await;
-                }
-            }
+            let group_timer = refresh_group(core, &thread, dm).await;
             if dm.profile_key.is_some() && sender != self_aci {
                 crate::profile::schedule_profile_fetch(core, &sender);
             }
-            data_message(core, &thread, &sender, dm, false, ts_server, meta.client_timestamp.timestamp_millis()).await?;
+            let fallback_ts = meta.client_timestamp.timestamp_millis();
+            data_message(core, &thread, &sender, dm, false, ts_server, fallback_ts, group_timer).await?;
             if meta.needs_receipt {
                 queue_delivery_receipt(core, &sender, dm.timestamp);
             }
@@ -211,13 +210,9 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
             if let Some(sync_message::Content::Sent(sent)) = &sm.content {
                 if let Some(thread) = thread_of(core, content) {
                     if let Some(dm) = &sent.message {
-                        if let Some(mk) = group_master_key(dm) {
-                            if group_needs_refresh(core, &thread, dm) {
-                                crate::groups::refresh_from_store(core, &mk).await;
-                            }
-                        }
+                        let group_timer = refresh_group(core, &thread, dm).await;
                         let ts = sent.timestamp.map(|t| t as i64).unwrap_or(ts_server);
-                        data_message(core, &thread, &self_aci, dm, true, ts_server, ts).await?;
+                        data_message(core, &thread, &self_aci, dm, true, ts_server, ts, group_timer).await?;
                     }
                     if let Some(em) = &sent.edit_message {
                         edit_message(core, &thread, &self_aci, em)?;
@@ -365,6 +360,26 @@ fn group_master_key(dm: &DataMessage) -> Option<[u8; 32]> {
     dm.group_v2.as_ref()?.master_key.as_deref()?.try_into().ok()
 }
 
+/// Mirrors the group of a message when it changed. Returns the group's new disappearing-messages timer when the
+/// change set it (the group state, not the message, carries a group's timer).
+async fn refresh_group(core: &Rc<Core>, thread: &str, dm: &DataMessage) -> Option<i64> {
+    let mk = group_master_key(dm)?;
+    if !group_needs_refresh(core, thread, dm) {
+        return None;
+    }
+    let timer = |core: &Core| core.db.borrow().expire_timer(thread).ok().map(|(t, _)| t);
+    // A group seen for the first time is no change.
+    let known = core.db.borrow().thread_exists(thread).unwrap_or(false);
+    let before = timer(core);
+    crate::groups::refresh_from_store(core, &mk).await;
+    let after = timer(core);
+    let is_change = dm.group_v2.as_ref().is_some_and(|g| g.group_change.is_some());
+    match (before, after) {
+        (Some(b), Some(a)) if a != b && known && is_change => Some(a),
+        _ => None,
+    }
+}
+
 fn group_needs_refresh(core: &Core, thread: &str, dm: &DataMessage) -> bool {
     let Some(ctx) = &dm.group_v2 else { return false };
     let known: i64 = core
@@ -387,6 +402,7 @@ fn attachment_json(index: usize, a: &AttachmentPointer) -> Value {
         "size": a.size.unwrap_or(0),
         "name": a.file_name.clone().unwrap_or_default(),
         "caption": a.caption.clone().unwrap_or_default(),
+        "voice_note": a.flags.unwrap_or(0) & FLAG_VOICE_MESSAGE != 0,
         "state": "remote",
         "_pointer": base64::engine::general_purpose::STANDARD.encode(a.encode_to_vec()),
     })
@@ -401,6 +417,7 @@ async fn data_message(
     outgoing: bool,
     ts_server: i64,
     fallback_ts: i64,
+    group_timer: Option<i64>,
 ) -> Result<()> {
     let ts = dm.timestamp.map(|t| t as i64).unwrap_or(fallback_ts);
     let created = ensure_thread(core, thread);
@@ -445,16 +462,33 @@ async fn data_message(
         expires_in: i64::from(dm.expire_timer.unwrap_or(0)),
         ..Default::default()
     };
-    if flags & FLAG_EXPIRATION_TIMER_UPDATE != 0 {
+    let explicit_timer = flags & FLAG_EXPIRATION_TIMER_UPDATE != 0;
+    let is_group_change = dm.group_v2.as_ref().is_some_and(|g| g.group_change.is_some());
+    // One-to-one chats: every message carries the chat's timer. Groups keep it in the group state.
+    let timer_update = if dm.group_v2.is_none() {
         let secs = i64::from(dm.expire_timer.unwrap_or(0));
-        core.db.borrow().set_expire_timer(thread, secs)?;
+        let version = i64::from(dm.expire_timer_version.unwrap_or(0));
+        let (accepted, changed) = core.db.borrow().apply_expire_timer(thread, secs, version, explicit_timer)?;
+        if accepted && changed && !explicit_timer {
+            // A timer that changed with an ordinary message: note it before the message.
+            system_entry(core, thread, author, outgoing, ts - 1, ts_server, &format!("expire_timer:{secs}"));
+        }
+        (accepted && explicit_timer).then_some(secs)
+    } else {
+        group_timer.filter(|_| is_group_change && msg.body.is_empty() && dm.attachments.is_empty())
+    };
+    if let Some(secs) = timer_update {
         msg.kind = "system".into();
         msg.body = format!("expire_timer:{secs}");
+        msg.expires_in = 0;
         msg.read = true;
-    } else if dm.group_v2.as_ref().is_some_and(|g| g.group_change.is_some())
-        && msg.body.is_empty()
-        && dm.attachments.is_empty()
-    {
+    } else if explicit_timer && dm.group_v2.is_none() {
+        // A stale timer update (older version than the known one).
+        if created {
+            core.emit_thread(thread);
+        }
+        return Ok(());
+    } else if is_group_change && msg.body.is_empty() && dm.attachments.is_empty() {
         msg.kind = "system".into();
         msg.body = "group_update".into();
         msg.read = true;
@@ -490,6 +524,31 @@ async fn data_message(
     }
     crate::profile::auto_download(core, id);
     Ok(())
+}
+
+/// Stores a system entry (`body` = code) of `author` and emits it.
+pub(crate) fn system_entry(core: &Core, thread: &str, author: &str, outgoing: bool, ts: i64, ts_server: i64, body: &str) {
+    let msg = NewMessage {
+        thread: thread.to_owned(),
+        author: author.to_owned(),
+        outgoing,
+        ts,
+        ts_server,
+        status: if outgoing { "sent" } else { "received" }.to_owned(),
+        body: body.to_owned(),
+        kind: "system".into(),
+        read: true,
+        ..Default::default()
+    };
+    let id = core.db.borrow().insert_message(&msg);
+    match id {
+        Ok(Some(id)) => {
+            core.emit_message(id, true);
+            core.emit_thread(thread);
+        }
+        Ok(None) => {}
+        Err(e) => warn!(error = %e, "cannot store system entry"),
+    }
 }
 
 fn edit_message(core: &Rc<Core>, thread: &str, author: &str, em: &EditMessage) -> Result<()> {

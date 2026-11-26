@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod attachments;
+pub mod audio;
 pub mod core;
 pub mod groups;
 pub mod identity;

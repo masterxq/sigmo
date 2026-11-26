@@ -261,6 +261,7 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "thread_delete" => send::thread_delete(core, cmd),
         "thread_archive" => send::thread_archive(core, cmd),
         "thread_mute" => send::thread_mute(core, cmd),
+        "thread_set_expiry" => send::thread_set_expiry(core, cmd).await,
         "group_create" => groups::create(core, cmd).await,
         "group_update" => groups::update(core, cmd).await,
         "group_add_members" => groups::add_members(core, cmd).await,

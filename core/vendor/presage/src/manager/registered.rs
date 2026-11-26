@@ -1413,6 +1413,11 @@ impl<S: Store> Manager<S, Registered> {
             ..
         }) = content_body
         {
+            // Sigmo: a caller that sets the timer version keeps its own timer and version (Sigmo tracks both
+            // per chat in its timeline; presage's store would otherwise override them).
+            if version.is_some() {
+                return;
+            }
             if timer.is_none() {
                 *timer = store_expire_timer.and_then(|(t, _)| if t == 0 { None } else { Some(t) });
                 *version = Some(store_expire_timer.map(|(_, v)| v).unwrap_or_default());

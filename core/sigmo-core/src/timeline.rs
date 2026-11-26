@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Value};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS threads (
     left_group INTEGER NOT NULL DEFAULT 0,
     member_count INTEGER NOT NULL DEFAULT 0,
     expire_timer INTEGER NOT NULL DEFAULT 0,
+    expire_version INTEGER NOT NULL DEFAULT 1,
     master_key BLOB,
     revision INTEGER NOT NULL DEFAULT 0,
     description TEXT NOT NULL DEFAULT '',
@@ -104,6 +105,71 @@ CREATE TABLE IF NOT EXISTS outbox (
     created INTEGER NOT NULL
 );
 "#;
+
+/// Full-text index for the `search` query: trigram tokens (substring matching, case folded by FTS5's Unicode
+/// tables) over the visible text of messages (body, captions and file names of attachments). Contentless, so
+/// the text is not stored twice; triggers keep it in step with every write path (edits, deletions, expiry).
+const SEARCH_SCHEMA: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5 (
+    text, content = '', contentless_delete = 1, tokenize = 'trigram'
+);
+CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages
+WHEN new.kind = 'text' AND new.deleted = 0 BEGIN
+    INSERT INTO messages_fts (rowid, text) VALUES (new.id, SEARCH_TEXT_NEW);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_delete AFTER DELETE ON messages BEGIN
+    DELETE FROM messages_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_update AFTER UPDATE OF body, attachments, deleted, kind ON messages BEGIN
+    DELETE FROM messages_fts WHERE rowid = old.id;
+    INSERT INTO messages_fts (rowid, text) SELECT new.id, SEARCH_TEXT_NEW WHERE new.kind = 'text' AND new.deleted = 0;
+END;
+"#;
+
+/// SQL for the indexed text of a message row (`{m}` = row alias); keep in step with `search_text`.
+fn search_text_sql(m: &str) -> String {
+    format!(
+        "{m}.body || COALESCE((SELECT group_concat(char(10) || COALESCE(json_extract(value, '$.caption'), '') \
+         || char(10) || COALESCE(json_extract(value, '$.name'), ''), '') FROM json_each({m}.attachments)), '')"
+    )
+}
+
+/// The indexed text of a message, as `search_text_sql` builds it.
+fn search_text(body: &str, attachments: &str) -> String {
+    let atts: Vec<Value> = serde_json::from_str(attachments).unwrap_or_default();
+    let mut s = body.to_owned();
+    for a in &atts {
+        for k in ["caption", "name"] {
+            s.push('\n');
+            s.push_str(a[k].as_str().unwrap_or_default());
+        }
+    }
+    s
+}
+
+/// Creates or upgrades the schema of an existing database.
+fn migrate(conn: &Connection) -> Result<()> {
+    let has_column = |table: &str, column: &str| -> Result<bool> {
+        let mut stmt = conn.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?;
+        Ok(stmt.exists([column])?)
+    };
+    if !has_column("threads", "expire_version")? {
+        conn.execute_batch("ALTER TABLE threads ADD COLUMN expire_version INTEGER NOT NULL DEFAULT 1")?;
+    }
+    let fts_exists: bool = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE name = 'messages_fts'")?
+        .exists([])?;
+    conn.execute_batch(&SEARCH_SCHEMA.replace("SEARCH_TEXT_NEW", &search_text_sql("new")))?;
+    if !fts_exists {
+        // Index what is already there (databases from before the search index).
+        conn.execute_batch(&format!(
+            "INSERT INTO messages_fts (rowid, text) SELECT m.id, {} FROM messages m
+             WHERE m.kind = 'text' AND m.deleted = 0;",
+            search_text_sql("m")
+        ))?;
+    }
+    Ok(())
+}
 
 /// Status order for outgoing messages; receipts only move it forward.
 fn status_rank(s: &str) -> i32 {
@@ -218,6 +284,7 @@ impl Timeline {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "cache_size", -1024)?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         let self_aci = kv_get(&conn, "aci")?.unwrap_or_default();
         let attachments_dir = path.parent().unwrap_or(Path::new(".")).join("attachments");
@@ -639,11 +706,50 @@ impl Timeline {
         Ok(threads)
     }
 
-    /// Records the expiry timer of a thread.
+    /// Records the expiry timer of a thread (groups: from the group state).
     pub fn set_expire_timer(&self, thread: &str, seconds: i64) -> Result<()> {
         self.conn
             .execute("UPDATE threads SET expire_timer = ?2 WHERE id = ?1", params![thread, seconds])?;
         Ok(())
+    }
+
+    /// Expiry timer (seconds) and its version of a thread; (0, 1) for unknown threads.
+    pub fn expire_timer(&self, thread: &str) -> Result<(i64, i64)> {
+        Ok(self
+            .conn
+            .query_row("SELECT expire_timer, expire_version FROM threads WHERE id = ?1", [thread], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?
+            .unwrap_or((0, 1)))
+    }
+
+    /// Our own change of a chat's timer: one version up. Returns the new version.
+    pub fn change_expire_timer(&self, thread: &str, seconds: i64) -> Result<i64> {
+        let (_, version) = self.expire_timer(thread)?;
+        let version = version.max(1) + 1;
+        self.conn.execute(
+            "UPDATE threads SET expire_timer = ?2, expire_version = ?3 WHERE id = ?1",
+            params![thread, seconds, version],
+        )?;
+        Ok(version)
+    }
+
+    /// Applies the timer a message of a one-to-one chat carries (`version` 0: sent by a client without timer
+    /// versions). As in Signal's clients, a timer with an older version than the known one is stale and ignored;
+    /// a message without version only changes the timer when it is an explicit timer update.
+    /// Returns whether the timer was accepted and whether its value changed.
+    pub fn apply_expire_timer(&self, thread: &str, seconds: i64, version: i64, explicit: bool) -> Result<(bool, bool)> {
+        let (current, known) = self.expire_timer(thread)?;
+        let accepted = if version == 0 { explicit } else { version >= known };
+        if !accepted {
+            return Ok((false, false));
+        }
+        self.conn.execute(
+            "UPDATE threads SET expire_timer = ?2, expire_version = MAX(expire_version, ?3) WHERE id = ?1",
+            params![thread, seconds, version],
+        )?;
+        Ok((true, seconds != current))
     }
 
     /// When the next read message with a timer runs out (ms), if any.
@@ -910,7 +1016,7 @@ fn display_name(conn: &Connection, aci: &str) -> Result<String> {
 }
 
 const THREAD_COLS: &str = "id, kind, title, avatar, last_ts, last_snippet, last_author, unread, muted_until, archived,
-    draft, blocked, left_group, member_count";
+    draft, blocked, left_group, member_count, expire_timer";
 
 fn thread_from_row(r: &Row) -> rusqlite::Result<Value> {
     Ok(json!({
@@ -929,6 +1035,7 @@ fn thread_from_row(r: &Row) -> rusqlite::Result<Value> {
         "blocked": r.get::<_, bool>(11)?,
         "left": r.get::<_, bool>(12)?,
         "member_count": r.get::<_, i64>(13)?,
+        "expire_timer": r.get::<_, i64>(14)?,
     }))
 }
 
@@ -1067,6 +1174,61 @@ fn messages_json(conn: &Connection, thread: &str, before_id: Option<i64>, limit:
         }
     }
     out.reverse();
+    Ok(Value::Array(out))
+}
+
+/// Text search over messages, newest first. Deleted messages and system messages are not found; an edited
+/// message is found by its current text. Queries of three and more characters use the trigram index; shorter
+/// ones scan the messages newest first and stop at `limit`.
+fn search_json(conn: &Connection, thread: &str, text: &str, limit: i64) -> Result<Value> {
+    let needle = text.trim();
+    if needle.is_empty() {
+        return Ok(json!([]));
+    }
+    let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
+    let limit = if limit <= 0 { 50 } else { limit.min(500) };
+    // Parameter 1 is always the thread (unused without one), so both statements bind the same list.
+    let scope = if thread.is_empty() { "?1 = ''" } else { "thread = ?1" };
+    let mut out = Vec::new();
+    if needle.chars().count() >= 3 {
+        // One FTS5 phrase: with trigram tokens it matches the text as a substring.
+        let phrase = format!("\"{}\"", needle.replace('"', "\"\""));
+        let sql = format!(
+            "SELECT {MSG_COLS} FROM messages
+             WHERE id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?2)
+               AND kind = 'text' AND deleted = 0 AND {scope}
+             ORDER BY ts DESC, id DESC LIMIT ?3"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(params![thread, phrase, limit])?;
+        while let Some(r) = rows.next()? {
+            out.push(message_from_row(conn, &self_aci, r)?);
+        }
+    } else {
+        let needle = needle.to_lowercase();
+        let sql = format!(
+            "SELECT id, body, attachments FROM messages
+             WHERE {scope} AND kind = 'text' AND deleted = 0 ORDER BY ts DESC, id DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query([thread])?;
+        let mut ids = Vec::new();
+        while let Some(r) = rows.next()? {
+            let (body, atts): (String, String) = (r.get(1)?, r.get(2)?);
+            if search_text(&body, &atts).to_lowercase().contains(&needle) {
+                ids.push(r.get::<_, i64>(0)?);
+                if ids.len() as i64 >= limit {
+                    break;
+                }
+            }
+        }
+        drop(rows);
+        for id in ids {
+            if let Some(m) = message_json(conn, id)? {
+                out.push(m);
+            }
+        }
+    }
     Ok(Value::Array(out))
 }
 
@@ -1210,6 +1372,7 @@ pub fn query(conn: &Connection, q: &Value) -> Result<Value> {
             q["limit"].as_i64().unwrap_or(50),
         ),
         "message" => Ok(message_json(conn, q["id"].as_i64().unwrap_or(0))?.unwrap_or(Value::Null)),
+        "search" => search_json(conn, s("thread"), s("text"), q["limit"].as_i64().unwrap_or(50)),
         "contacts" => contacts_json(conn, s("filter")),
         "profile" => profile_json(conn),
         "group" => group_json(conn, s("group")),
@@ -1473,7 +1636,7 @@ mod tests {
         let v = t.thread_json(&th).unwrap().unwrap();
         for k in [
             "id", "kind", "title", "avatar", "last_ts", "last_snippet", "last_author", "last_author_aci", "unread",
-            "muted_until", "archived", "draft", "typing", "blocked", "left", "member_count",
+            "muted_until", "archived", "draft", "typing", "blocked", "left", "member_count", "expire_timer",
         ] {
             assert!(v.get(k).is_some(), "thread.{k} missing");
         }
@@ -1656,6 +1819,149 @@ mod tests {
         assert_eq!(t.query(&json!({"q": "threads"})).unwrap(), json!([]));
         assert_eq!(t.kv_get("opt.read_receipts").unwrap().as_deref(), Some("0"));
         assert_eq!(t.kv_get("aci").unwrap(), None);
+    }
+
+    fn search(t: &Timeline, q: Value) -> Vec<String> {
+        let mut q = q;
+        q["q"] = json!("search");
+        t.query(&q).unwrap().as_array().unwrap().iter().map(|m| m["body"].as_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn search_finds_current_visible_text() {
+        let (_d, t) = db();
+        let th = format!("c:{BOB}");
+        t.ensure_thread("c:other", "contact", "Other").unwrap();
+        incoming(&t, 1000, "Großer Ärger im Büro");
+        incoming(&t, 2000, "kein ärger heute");
+        outgoing(&t, 3000, "ÄRGERLICH!");
+        let gone = incoming(&t, 4000, "ärger, gelöscht");
+        t.apply_remote_delete(BOB, 4000).unwrap();
+        let _ = gone;
+        t.insert_message(&NewMessage {
+            thread: th.clone(),
+            author: BOB.into(),
+            ts: 5000,
+            status: "received".into(),
+            body: "expire_timer:3600".into(),
+            kind: "system".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        t.insert_message(&NewMessage {
+            thread: "c:other".into(),
+            author: BOB.into(),
+            ts: 6000,
+            status: "received".into(),
+            body: "Ärger anderswo".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        // Unicode case folding, newest first, deleted and system messages left out, all chats without `thread`.
+        assert_eq!(
+            search(&t, json!({"text": "ärger"})),
+            vec!["Ärger anderswo", "ÄRGERLICH!", "kein ärger heute", "Großer Ärger im Büro"]
+        );
+        assert_eq!(search(&t, json!({"text": "ÄRG", "thread": th})).len(), 3);
+        assert_eq!(search(&t, json!({"text": "BÜRO"})), vec!["Großer Ärger im Büro"]);
+        assert_eq!(search(&t, json!({"text": "  im büro  "})), vec!["Großer Ärger im Büro"]);
+        assert_eq!(search(&t, json!({"text": "ärger", "limit": 2})).len(), 2);
+        assert!(search(&t, json!({"text": "expire_timer"})).is_empty());
+        assert!(search(&t, json!({"text": "gelöscht"})).is_empty());
+        assert!(search(&t, json!({"text": ""})).is_empty());
+        assert!(search(&t, json!({"text": "say \"hi\""})).is_empty(), "quotes are no syntax error");
+        // Short queries scan instead of using the index, with the same rules.
+        assert_eq!(search(&t, json!({"text": "Ü", "thread": th})), vec!["Großer Ärger im Büro"]);
+        assert_eq!(search(&t, json!({"text": "!"})), vec!["ÄRGERLICH!"]);
+
+        // Edits: the current text counts.
+        t.apply_edit(BOB, 2000, "doch Freude", 2500).unwrap();
+        assert!(search(&t, json!({"text": "kein"})).is_empty());
+        assert_eq!(search(&t, json!({"text": "freude"})), vec!["doch Freude"]);
+        // Captions and file names of attachments.
+        let id = incoming(&t, 7000, "");
+        t.set_attachments(id, &[json!({"index": 0, "name": "Urlaub.JPG", "caption": "Strand"})]).unwrap();
+        assert_eq!(t.query(&json!({"q": "search", "text": "urlaub"})).unwrap()[0]["id"], id);
+        assert_eq!(t.query(&json!({"q": "search", "text": "st"})).unwrap()[0]["id"], id);
+        // Deleting and expiring take messages out of the index.
+        t.delete_local(id).unwrap();
+        assert!(search(&t, json!({"text": "urlaub"})).is_empty());
+    }
+
+    #[test]
+    fn search_index_is_built_for_existing_databases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sigmo.db");
+        {
+            // A database from before the index and the timer version.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA.replace("    expire_version INTEGER NOT NULL DEFAULT 1,\n", "").as_str()).unwrap();
+            conn.execute_batch(
+                "INSERT INTO threads (id, kind, expire_timer) VALUES ('c:x', 'contact', 60);
+                 INSERT INTO messages (thread, author, outgoing, ts, status, body) VALUES ('c:x', 'x', 0, 1, 'received', 'Hallo Welt');
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let t = Timeline::open(&path, "").unwrap();
+        assert_eq!(search(&t, json!({"text": "WELT"})), vec!["Hallo Welt"]);
+        assert_eq!(t.expire_timer("c:x").unwrap(), (60, 1));
+        drop(t);
+        // Opening again does not index twice.
+        let t = Timeline::open(&path, "").unwrap();
+        assert_eq!(search(&t, json!({"text": "welt"})).len(), 1);
+        let r = Reader::open(&path, "").unwrap();
+        assert_eq!(r.query(&json!({"q": "search", "text": "hallo"})).unwrap().as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn search_in_long_timelines() {
+        let (_d, t) = db();
+        t.conn().execute_batch("BEGIN").unwrap();
+        for i in 1..=20_000i64 {
+            let body = if i % 1000 == 0 { format!("Treffer Nummer {i}") } else { format!("Nachricht {i} ohne Fund") };
+            // Read, so the inserts do not recount a growing unread list.
+            t.insert_message(&NewMessage {
+                thread: format!("c:{BOB}"),
+                author: BOB.into(),
+                ts: i * 1000,
+                status: "received".into(),
+                body,
+                read: true,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        t.conn().execute_batch("COMMIT").unwrap();
+        let start = std::time::Instant::now();
+        let hits = search(&t, json!({"text": "treffer", "thread": format!("c:{BOB}")}));
+        assert_eq!(hits.len(), 20);
+        assert_eq!(hits[0], "Treffer Nummer 20000");
+        let none = search(&t, json!({"text": "gibt es nicht"}));
+        assert!(none.is_empty());
+        // Generous bound for unoptimized builds; the index answers without reading every message.
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn expire_timer_versions() {
+        let (_d, t) = db();
+        let th = format!("c:{BOB}");
+        assert_eq!(t.thread_json(&th).unwrap().unwrap()["expire_timer"], 0);
+        assert_eq!(t.expire_timer(&th).unwrap(), (0, 1));
+        // Our own change counts the version up.
+        assert_eq!(t.change_expire_timer(&th, 3600).unwrap(), 2);
+        assert_eq!(t.thread_json(&th).unwrap().unwrap()["expire_timer"], 3600);
+        // Older versions are stale; the same or a newer one wins.
+        assert_eq!(t.apply_expire_timer(&th, 60, 1, true).unwrap(), (false, false));
+        assert_eq!(t.apply_expire_timer(&th, 3600, 2, false).unwrap(), (true, false));
+        assert_eq!(t.apply_expire_timer(&th, 60, 3, false).unwrap(), (true, true));
+        assert_eq!(t.expire_timer(&th).unwrap(), (60, 3));
+        // Without a version only an explicit update counts, and it keeps the known version.
+        assert_eq!(t.apply_expire_timer(&th, 0, 0, false).unwrap(), (false, false));
+        assert_eq!(t.apply_expire_timer(&th, 0, 0, true).unwrap(), (true, true));
+        assert_eq!(t.expire_timer(&th).unwrap(), (0, 3));
     }
 
     #[test]

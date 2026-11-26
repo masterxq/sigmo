@@ -35,7 +35,7 @@ use crate::core::Core;
 use crate::ids;
 use crate::presage_ext;
 use crate::service;
-use crate::timeline::{now_ms, NewMessage, ThreadField};
+use crate::timeline::{now_ms, ThreadField};
 
 /// Signal's limits for group attributes (characters).
 pub const TITLE_MAX: usize = 32;
@@ -99,7 +99,7 @@ async fn create_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     // Revision 0 without a change: members fetch the new group themselves.
     send_update(&manager, &master_key, 0, None, &invited).await;
     let id = refresh_from_store(core, &master_key).await.unwrap_or_else(|| ids::group_thread(&master_key));
-    system_message(core, &id);
+    system_message(core, &id, "group_update");
     Ok(json!({"thread": id}))
 }
 
@@ -130,7 +130,7 @@ async fn update_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         Some(None) => Some(String::new()),
         None => None,
     };
-    let id = change_group(core, &manager, &mut gm, &mk, Leave::No, &[], |ops, _group, actions, rng| {
+    let id = change_group(core, &manager, &mut gm, &mk, Leave::No, &[], "group_update", |ops, _group, actions, rng| {
         if let Some(t) = &title {
             actions.modify_title = Some(ops.build_modify_title_action(t, rng));
         }
@@ -144,6 +144,31 @@ async fn update_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     })
     .await?;
     Ok(json!({"thread": id}))
+}
+
+/// `thread_set_expiry` for a group: the timer is part of the group state, changed like the title.
+pub async fn set_expiry(core: &Rc<Core>, thread: &str, seconds: u32) -> Result<Value> {
+    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
+    Box::pin(set_expiry_impl(core, thread, seconds)).await
+}
+
+async fn set_expiry_impl(core: &Rc<Core>, thread: &str, seconds: u32) -> Result<Value> {
+    let (_, mk) = group_ref(core, &json!({"group": thread}))?;
+    let manager = core.manager()?;
+    let mut gm = presage_ext::groups_manager(&manager).await?;
+    let entry = format!("expire_timer:{seconds}");
+    let id = change_group(core, &manager, &mut gm, &mk, Leave::No, &[], &entry, |ops, _group, actions, rng| {
+        actions.modify_disappearing_message_timer =
+            Some(ops.build_modify_disappearing_messages_timer_action(seconds, rng));
+        Ok(())
+    })
+    .await?;
+    // The group state carries the timer; set it also when the refetch failed.
+    if core.db.borrow().expire_timer(&id)?.0 != i64::from(seconds) {
+        core.db.borrow().set_expire_timer(&id, i64::from(seconds))?;
+        core.emit_thread(&id);
+    }
+    Ok(json!({"thread": id, "seconds": seconds}))
 }
 
 /// `group_add_members {group, members}`: members with a known profile key join directly, the others are
@@ -177,7 +202,7 @@ async fn add_members_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         candidates.iter().filter(|c| c.credential.is_none()).filter_map(|c| Aci::try_from(c.service_id).ok()).collect();
     let added = candidates.len() - invited.len();
     let mut gm = presage_ext::groups_manager(&manager).await?;
-    let id = change_group(core, &manager, &mut gm, &mk, Leave::No, &invited, |ops, _group, actions, _rng| {
+    let id = change_group(core, &manager, &mut gm, &mk, Leave::No, &invited, "group_update", |ops, _group, actions, _rng| {
         add_member_actions(ops, &params, self_aci, &candidates, actions)
     })
     .await?;
@@ -205,7 +230,7 @@ async fn remove_member_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     // A removed member is no longer in the group; tell them directly.
     let extra: Vec<Aci> = if full { vec![member] } else { vec![] };
     let mut gm = presage_ext::groups_manager(&manager).await?;
-    let id = change_group(core, &manager, &mut gm, &mk, Leave::No, &extra, |ops, group, actions, _rng| {
+    let id = change_group(core, &manager, &mut gm, &mk, Leave::No, &extra, "group_update", |ops, group, actions, _rng| {
         remove_member_actions(ops, group, member, actions)
     })
     .await?;
@@ -234,7 +259,7 @@ async fn leave_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     // Checked before talking to the server, so the error is clean.
     leave_actions(&operations(&mk), &group, self_aci, new_admin, &mut Actions::default())?;
     let mut gm = presage_ext::groups_manager(&manager).await?;
-    let id = change_group(core, &manager, &mut gm, &mk, Leave::Yes, &[], |ops, group, actions, _rng| {
+    let id = change_group(core, &manager, &mut gm, &mk, Leave::Yes, &[], "group_update", |ops, group, actions, _rng| {
         leave_actions(ops, group, self_aci, new_admin, actions)
     })
     .await?;
@@ -441,7 +466,8 @@ async fn fetch_into_store(core: &Core, gm: &mut Gm, mk: &[u8; 32]) -> Result<()>
 }
 
 /// Applies a change built by `build` (retried once on a revision conflict), sends it to the members and to
-/// `extra` recipients, refreshes the store and the timeline. Returns the thread id.
+/// `extra` recipients, refreshes the store and the timeline and adds our system entry `entry`. Returns the
+/// thread id.
 async fn change_group(
     core: &Rc<Core>,
     manager: &Manager<SqliteStore, Registered>,
@@ -449,6 +475,7 @@ async fn change_group(
     mk: &[u8; 32],
     leave: Leave,
     extra: &[Aci],
+    entry: &str,
     build: impl Fn(&GroupOperations, &Group, &mut Actions, &mut ThreadRng) -> Result<()>,
 ) -> Result<String> {
     let ops = operations(mk);
@@ -480,7 +507,7 @@ async fn change_group(
         core.store.mark_group_left(*mk).await?;
     }
     let id = refresh_from_store(core, mk).await.unwrap_or_else(|| ids::group_thread(mk));
-    system_message(core, &id);
+    system_message(core, &id, entry);
     Ok(id)
 }
 
@@ -513,31 +540,12 @@ async fn send_update(
     }
 }
 
-/// Our own change as system entry in the timeline (incoming changes get one from the receive loop).
-fn system_message(core: &Core, thread: &str) {
-    let id = {
-        let db = core.db.borrow();
-        let msg = NewMessage {
-            thread: thread.to_owned(),
-            author: db.self_aci().to_owned(),
-            outgoing: true,
-            ts: now_ms(),
-            status: "sent".into(),
-            body: "group_update".into(),
-            kind: "system".into(),
-            read: true,
-            ..Default::default()
-        };
-        db.insert_message(&msg)
-    };
-    match id {
-        Ok(Some(id)) => {
-            core.emit_message(id, true);
-            core.emit_thread(thread);
-        }
-        Ok(None) => {}
-        Err(e) => warn!(error = %e, "cannot store group update entry"),
-    }
+/// Our own change as system entry in the timeline (incoming changes get one from the receive loop): authored by
+/// us, `outgoing`.
+fn system_message(core: &Core, thread: &str, body: &str) {
+    let me = core.db.borrow().self_aci().to_owned();
+    let ts = crate::send::own_timestamp(core);
+    crate::receive::system_entry(core, thread, &me, true, ts, 0, body);
 }
 
 /// Mirrors all groups of the presage store (after linking or start).
@@ -603,9 +611,9 @@ async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group, emit: bool) 
         set(ThreadField::IAmAdmin, i64::from(i_am_admin).into());
         set(ThreadField::InviteLink, invite_link.into());
         set(ThreadField::Left, i64::from(left).into());
-        if let Some(t) = &group.disappearing_messages_timer {
-            let _ = db.set_expire_timer(&id, i64::from(t.duration));
-        }
+        // No timer in the group state means none is set.
+        let timer = group.disappearing_messages_timer.as_ref().map_or(0, |t| t.duration);
+        let _ = db.set_expire_timer(&id, i64::from(timer));
     }
     update_avatar(core, mk, &id, &group.avatar, group.revision).await;
     if emit {
@@ -859,6 +867,7 @@ mod future_size {
             size(&|c, v| add_members(c, v)),
             size(&|c, v| remove_member(c, v)),
             size(&|c, v| leave(c, v)),
+            size(&|c, v| crate::send::thread_set_expiry(c, v)),
             size(&|c, v| crate::profile::profile_set(c, v)),
             size(&|c, v| crate::profile::contact_lookup(c, v)),
             size(&|c, v| crate::profile::attachment_download(c, v)),

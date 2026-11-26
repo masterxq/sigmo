@@ -153,7 +153,7 @@ async fn download(core: &Rc<Core>, message_id: i64, index: u64, entry: &Value) -
     }
     .await;
     match result {
-        Ok((file, thumb, w, h, size)) => {
+        Ok(Stored { file, thumb, width: w, height: h, size, duration_ms }) => {
             update(core, message_id, index, |a| {
                 a["state"] = json!("ready");
                 a["file"] = json!(file);
@@ -162,6 +162,9 @@ async fn download(core: &Rc<Core>, message_id: i64, index: u64, entry: &Value) -
                 if w > 0 && h > 0 {
                     a["width"] = json!(w);
                     a["height"] = json!(h);
+                }
+                if let Some(ms) = duration_ms {
+                    a["duration_ms"] = json!(ms);
                 }
             });
             Ok(file)
@@ -173,14 +176,18 @@ async fn download(core: &Rc<Core>, message_id: i64, index: u64, entry: &Value) -
     }
 }
 
-/// Writes the plaintext and, for pictures, a thumbnail. Returns (file, thumb, width, height, size).
-async fn store(
-    core: &Core,
-    message_id: i64,
-    index: u64,
-    entry: &Value,
-    plain: Vec<u8>,
-) -> Result<(String, String, u32, u32, usize)> {
+/// A downloaded attachment on disk.
+struct Stored {
+    file: String,
+    thumb: String,
+    width: u32,
+    height: u32,
+    size: usize,
+    duration_ms: Option<u64>,
+}
+
+/// Writes the plaintext and, for pictures, a thumbnail; audio gets its playing time.
+async fn store(core: &Core, message_id: i64, index: u64, entry: &Value, plain: Vec<u8>) -> Result<Stored> {
     let dir = core.attachments_dir();
     std::fs::create_dir_all(&dir)?;
     let mime = entry["mime"].as_str().unwrap_or_default().to_owned();
@@ -189,27 +196,32 @@ async fn store(
     let thumb_path = dir.join(format!("{message_id}_{index}.thumb.jpg"));
     let size = plain.len();
     let is_image = mime.starts_with("image/");
+    let is_audio = mime.starts_with("audio/");
     // Decoding and scaling pictures is CPU work; keep the core thread free.
     let (path2, thumb2) = (path.clone(), thumb_path.clone());
-    let (thumb, w, h) = tokio::task::spawn_blocking(move || -> Result<(String, u32, u32)> {
-        write_private(&path2, &plain)?;
-        if !is_image {
-            return Ok((String::new(), 0, 0));
-        }
-        match crate::media::thumbnail(&plain) {
-            Ok((jpeg, w, h)) => {
-                write_private(&thumb2, &jpeg)?;
-                Ok((thumb2.display().to_string(), w, h))
+    let (thumb, w, h, duration_ms) =
+        tokio::task::spawn_blocking(move || -> Result<(String, u32, u32, Option<u64>)> {
+            write_private(&path2, &plain)?;
+            if is_audio {
+                return Ok((String::new(), 0, 0, crate::audio::duration_ms(&plain)));
             }
-            Err(e) => {
-                debug!(error = %e, "no thumbnail");
-                Ok((String::new(), 0, 0))
+            if !is_image {
+                return Ok((String::new(), 0, 0, None));
             }
-        }
-    })
-    .await
-    .map_err(|e| anyhow!("attachment task: {e}"))??;
-    Ok((path.display().to_string(), thumb, w, h, size))
+            match crate::media::thumbnail(&plain) {
+                Ok((jpeg, w, h)) => {
+                    write_private(&thumb2, &jpeg)?;
+                    Ok((thumb2.display().to_string(), w, h, None))
+                }
+                Err(e) => {
+                    debug!(error = %e, "no thumbnail");
+                    Ok((String::new(), 0, 0, None))
+                }
+            }
+        })
+        .await
+        .map_err(|e| anyhow!("attachment task: {e}"))??;
+    Ok(Stored { file: path.display().to_string(), thumb, width: w, height: h, size, duration_ms })
 }
 
 /// Removes the files of a message's attachments (for callers deleting messages). Only files inside `dir` are

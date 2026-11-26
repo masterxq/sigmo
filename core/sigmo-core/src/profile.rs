@@ -303,7 +303,15 @@ pub async fn sync_contacts_from_store(core: &Rc<Core>) {
                     changed.push(t);
                 }
             }
-            if db.thread_exists(&ids::contact_thread(&aci)).unwrap_or(false) {
+            let thread = ids::contact_thread(&aci);
+            if db.thread_exists(&thread).unwrap_or(false) {
+                // The primary device's view of the chat's disappearing-messages timer.
+                let timer = (i64::from(c.expire_timer), i64::from(c.expire_timer_version));
+                if let Ok((true, true)) = db.apply_expire_timer(&thread, timer.0, timer.1.max(1), false) {
+                    if !changed.contains(&thread) {
+                        changed.push(thread);
+                    }
+                }
                 with_thread.push(aci);
             }
         }

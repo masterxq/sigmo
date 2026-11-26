@@ -46,7 +46,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `unlink_device` | `device_id` | |
 | `connect` | `mode` `persistent`/`drain` | `connection`; bei `drain` nach `queue_empty` selbst trennen (siehe Verbindung) |
 | `disconnect` | | `connection {state:"offline"}` |
-| `send` | `thread`, `body`, `quote` `{author, ts}` (optional), `attachments` `[path]`, `local_id` | `message_new` sofort (Status `pending`), später `message_updated`; `result.data {message_id, ts}`; leert den Entwurf des Threads |
+| `send` | `thread`, `body`, `quote` `{author, ts}` (optional), `attachments` `[path` oder `{path, voice_note}]` (`voice_note:true` = Sprachnachricht), `local_id` | `message_new` sofort (Status `pending`), später `message_updated`; `result.data {message_id, ts}`; leert den Entwurf des Threads |
 | `react` | `thread`, `target_author`, `target_ts`, `emoji`, `remove` | `message_updated`; `data {message_id}` |
 | `edit` | `thread`, `target_ts`, `body` | `message_updated` (nur eigene, Signal-Grenze 24 h, sonst `edit_window_expired`); `data {message_id}` |
 | `delete` | `thread`, `target_author`, `target_ts`, `scope` `me`/`everyone` | `message_updated` bzw. `message_removed`; `data {message_id}` |
@@ -56,6 +56,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `thread_delete` | `thread` | Verlauf lokal löschen, `thread_removed` |
 | `thread_archive` | `thread`, `archived` | |
 | `thread_mute` | `thread`, `until` (0 = aus, -1 = immer) | |
+| `thread_set_expiry` | `thread`, `seconds` (0 = aus) | Verschwindende Nachrichten (siehe unten): Systemnachricht `expire_timer:<s>` (`outgoing:true`), `thread_updated` mit `expire_timer`; `data {thread, seconds}`. Einzelchat/Notiz sofort lokal, Versand über die Warteschlange; Gruppe direkt am Gruppenserver (online nötig, Fehler wie `group_update`) |
 | `group_create` | `title`, `members` `[aci]`, `avatar` (Pfad, optional) | `thread_updated`, `result.data.thread` |
 | `group_update` | `group`, `title`/`description`/`avatar` (je optional; `avatar:""` entfernt) | `group_updated`; `data {thread}` |
 | `group_add_members` | `group`, `members` `[aci]` | `data {thread, added, invited}` |
@@ -73,7 +74,8 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 `already_registered`, `unknown_command`, `not_found`, `not_member`, `forbidden`, `last_admin`, `conflict`,
 `rate_limited`, `rejected`, `invalid_phone`, `no_identity`, `not_supported`, `edit_window_expired`,
 `no_registration_session`, `wrong_code`, `registration_lock`, `session_expired`, `unknown group: …`,
-`invalid group: …`, `invalid thread id: …`, `message not found`, `empty message`. Andere Fehler sind freier Text.
+`invalid group: …`, `invalid thread id: …`, `message not found`, `empty message`, `missing seconds`,
+`invalid seconds: …`. Andere Fehler sind freier Text.
 
 ## Ereignisse (`EventSink::deliver`)
 
@@ -157,6 +159,18 @@ anderen Gerät). Der Kern erzeugt derzeit:
 | `expire_timer:<sekunden>` | Zeit für verschwindende Nachrichten gesetzt, `0` = aus |
 
 Systemnachrichten zählen nicht als ungelesen, lösen kein `notify` aus und werden nicht zu `thread.last_snippet`.
+Eigene Änderungen (Gruppenänderungen, Timer, auch von einem anderen eigenen Gerät) haben `author` = eigene ACI und
+`outgoing:true`. Eine Gruppenänderung, die nur den Timer betrifft, erscheint als `expire_timer:<s>`, sonst als
+`group_update`. Der Eintrag von `thread_set_expiry` im Einzelchat hat einen Sendestatus (`pending` -> `sent`/`failed`).
+
+### Verschwindende Nachrichten
+
+`thread.expire_timer` ist die aktuelle Zeit des Chats in Sekunden (0 = aus); neue eigene Nachrichten erhalten sie
+als `expires_in`. Einzelchats: jede gesendete Nachricht trägt Timer und Timer-Version (wie aktuelle Signal-Clients);
+eine eingehende Nachricht mit neuerer oder gleicher Version übernimmt ihren Timer, ältere werden ignoriert. Ändert
+eine gewöhnliche Nachricht den Timer, steht davor eine Systemnachricht `expire_timer:<s>` des Absenders. Gruppen:
+der Timer ist Teil des Gruppenzustands (Gruppenänderung am Server); Timer in Gruppennachrichten zählen nicht. Ein
+Kontakt-Sync vom Hauptgerät übernimmt Timer neuerer Version ohne Systemnachricht.
 
 ## Abfragen (`query`)
 
@@ -171,12 +185,19 @@ Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs 
 | `thread` | `thread` | `thread` oder `null` |
 | `messages` | `thread`, `before_id` (optional), `limit` (Vorgabe 50, höchstens 500) | `[message]`, neueste zuletzt; mit `before_id` die `limit` Nachrichten direkt davor |
 | `message` | `id` | `message` oder `null` |
+| `search` | `text`, `thread` (optional, ohne = alle Chats), `limit` (Vorgabe 50, höchstens 500) | `[message]`, neueste zuerst (siehe unten) |
 | `unread_total` | | Zahl, wie Ereignis `unread_total` |
 | `options` | | `{read_receipts, typing_indicators, link_previews}` |
 | `contacts` | `filter` (optional) | `[{aci, name, number, username, avatar, blocked}]` |
 | `profile` | | `{given_name, family_name, about, avatar, number, username}` |
 | `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [{aci, name}], invite_link, i_am_admin}` oder `null` |
 | `identity` | `aci` | `{safety_number, verified}` |
+
+`search`: findet `text` (vorn/hinten getrimmt) als Teilzeichenkette, ohne Rücksicht auf Groß-/Kleinschreibung
+(Unicode, also auch `Ä`/`ä`). Durchsucht werden der aktuelle Text (nach Bearbeitungen) sowie Bildunterschriften und
+Dateinamen der Anhänge; gelöschte Nachrichten und Systemnachrichten nie. Ab 3 Zeichen über einen Volltextindex
+(FTS5, Trigramme), kürzere Suchtexte durchlaufen die Nachrichten (im Chat über den Index, ohne `thread` alle). Leerer
+`text` liefert `[]`.
 
 ## Objekte
 
@@ -185,7 +206,7 @@ thread = {
   "id": "c:…", "kind": "contact|group|self", "title": "…", "avatar": "/pfad|''",
   "last_ts": 0, "last_snippet": "…", "last_author": "…", "last_author_aci": "<aci>|''", "unread": 0,
   "muted_until": 0, "archived": false, "draft": "", "typing": [], "blocked": false,
-  "left": false, "member_count": 0
+  "left": false, "member_count": 0, "expire_timer": 0
 }
 message = {
   "id": 1, "thread": "c:…", "author": "<aci>", "author_name": "…", "outgoing": true,
@@ -195,7 +216,7 @@ message = {
   "reactions": [{"emoji": "👍", "count": 2, "mine": true, "authors": ["…"]}],
   "attachments": [{"index": 0, "mime": "image/jpeg", "file": "/pfad|''", "thumb": "/pfad|''",
                    "width": 0, "height": 0, "size": 0, "name": "…", "caption": "…", "sticker": false,
-                   "state": "remote|loading|ready|failed"}],
+                   "voice_note": false, "duration_ms": 0, "state": "remote|loading|ready|failed"}],
   "expires_in": 0
 }
 ```
@@ -209,5 +230,9 @@ message = {
   Benutzername oder notfalls die ACI. Für `n:self` leer. `typing` ist in Abfragen immer `[]` (nur im Ereignis gefüllt).
 - `message.author_name`: Anzeigename wie oben, leer bei eigenen Nachrichten. `status` ist bei eingehenden immer
   `received`.
+- `thread.expire_timer`: Sekunden für verschwindende Nachrichten, 0 = aus (siehe oben).
 - Anhänge: `caption` ist die Bildunterschrift, `sticker:true` markiert einen Sticker (immer der letzte Eintrag).
+  `voice_note:true` markiert eine Sprachnachricht (Signal-Flag `VOICE_MESSAGE`). `duration_ms` (Spieldauer) gibt es
+  nur für Audio, dessen Datei vorliegt und dessen Format der Kern lesen kann (AAC/ADTS, MP4/M4A, Ogg Opus/Vorbis);
+  sonst fehlt das Feld.
   `file`/`thumb` sind leer, solange `state` nicht `ready` ist; `width`/`height` können 0 sein.
