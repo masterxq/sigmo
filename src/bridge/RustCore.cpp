@@ -113,16 +113,18 @@ QJsonValue RustCore::query(const QJsonObject &q)
     }
     const QByteArray json = toJson(q);
     const rust::String answer = m_handle->core->query(rust::Str(json.constData(), json.size()));
+    // QJsonDocument only takes objects and arrays at the top level; wrap the answer so that null, strings and
+    // numbers parse as well.
+    QByteArray wrapped = QByteArrayLiteral("{\"v\":");
+    wrapped.append(answer.data(), qsizetype(answer.size()));
+    wrapped.append('}');
     QJsonParseError error;
-    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(answer.data(), qsizetype(answer.size())), &error);
+    const QJsonDocument doc = QJsonDocument::fromJson(wrapped, &error);
     if (error.error != QJsonParseError::NoError) {
         qCWarning(lcCore) << "query answer is no JSON:" << q.value(u"q").toString() << error.errorString();
         return {};
     }
-    if (doc.isArray()) {
-        return doc.array();
-    }
-    return doc.object();
+    return doc.object().value(u"v");
 }
 
 void RustCore::shutdown()

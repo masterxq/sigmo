@@ -88,6 +88,7 @@ int main(int argc, char *argv[])
     about.setupCommandLine(&parser);
     parser.addOption({u"background"_s, i18n("Start without a window and keep running in the background.")});
     parser.addOption({u"mock"_s, i18n("Use built-in sample data instead of a Signal account (for development).")});
+    parser.addOption({u"no-keychain"_s, i18n("Keep the database key in a file instead of the wallet.")});
     parser.addOption({u"data-dir"_s, i18n("Directory for account data and databases."), u"dir"_s});
     parser.addPositionalArgument(u"urls"_s, i18n("sgnl:// or signalcaptcha:// links to open."), u"[urls...]"_s);
     parser.process(qapp);
@@ -174,7 +175,8 @@ int main(int argc, char *argv[])
             dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
         }
         QDir().mkpath(dataDir);
-        auto *key = new DatabaseKey(&qapp);
+        auto *key = new DatabaseKey(dataDir, &qapp);
+        key->setUseKeychain(!parser.isSet(u"no-keychain"_s));
         QObject::connect(key, &DatabaseKey::ready, &qapp, [rustCore, dataDir, startUi, api](const QString &k) {
             const QString error = rustCore->start(dataDir, k);
             if (!error.isEmpty()) {
