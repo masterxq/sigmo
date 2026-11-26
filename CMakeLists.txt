@@ -16,7 +16,7 @@ include(ECMQmlModule)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Quick Qml QuickControls2 DBus Network Svg Concurrent Test)
 find_package(KF6 6.10 REQUIRED COMPONENTS Kirigami Notifications StatusNotifierItem I18n CoreAddons DBusAddons
              Config WindowSystem)
-find_package(KF6 6.10 COMPONENTS People Contacts)
+find_package(KF6 6.10 COMPONENTS People Contacts Prison)
 find_package(KF6KirigamiAddons 1.4 REQUIRED)
 find_package(QCoro6 REQUIRED COMPONENTS Core DBus)
 find_package(KUnifiedPush)
@@ -35,6 +35,7 @@ if(SIGMO_WITH_RUST_CORE)
 endif()
 
 add_subdirectory(src)
+add_subdirectory(qml)
 add_subdirectory(data)
 
 if(BUILD_TESTING)
