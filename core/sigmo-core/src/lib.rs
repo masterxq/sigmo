@@ -8,10 +8,12 @@ pub mod core;
 pub mod groups;
 pub mod identity;
 pub mod ids;
+pub mod media;
 pub mod presage_ext;
 pub mod profile;
 pub mod receive;
 pub mod send;
+pub mod service;
 pub mod timeline;
 
 pub use crate::core::{start, Config, CoreHandle, EventSink};
