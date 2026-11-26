@@ -1,0 +1,76 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Sigmo
+Upstream-Contact: masterxq <masterxq@users.noreply.github.com>
+Source: https://github.com/masterxq/sigmo
+Comment: The source package is a commit of the Sigmo repository (git archive)
+ plus the Rust crates the program is built from under vendor/ and
+ .cargo/config.toml pointing cargo there, both added by debian/build.sh.
+
+Files: *
+Copyright: 2026 masterxq and the Sigmo contributors
+License: AGPL-3.0-or-later
+
+Files: core/vendor/presage/*
+Copyright: Gabriel Féron and the presage contributors
+ 2026 masterxq and the Sigmo contributors (the changes marked "Sigmo:")
+License: AGPL-3.0-only
+Comment: presage (https://github.com/whisperfish/presage) at the revision named
+ in core/Cargo.toml, copied into the source with a switch for link previews and
+ used through [patch] instead of the git source.
+
+Files: vendor/*
+Copyright: The authors of each crate, named in vendor/<crate>/Cargo.toml and in
+ the license files of the crate.
+License: other
+ Each crate is under the license expression in the field "license" of its
+ Cargo.toml. Most crates are under MIT, Apache-2.0 or a choice of both; presage,
+ presage-store-sqlite, libsignal-service and the libsignal crates are under
+ AGPL-3.0-only; others are under BSD-1-Clause, BSD-2-Clause, BSD-3-Clause, ISC,
+ MPL-2.0, Unicode-3.0, Zlib, Unlicense, BSL-1.0, CC0-1.0, MIT-0,
+ LGPL-2.1-or-later or CDLA-Permissive-2.0, mostly as one choice among several.
+ sqlcipher-crypto-provider names no license in its Cargo.toml; it is part of
+ the whisperfish fork of rusqlite, whose repository is under MIT (Copyright (c)
+ 2014 The rusqlite developers). Some crates carry C libraries with their own
+ license files: libsqlite3-sys builds the bundled SQLCipher (BSD-3-Clause,
+ Zetetic LLC) with the crypto provider in Rust from sqlcipher-crypto-provider,
+ boring-sys builds BoringSSL, aws-lc-sys builds AWS-LC and ring carries
+ BoringSSL derived code (ISC, Apache-2.0, MIT, BSD-3-Clause). The crates for
+ Windows targets (windows-*, winapi-*) carry import libraries that are not used
+ on Linux. /usr/share/doc/sigmo/vendor-licenses.gz lists every crate with version
+ and license expression and contains the license texts the crates ship.
+
+Files: debian/*
+Copyright: 2026 masterxq <masterxq@users.noreply.github.com>
+License: AGPL-3.0-or-later
+
+Files: debian/vendor-licenses
+Copyright: 2026 pocket-debs <masterxq@users.noreply.github.com>
+License: AGPL-3.0-only
+Comment: Taken unchanged from the packaging of flare-signal in pocket-debs.
+
+License: AGPL-3.0-or-later
+ This program is free software: you can redistribute it and/or modify it under
+ the terms of the GNU Affero General Public License as published by the Free
+ Software Foundation, either version 3 of the License, or (at your option) any
+ later version.
+ .
+ This program is distributed in the hope that it will be useful, but WITHOUT
+ ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+ details.
+ .
+ The full text of the GNU Affero General Public License version 3 is in
+ /usr/share/doc/sigmo/LICENSE.gz (the file LICENSE of the source).
+
+License: AGPL-3.0-only
+ This program is free software: you can redistribute it and/or modify it under
+ the terms of the GNU Affero General Public License as published by the Free
+ Software Foundation, version 3 of the License.
+ .
+ This program is distributed in the hope that it will be useful, but WITHOUT
+ ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+ details.
+ .
+ The full text of the GNU Affero General Public License version 3 is in
+ /usr/share/doc/sigmo/LICENSE.gz (the file LICENSE of the source).

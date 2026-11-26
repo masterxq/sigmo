@@ -1,0 +1,77 @@
+Source: sigmo
+Section: net
+Priority: optional
+Maintainer: masterxq <masterxq@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ cargo (>= 1.94),
+ cmake (>= 3.25),
+ corrosion (>= 0.5),
+ extra-cmake-modules (>= 6.0),
+ gettext,
+ git,
+ kirigami-addons-dev (>= 1.4),
+ libclang-dev,
+ libkf6config-dev (>= 6.10),
+ libkf6contacts-dev (>= 6.10),
+ libkf6coreaddons-dev (>= 6.10),
+ libkf6dbusaddons-dev (>= 6.10),
+ libkf6i18n-dev (>= 6.10),
+ libkf6notifications-dev (>= 6.10),
+ libkf6people-dev (>= 6.10),
+ libkf6prison-dev (>= 6.10),
+ libkf6statusnotifieritem-dev (>= 6.10),
+ libkf6windowsystem-dev (>= 6.10),
+ libkirigami-dev (>= 6.10),
+ libkunifiedpush-dev,
+ ninja-build,
+ pkgconf,
+ protobuf-compiler,
+ qml6-module-qtmultimedia,
+ qcoro-qt6-dev,
+ qt6-base-dev (>= 6.8),
+ qt6-declarative-dev (>= 6.8),
+ qt6-svg-dev (>= 6.8),
+ qtkeychain-qt6-dev,
+ rustc (>= 1.94),
+Standards-Version: 4.7.2
+Homepage: https://github.com/masterxq/sigmo
+Vcs-Browser: https://github.com/masterxq/sigmo
+Vcs-Git: https://github.com/masterxq/sigmo.git
+Rules-Requires-Root: no
+
+Package: sigmo
+Architecture: any
+Depends:
+ qml6-module-org-kde-kirigami,
+ qml6-module-org-kde-kirigamiaddons-formcard,
+ qml6-module-org-kde-prison,
+ qml6-module-qtcore,
+ qml6-module-qtmultimedia,
+ qml6-module-qtqml-workerscript,
+ qml6-module-qtquick,
+ qml6-module-qtquick-controls,
+ qml6-module-qtquick-dialogs,
+ qml6-module-qtquick-layouts,
+ qml6-module-qtquick-shapes,
+ qml6-module-qtquick-templates,
+ qml6-module-qtquick-window,
+ qt6-image-formats-plugins,
+ qt6-svg-plugins,
+ ${misc:Depends},
+ ${shlibs:Depends},
+Recommends:
+ ca-certificates,
+ kwallet6 | gnome-keyring,
+Description: unofficial Signal messenger for Linux phones (Qt 6, Kirigami)
+ Sigmo is an unofficial client for the Signal messenger, made for phones with
+ Plasma Mobile. The interface is written with Qt 6 and Kirigami, the protocol
+ core in Rust on presage, libsignal-service-rs and libsignal. It is linked as an
+ additional device to an existing Signal account or registered as the primary
+ device.
+ .
+ Sigmo starts in the background at login and receives messages without an open
+ window. The database key is kept in the Secret Service (KWallet or
+ gnome-keyring).
+ .
+ Sigmo is not affiliated with Signal Messenger LLC.

@@ -1,0 +1,33 @@
+#!/usr/bin/make -f
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+# All crates come from vendor/, added by debian/build.sh; .cargo/config.toml replaces crates.io and the git sources.
+# This also covers "cargo install cxxbridge-cmd" that corrosion_add_cxxbridge runs when no matching cxxbridge is
+# installed.
+export CARGO_NET_OFFLINE = true
+export CARGO_HOME = $(CURDIR)/debian/cargo-home
+# Cargo profile "release" of the workspace, which Corrosion selects for every build type except Debug, with full LTO
+# in one codegen unit instead of thin LTO in four: about a sixth smaller program for about half again the build
+# time. opt-level stays 3 (crypto, SQLCipher key derivation). Symbols are removed by dh_strip.
+export CARGO_PROFILE_RELEASE_LTO = fat
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS = 1
+
+%:
+	dh $@ --buildsystem=cmake+ninja
+
+# vendor/*/Cargo.toml.orig are listed in .cargo-checksum.json; dh_clean would delete them as *.orig.
+override_dh_clean:
+	dh_clean -XCargo.toml.orig
+
+override_dh_auto_configure:
+	dh_auto_configure -- \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DBUILD_TESTING=OFF \
+		-DSIGMO_WITH_RUST_CORE=ON
+
+execute_after_dh_auto_install:
+	sh debian/vendor-licenses vendor > debian/vendor-licenses.txt
+
+execute_after_dh_installdocs:
+	install -m 644 debian/vendor-licenses.txt debian/sigmo/usr/share/doc/sigmo/vendor-licenses
