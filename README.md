@@ -14,6 +14,26 @@ Sigmo was built with the help of AI; review and approval are done by a human.
 - Architecture (German): [docs/architektur.md](docs/architektur.md)
 - Core interface (German): [docs/schnittstelle.md](docs/schnittstelle.md)
 
+## Packages
+
+Every push to `main` builds a Debian package for arm64 (`.github/workflows/deb.yml`, `debian/build.sh`) against
+Debian testing (`forky`), [Mobian](https://mobian.org) and the APT registry
+[moblix on Codeberg](https://codeberg.org/moblix/-/packages), whose packages take precedence in the build as on the
+phone. The package is published to that registry (suite `testing`, component `main`); each run of the workflow
+also keeps it as the artifact `sigmo_<version>_arm64` (`.deb`, source package, build log, `SHA256SUMS`).
+
+Set up the source as described in [pocket-debs](https://github.com/masterxq/pocket-debs):
+
+    sudo curl -o /etc/apt/keyrings/forgejo-moblix.asc https://codeberg.org/api/packages/moblix/debian/repository.key
+    echo "deb [signed-by=/etc/apt/keyrings/forgejo-moblix.asc] https://codeberg.org/api/packages/moblix/debian testing main" \
+        | sudo tee /etc/apt/sources.list.d/moblix.list
+    sudo apt update && sudo apt install sigmo
+
+The package is built with the moblix versions of Qt and KDE packages; where they differ from Debian's, give the
+source precedence (`Pin: origin codeberg.org`, `Pin-Priority: 1001` in `/etc/apt/preferences.d/`). The packages
+are test builds of the current state of `main`, not releases. `debian/build.sh` also builds the
+package of the committed `HEAD` locally in a Docker container for the machine's own architecture.
+
 ## License
 
 AGPL-3.0-or-later, see [LICENSE](LICENSE).
