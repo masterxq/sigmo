@@ -230,7 +230,7 @@ int main(int argc, char *argv[])
             }
             (*bootCore)(false);
         }, &qapp);
-        QObject::connect(api, SIGNAL(dataResetRequested()), reset, SLOT(run()));
+        QObject::connect(api, &SigmoApi::dataResetRequested, reset, &DataReset::run);
 
         (*bootCore)(true);
     } else
