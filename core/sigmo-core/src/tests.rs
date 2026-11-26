@@ -286,3 +286,37 @@ fn offline_commands_queue_and_apply_locally() {
         assert_eq!(f.core.db.borrow().outbox_len().unwrap(), 0);
     });
 }
+
+#[test]
+fn sending_clears_the_draft() {
+    run(async {
+        let f = Fixture::new().await;
+        crate::receive::ingest(&f.core, &f.text(1000, "hi")).await.unwrap();
+        crate::send::set_draft(&f.core, &json!({"thread": f.bob_thread(), "text": "half"})).unwrap();
+        assert_eq!(f.query(json!({"q": "thread", "thread": f.bob_thread()}))["draft"], "half");
+        crate::send::send(&f.core, &json!({"thread": f.bob_thread(), "body": "full"})).await.unwrap();
+        let t = f.query(json!({"q": "thread", "thread": f.bob_thread()}));
+        assert_eq!(t["draft"], "");
+        assert_eq!(t["last_snippet"], "full");
+    });
+}
+
+#[test]
+fn another_account_never_sees_the_old_timeline() {
+    run(async {
+        let f = Fixture::new().await;
+        crate::receive::ingest(&f.core, &f.text(1000, "old")).await.unwrap();
+        // The timeline was written by a different account.
+        f.core.db.borrow_mut().set_self_aci(&Uuid::new_v4().to_string()).unwrap();
+        let manager = f.core.manager().unwrap();
+        crate::account::activate(&f.core, manager).await;
+        assert_eq!(f.core.db.borrow().self_aci(), f.me.to_string());
+        let threads = f.query(json!({"q": "threads"}));
+        assert!(threads.as_array().unwrap().iter().all(|t| t["id"] != f.bob_thread()));
+        // Activating the same account again keeps its history.
+        crate::receive::ingest(&f.core, &f.text(2000, "new")).await.unwrap();
+        let manager = f.core.manager().unwrap();
+        crate::account::activate(&f.core, manager).await;
+        assert_eq!(f.query(json!({"q": "messages", "thread": f.bob_thread()}))[0]["body"], "new");
+    });
+}

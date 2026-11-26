@@ -204,6 +204,8 @@ pub(crate) async fn open_store(config: &Config) -> Result<SqliteStore> {
 
 async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
     crate::account::load_on_start(&core).await;
+    // Tray and launcher badge start with the stored count, not with zero.
+    core.emit_unread_total();
     tokio::task::spawn_local(crate::send::outbox_worker(core.clone()));
     tokio::task::spawn_local(crate::send::expiry_worker(core.clone()));
     while let Some(msg) = rx.recv().await {

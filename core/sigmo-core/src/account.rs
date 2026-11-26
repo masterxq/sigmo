@@ -62,9 +62,20 @@ pub async fn load_on_start(core: &Rc<Core>) {
 }
 
 /// Makes a registered manager the active account and publishes its state.
-async fn activate(core: &Rc<Core>, manager: Manager<SqliteStore, Registered>) {
+pub(crate) async fn activate(core: &Rc<Core>, manager: Manager<SqliteStore, Registered>) {
     let data = manager.registration_data();
     let aci = data.service_ids.aci.to_string();
+    let previous = core.db.borrow().self_aci().to_owned();
+    if !previous.is_empty() && previous != aci {
+        // The timeline belongs to another account (for example after the protocol store was lost and a
+        // different number was linked): never mix histories.
+        warn!("timeline belongs to another account, clearing it");
+        if let Err(e) = core.db.borrow_mut().clear_account_data() {
+            warn!(error = %e, "cannot clear the old timeline");
+        }
+        let _ = std::fs::remove_dir_all(core.attachments_dir());
+        let _ = std::fs::remove_dir_all(core.avatars_dir());
+    }
     let number = data.phone_number.to_string();
     let device_id = u32::from(manager.device_id());
     let primary = manager.registration_type() == RegistrationType::Primary;
@@ -461,14 +472,7 @@ pub async fn logout(core: &Rc<Core>) -> Result<Value> {
     let mut store = core.store.clone();
     store.clear_registration().await?;
     store.clear_contents().await?;
-    {
-        let db = core.db.borrow();
-        db.conn().execute_batch(
-            "DELETE FROM outbox; DELETE FROM reactions; DELETE FROM edits; DELETE FROM receipts;
-             DELETE FROM messages; DELETE FROM threads; DELETE FROM contacts; DELETE FROM kv;",
-        )?;
-    }
-    core.db.borrow_mut().set_self_aci("")?;
+    core.db.borrow_mut().clear_account_data()?;
     let _ = std::fs::remove_dir_all(core.attachments_dir());
     let _ = std::fs::remove_dir_all(core.avatars_dir());
     set_state(core, "unregistered");

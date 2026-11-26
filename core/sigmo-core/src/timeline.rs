@@ -245,6 +245,17 @@ impl Timeline {
         Ok(())
     }
 
+    /// Removes everything that belongs to an account (history, contacts, queue, account keys).
+    /// User options (`opt.*`) stay.
+    pub fn clear_account_data(&mut self) -> Result<()> {
+        self.conn.execute_batch(
+            "DELETE FROM outbox; DELETE FROM reactions; DELETE FROM edits; DELETE FROM receipts;
+             DELETE FROM messages; DELETE FROM threads; DELETE FROM contacts; DELETE FROM kv WHERE k NOT LIKE 'opt.%';",
+        )?;
+        self.self_aci.clear();
+        Ok(())
+    }
+
     // ---------------------------------------------------------------------------------------------- threads
 
     /// Creates the thread if missing. Returns true when it was created.
@@ -290,20 +301,30 @@ impl Timeline {
         thread_json(&self.conn, id)
     }
 
-    /// Recomputes last activity, snippet and unread counter of a thread.
+    /// Recomputes last activity, snippet and unread counter of a thread. System messages count as activity
+    /// but do not provide the snippet (their body is a machine-readable code).
     pub fn refresh_thread(&self, id: &str) -> Result<()> {
-        let last: Option<(i64, String, String, String)> = self
+        let ts: i64 = self
             .conn
             .query_row(
-                "SELECT ts, body, author, attachments FROM messages
-                 WHERE thread = ?1 AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT 1",
+                "SELECT ts FROM messages WHERE thread = ?1 AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT 1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let last: Option<(String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT body, author, attachments FROM messages
+                 WHERE thread = ?1 AND deleted = 0 AND kind <> 'system' ORDER BY ts DESC, id DESC LIMIT 1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let (ts, snippet, author) = match last {
-            Some((ts, body, author, atts)) => (ts, snippet_of(&body, &atts), author),
-            None => (0, String::new(), String::new()),
+        let (snippet, author) = match last {
+            Some((body, author, atts)) => (snippet_of(&body, &atts), author),
+            None => (String::new(), String::new()),
         };
         self.conn.execute(
             "UPDATE threads SET
@@ -864,17 +885,36 @@ fn thread_from_row(r: &Row) -> rusqlite::Result<Value> {
     }))
 }
 
+/// The stored `last_author` is an ACI. The interface carries the display name in `last_author` (empty for our
+/// own messages) and the ACI in `last_author_aci`, resolved at read time so that renames show up at once.
+fn resolve_last_author(conn: &Connection, self_aci: &str, mut t: Value) -> Result<Value> {
+    let aci = t["last_author"].as_str().unwrap_or_default().to_owned();
+    let name = if aci.is_empty() || aci == self_aci { String::new() } else { display_name(conn, &aci)? };
+    t["last_author"] = json!(name);
+    t["last_author_aci"] = json!(aci);
+    Ok(t)
+}
+
 pub fn thread_json(conn: &Connection, id: &str) -> Result<Option<Value>> {
     let sql = format!("SELECT {THREAD_COLS} FROM threads WHERE id = ?1");
-    Ok(conn.query_row(&sql, [id], thread_from_row).optional()?)
+    let Some(t) = conn.query_row(&sql, [id], thread_from_row).optional()? else {
+        return Ok(None);
+    };
+    let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
+    Ok(Some(resolve_last_author(conn, &self_aci, t)?))
 }
 
 fn threads_json(conn: &Connection, archived: bool) -> Result<Value> {
+    let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
     let sql = format!("SELECT {THREAD_COLS} FROM threads WHERE archived = ?1 ORDER BY last_ts DESC, id");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
         .query_map([archived], thread_from_row)?
         .collect::<Result<Vec<_>, _>>()?;
+    let rows = rows
+        .into_iter()
+        .map(|t| resolve_last_author(conn, &self_aci, t))
+        .collect::<Result<Vec<_>>>()?;
     Ok(Value::Array(rows))
 }
 
@@ -1374,6 +1414,70 @@ mod tests {
             .query_row("SELECT verified FROM contacts WHERE aci = ?1", [BOB], |r| r.get(0))
             .unwrap();
         assert!(!v, "a new identity key resets verification");
+    }
+
+    #[test]
+    fn thread_object_contract() {
+        let (_d, t) = db();
+        let th = format!("c:{BOB}");
+        t.upsert_contact(BOB, "Bob B.", "", "", "").unwrap();
+        incoming(&t, 1000, "hi");
+        let v = t.thread_json(&th).unwrap().unwrap();
+        for k in [
+            "id", "kind", "title", "avatar", "last_ts", "last_snippet", "last_author", "last_author_aci", "unread",
+            "muted_until", "archived", "draft", "typing", "blocked", "left", "member_count",
+        ] {
+            assert!(v.get(k).is_some(), "thread.{k} missing");
+        }
+        assert_eq!(v["last_author"], "Bob B.");
+        assert_eq!(v["last_author_aci"], BOB);
+        outgoing(&t, 2000, "yo");
+        let v = t.query(&json!({"q": "threads"})).unwrap();
+        assert_eq!(v[0]["last_author"], "", "own messages carry no author name");
+        assert_eq!(v[0]["last_author_aci"], ME);
+
+        // A system message is activity, but not the snippet.
+        t.insert_message(&NewMessage {
+            thread: th.clone(),
+            author: BOB.into(),
+            ts: 3000,
+            status: "received".into(),
+            body: "expire_timer:3600".into(),
+            kind: "system".into(),
+            read: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+        let v = t.thread_json(&th).unwrap().unwrap();
+        assert_eq!(v["last_ts"], 3000);
+        assert_eq!(v["last_snippet"], "yo");
+        assert_eq!(v["unread"], 1);
+    }
+
+    #[test]
+    fn unknown_ids_answer_null() {
+        let (_d, t) = db();
+        assert!(t.query(&json!({"q": "thread", "thread": ""})).unwrap().is_null());
+        assert!(t.query(&json!({"q": "thread"})).unwrap().is_null());
+        assert!(t.query(&json!({"q": "thread", "thread": "c:nobody"})).unwrap().is_null());
+        assert!(t.query(&json!({"q": "message", "id": 4711})).unwrap().is_null());
+        assert!(t.query(&json!({"q": "group", "group": "g:00"})).unwrap().is_null());
+        assert_eq!(t.query(&json!({"q": "messages", "thread": "c:nobody"})).unwrap(), json!([]));
+        assert_eq!(t.query(&json!({"q": "unread_total"})).unwrap(), json!(0));
+        assert!(t.query(&json!({"q": "nonsense"})).is_err());
+    }
+
+    #[test]
+    fn clearing_account_data_keeps_options() {
+        let (_d, mut t) = db();
+        incoming(&t, 1000, "a");
+        t.kv_set("opt.read_receipts", "0").unwrap();
+        t.clear_account_data().unwrap();
+        assert_eq!(t.self_aci(), "");
+        assert_eq!(t.query(&json!({"q": "threads"})).unwrap(), json!([]));
+        assert_eq!(t.kv_get("opt.read_receipts").unwrap().as_deref(), Some("0"));
+        assert_eq!(t.kv_get("aci").unwrap(), None);
     }
 
     #[test]

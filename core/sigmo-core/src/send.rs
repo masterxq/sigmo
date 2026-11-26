@@ -121,7 +121,7 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
             }
         }
         let me = db.self_aci().to_owned();
-        db.insert_message(&NewMessage {
+        let id = db.insert_message(&NewMessage {
             thread: thread.clone(),
             author: me,
             outgoing: true,
@@ -136,7 +136,10 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
             local_id: s(cmd, "local_id").to_owned(),
             ..Default::default()
         })?
-        .ok_or_else(|| anyhow!("duplicate timestamp"))?
+        .ok_or_else(|| anyhow!("duplicate timestamp"))?;
+        // Sending ends the draft, as in other Signal clients.
+        db.set_thread_field(&thread, ThreadField::Draft, String::new().into())?;
+        id
     };
     let payload = json!({
         "ts": ts,
