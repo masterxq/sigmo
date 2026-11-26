@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [workspace]
 members = ["sigmo-core", "sigmo-ffi", "sigmo-cli"]
+exclude = ["vendor"]
 resolver = "2"
 
 [workspace.package]
@@ -34,3 +35,10 @@ codegen-units = 4
 # Same SQLCipher-capable libsqlite3-sys as presage, so the presage store and the timeline database share one copy.
 [patch.crates-io]
 libsqlite3-sys = { git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
+
+# presage at the rev above (AGPL-3.0-only, https://github.com/whisperfish/presage), vendored with one change:
+# `presage::model::previews::set_link_previews_enabled` switches off fetching link previews when sending
+# (marked "Sigmo:" in src/model/previews.rs and src/manager/registered.rs). The patch also applies to
+# presage-store-sqlite, which depends on presage by path inside the same repository.
+[patch."https://github.com/whisperfish/presage"]
+presage = { path = "vendor/presage" }

@@ -10,6 +10,7 @@ pub mod groups;
 pub mod identity;
 pub mod ids;
 pub mod media;
+pub mod options;
 pub mod presage_ext;
 pub mod profile;
 pub mod receive;

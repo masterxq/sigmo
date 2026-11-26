@@ -226,6 +226,7 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
             match &sm.content {
                 Some(sync_message::Content::Blocked(b)) => crate::profile::apply_blocked_sync(core, b),
                 Some(sync_message::Content::Verified(v)) => crate::profile::apply_verified_sync(core, v),
+                Some(sync_message::Content::Configuration(c)) => crate::options::apply_config_sync(core, c),
                 Some(sync_message::Content::FetchLatest(f))
                     if f.r#type() == sync_message::fetch_latest::Type::LocalProfile =>
                 {
@@ -259,6 +260,10 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 receipt_message::Type::Delivery => "delivered",
                 receipt_message::Type::Read | receipt_message::Type::Viewed => "read",
             };
+            // Read receipts are mutual: who does not send them does not see them.
+            if status == "read" && !crate::options::current(core).read_receipts {
+                return Ok(());
+            }
             let ts: Vec<i64> = rm.timestamp.iter().map(|t| *t as i64).collect();
             let changed = core.db.borrow().apply_receipt(&sender, &ts, status, ts_server)?;
             for id in changed {
@@ -270,7 +275,7 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 Some(g) => format!("g:{}", hex::encode(g)),
                 None => ids::contact_thread(&sender),
             };
-            if is_blocked(core, &thread, &sender) {
+            if is_blocked(core, &thread, &sender) || !crate::options::current(core).typing_indicators {
                 return Ok(());
             }
             let started = tm.action() == typing_message::Action::Started;

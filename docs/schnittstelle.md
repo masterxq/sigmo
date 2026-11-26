@@ -66,6 +66,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `attachment_download` | `message_id`, `index` | `message_updated`; `data {file}` oder `{already:true}` |
 | `block` | `aci` oder `group`, `blocked` | `thread_updated`; `data {blocked, synced}` |
 | `verify_identity` | `aci`, `verified` | `data {safety_number, verified}` |
+| `set_options` | `read_receipts`, `typing_indicators`, `link_previews` (je bool, optional; fehlt = unverändert) | `data` wie Abfrage `options`; bei Änderung Ereignis `options`; auf dem Hauptgerät Sync an gekoppelte Geräte |
 
 Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung nach `:`): `not_registered`,
 `already_registered`, `unknown_command`, `not_found`, `not_member`, `forbidden`, `last_admin`, `conflict`,
@@ -96,6 +97,7 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 | `identity_changed` | `aci` |
 | `call_incoming` | `thread`, `video` - Platzhalter, Anrufe noch nicht umgesetzt |
 | `error` | `scope` (`account`, `send`), `message` |
+| `options` | `read_receipts`, `typing_indicators`, `link_previews` - nach `set_options` oder Sync vom Hauptgerät |
 
 ### Felder von `registration`
 
@@ -119,6 +121,18 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 4. Bei Verbindungsabbruch kommt `connection{state:"offline", error}`. Der Kern verbindet nicht selbst neu; das
    entscheidet die Plattform (SyncScheduler).
 5. Ohne Konto schlägt `connect` mit `not_registered` fehl.
+
+### Datenschutz-Optionen
+
+Gespeichert in `sigmo.db` (bleiben nach `logout`), Vorgaben `read_receipts:true`, `typing_indicators:true`,
+`link_previews:false`. Wie bei Signal gegenseitig:
+- `read_receipts:false`: `mark_read` schickt keine Lesebestätigungen an Absender (der Gelesen-Sync an eigene Geräte
+  geht weiter); eingehende Lese-/Angesehen-Bestätigungen werden ignoriert (Status bleibt höchstens `delivered`).
+  Zustellbestätigungen gehen immer.
+- `typing_indicators:false`: `typing` sendet nichts (`data {sent:false}`), eingehende Tippanzeigen werden verworfen.
+- `link_previews:false`: beim Senden wird keine Linkvorschau abgerufen (sonst ruft der Kern die erste https-URL der
+  Nachricht ab, was dem Zielserver die IP-Adresse zeigt).
+- Ein gekoppeltes Gerät übernimmt die Werte aus dem Konfigurations-Sync des Hauptgeräts.
 
 ### Systemnachrichten
 
@@ -147,6 +161,7 @@ Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs 
 | `messages` | `thread`, `before_id` (optional), `limit` (Vorgabe 50, höchstens 500) | `[message]`, neueste zuletzt; mit `before_id` die `limit` Nachrichten direkt davor |
 | `message` | `id` | `message` oder `null` |
 | `unread_total` | | Zahl, wie Ereignis `unread_total` |
+| `options` | | `{read_receipts, typing_indicators, link_previews}` |
 | `contacts` | `filter` (optional) | `[{aci, name, number, username, avatar, blocked}]` |
 | `profile` | | `{given_name, family_name, about, avatar, number, username}` |
 | `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [{aci, name}], invite_link, i_am_admin}` oder `null` |

@@ -205,6 +205,7 @@ pub(crate) async fn open_store(config: &Config) -> Result<SqliteStore> {
 }
 
 async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
+    crate::options::apply(&core);
     crate::account::load_on_start(&core).await;
     // Tray and launcher badge start with the stored count, not with zero.
     core.emit_unread_total();
@@ -269,6 +270,7 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "attachment_download" => profile::attachment_download(core, cmd).await,
         "block" => profile::block(core, cmd).await,
         "verify_identity" => profile::verify_identity(core, cmd).await,
+        "set_options" => crate::options::set_options(core, cmd).await,
         other => {
             let _ = id;
             Err(anyhow!("unknown_command: {other}"))

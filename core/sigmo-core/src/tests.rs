@@ -348,3 +348,68 @@ fn blocked_groups_are_silent() {
         assert_eq!(f.query(json!({"q": "messages", "thread": thread})), json!([]));
     });
 }
+
+#[test]
+fn privacy_options() {
+    run(async {
+        let f = Fixture::new().await;
+        assert_eq!(
+            f.query(json!({"q": "options"})),
+            json!({"read_receipts": true, "typing_indicators": true, "link_previews": false})
+        );
+        crate::options::apply(&f.core);
+        assert!(!presage::model::previews::link_previews_enabled());
+
+        assert!(crate::options::set_options(&f.core, &json!({"read_receipts": "no"})).await.is_err());
+        let o = crate::options::set_options(&f.core, &json!({"read_receipts": false, "typing_indicators": false}))
+            .await
+            .unwrap();
+        assert_eq!(o, json!({"read_receipts": false, "typing_indicators": false, "link_previews": false}));
+        assert!(f.take_events().iter().any(|e| e["ev"] == "options" && e["read_receipts"] == false));
+        assert_eq!(f.query(json!({"q": "options"}))["typing_indicators"], false);
+
+        // Reading still syncs to our devices, but sends no receipt to the author.
+        crate::receive::ingest(&f.core, &f.text(1000, "hi")).await.unwrap();
+        crate::send::mark_read(&f.core, &json!({"thread": f.bob_thread(), "up_to_ts": 1000})).await.unwrap();
+        let read = f.core.db.borrow().outbox_items().unwrap().into_iter().find(|i| i.kind == "read").unwrap();
+        assert_eq!(read.payload["receipts"], false);
+
+        // Read receipts and typing of others are not shown either; delivery receipts are.
+        let r = crate::send::send(&f.core, &json!({"thread": f.bob_thread(), "body": "out"})).await.unwrap();
+        let ts = r["ts"].as_u64().unwrap();
+        f.take_events();
+        let receipt = |t: receipt_message::Type| ReceiptMessage { r#type: Some(t.into()), timestamp: vec![ts] };
+        crate::receive::ingest(&f.core, &f.content(f.bob, ts + 1, receipt(receipt_message::Type::Read).into())).await.unwrap();
+        assert!(f.take_events().is_empty());
+        crate::receive::ingest(&f.core, &f.content(f.bob, ts + 2, receipt(receipt_message::Type::Delivery).into()))
+            .await
+            .unwrap();
+        assert_eq!(f.take_events()[0]["message"]["status"], "delivered");
+        let typing = presage::libsignal_service::proto::TypingMessage {
+            timestamp: Some(ts + 3),
+            action: Some(presage::libsignal_service::proto::typing_message::Action::Started.into()),
+            group_id: None,
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, ts + 3, typing.into())).await.unwrap();
+        assert!(f.take_events().is_empty());
+
+        // The primary device changes the options.
+        let sync = SyncMessage {
+            content: Some(sync_message::Content::Configuration(sync_message::Configuration {
+                read_receipts: Some(true),
+                unidentified_delivery_indicators: None,
+                typing_indicators: None,
+                link_previews: Some(true),
+            })),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.me, ts + 4, sync.into())).await.unwrap();
+        assert_eq!(
+            f.query(json!({"q": "options"})),
+            json!({"read_receipts": true, "typing_indicators": false, "link_previews": true})
+        );
+        assert!(presage::model::previews::link_previews_enabled());
+        crate::options::set_options(&f.core, &json!({"link_previews": false})).await.unwrap();
+        assert!(!presage::model::previews::link_previews_enabled());
+    });
+}

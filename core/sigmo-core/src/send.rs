@@ -240,7 +240,9 @@ pub async fn mark_read(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     core.emit_unread_total();
     if !refs.is_empty() && core.manager.borrow().is_some() {
         let refs: Vec<Value> = refs.iter().map(|(a, t)| json!({"author": a, "ts": t})).collect();
-        queue(core, "read", &thread, json!({"refs": refs}), None)?;
+        // Without read receipts only our other devices learn about it.
+        let receipts = crate::options::current(core).read_receipts;
+        queue(core, "read", &thread, json!({"refs": refs, "receipts": receipts}), None)?;
     }
     Ok(json!({"count": refs.len()}))
 }
@@ -248,7 +250,7 @@ pub async fn mark_read(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 pub async fn typing(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (thread, tref) = thread_arg(cmd)?;
     let started = cmd["started"].as_bool().unwrap_or(true);
-    if !core.online.get() {
+    if !core.online.get() || !crate::options::current(core).typing_indicators {
         return Ok(json!({"sent": false}));
     }
     let mut manager = core.manager()?;
@@ -536,6 +538,21 @@ async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
             deliver(core, &item.thread, dm.into(), ts).await
         }
         "read" => send_read(core, p).await,
+        "config" => {
+            let mut manager = core.manager()?;
+            let me = manager.registration_data().service_ids.aci();
+            let sync = SyncMessage {
+                content: Some(sync_message::Content::Configuration(sync_message::Configuration {
+                    read_receipts: p["read_receipts"].as_bool(),
+                    unidentified_delivery_indicators: None,
+                    typing_indicators: p["typing_indicators"].as_bool(),
+                    link_previews: p["link_previews"].as_bool(),
+                })),
+                ..SyncMessage::with_padding(&mut rand::rng())
+            };
+            manager.send_message(ServiceId::Aci(me), sync, now_ms() as u64).await?;
+            Ok(())
+        }
         "delivery" => {
             let u = Uuid::parse_str(p["author"].as_str().unwrap_or_default()).map_err(|_| anyhow!("permanent: bad author"))?;
             let receipt = ReceiptMessage {
@@ -563,7 +580,8 @@ async fn send_read(core: &Rc<Core>, p: &Value) -> Result<()> {
     let mut manager = core.manager()?;
     let me = manager.registration_data().service_ids.aci();
     let now = now_ms() as u64;
-    for (author, timestamps) in &by_author {
+    let receipts = p["receipts"].as_bool().unwrap_or(true);
+    for (author, timestamps) in by_author.iter().filter(|_| receipts) {
         let Ok(u) = Uuid::parse_str(author) else { continue };
         if u == Uuid::from(me) {
             continue;

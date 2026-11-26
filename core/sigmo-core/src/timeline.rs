@@ -1199,6 +1199,7 @@ pub fn query(conn: &Connection, q: &Value) -> Result<Value> {
         "group" => group_json(conn, s("group")),
         "identity" => identity_json(conn, s("aci")),
         "unread_total" => Ok(json!(unread_total(conn, now_ms())?)),
+        "options" => Ok(crate::options::options_json(conn)),
         other => anyhow::bail!("unknown query: {other}"),
     }
 }
