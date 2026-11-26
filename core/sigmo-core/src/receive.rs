@@ -4,21 +4,421 @@
 use std::rc::Rc;
 
 use anyhow::{bail, Result};
-use serde_json::Value;
+use base64::Engine;
+use futures::StreamExt;
+use presage::libsignal_service::content::{Content, ContentBody};
+use presage::libsignal_service::prelude::ProtobufMessage;
+use presage::libsignal_service::proto::{
+    call_message, data_message, receipt_message, sync_message, typing_message, AttachmentPointer, DataMessage,
+    EditMessage,
+};
+use presage::libsignal_service::protocol::ServiceId;
+use presage::manager::Registered;
+use presage::model::messages::Received;
+use presage::store::Thread;
+use presage::Manager;
+use presage_store_sqlite::SqliteStore;
+use serde_json::{json, Value};
+use tracing::{debug, info, warn};
 
 use crate::core::Core;
+use crate::ids::{self, SELF_THREAD};
+use crate::timeline::{now_ms, NewMessage};
 
-pub fn connect(_core: &Rc<Core>, _cmd: &Value) -> Result<Value> {
-    bail!("not_implemented")
+const FLAG_EXPIRATION_TIMER_UPDATE: u32 = 2;
+
+pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    let drain = cmd["mode"].as_str() == Some("drain");
+    let manager = core.manager()?;
+    let running = core.receiving.borrow().as_ref().map(|(_, d)| *d);
+    // A persistent request upgrades a running drain; anything else keeps the running connection.
+    if let Some(running_drain) = running {
+        if !(running_drain && !drain) {
+            return Ok(json!({"already": true}));
+        }
+    }
+    stop(core);
+    let generation = core.receive_generation.get() + 1;
+    core.receive_generation.set(generation);
+    core.emit.emit("connection", json!({"state": "connecting"}));
+    let task = tokio::task::spawn_local(receive_loop(core.clone(), manager, drain, generation));
+    *core.receiving.borrow_mut() = Some((task.abort_handle(), drain));
+    Ok(json!({}))
 }
 
-pub fn disconnect(_core: &Rc<Core>) -> Result<Value> {
-    bail!("not_implemented")
+pub fn disconnect(core: &Rc<Core>) -> Result<Value> {
+    if core.manager.borrow().is_none() {
+        bail!("not_registered");
+    }
+    stop(core);
+    core.emit.emit("connection", json!({"state": "offline"}));
+    Ok(json!({}))
 }
 
+/// Stops the receive loop without emitting events.
 pub fn stop(core: &Core) {
-    if let Some(h) = core.receiving.borrow_mut().take() {
+    if let Some((h, _)) = core.receiving.borrow_mut().take() {
         h.abort();
     }
+    core.receive_generation.set(core.receive_generation.get() + 1);
     core.online.set(false);
+}
+
+async fn receive_loop(core: Rc<Core>, mut manager: Manager<SqliteStore, Registered>, drain: bool, generation: u64) {
+    let stream = match manager.receive_messages().await {
+        Ok(s) => s,
+        Err(e) => {
+            finish(&core, generation, Some(e.to_string()));
+            return;
+        }
+    };
+    futures::pin_mut!(stream);
+    core.emit.emit("connection", json!({"state": if drain { "draining" } else { "online" }}));
+    let mut error = Some("connection closed".to_owned());
+    while let Some(item) = stream.next().await {
+        match item {
+            Received::QueueEmpty => {
+                debug!("queue empty");
+                core.online.set(true);
+                core.emit.emit("queue_empty", json!({}));
+                crate::profile::refresh_identities(&core).await;
+                core.outbox_wake.notify_one();
+                if drain {
+                    // Give the outgoing queue a moment to flush before closing.
+                    crate::send::flush_outbox(&core).await;
+                    error = None;
+                    break;
+                }
+            }
+            Received::Contacts { .. } => crate::profile::sync_contacts_from_store(&core).await,
+            Received::DecryptionError(sender) => {
+                warn!(sender = %sender.service_id_string(), "message could not be decrypted");
+            }
+            Received::Content(content) => {
+                if let Err(e) = ingest(&core, &content).await {
+                    warn!(error = %e, "cannot store incoming content");
+                }
+            }
+        }
+    }
+    finish(&core, generation, error);
+}
+
+fn finish(core: &Core, generation: u64, error: Option<String>) {
+    if core.receive_generation.get() != generation {
+        return; // superseded by a newer connect or a disconnect
+    }
+    core.receiving.borrow_mut().take();
+    core.online.set(false);
+    let mut ev = json!({"state": "offline"});
+    if let Some(e) = error {
+        info!(error = %e, "receive loop ended");
+        ev["error"] = json!(e);
+    }
+    core.emit.emit("connection", ev);
+}
+
+fn uuid_of(id: &ServiceId) -> String {
+    id.raw_uuid().to_string()
+}
+
+/// Thread of a content, following presage's rules (sync transcripts go to the destination).
+fn thread_of(core: &Core, content: &Content) -> Option<String> {
+    let self_aci = core.db.borrow().self_aci().to_owned();
+    match Thread::try_from(content).ok()? {
+        Thread::Group(mk) => Some(ids::group_thread(&mk)),
+        Thread::Contact(sid) => {
+            let u = uuid_of(&sid);
+            Some(if u == self_aci { SELF_THREAD.to_owned() } else { ids::contact_thread(&u) })
+        }
+    }
+}
+
+/// Makes sure a thread exists; contact threads get the contact's display name.
+fn ensure_thread(core: &Core, thread: &str) -> bool {
+    let db = core.db.borrow();
+    let created = match ids::parse_thread(thread) {
+        Ok(ids::ThreadRef::Contact(u)) => {
+            let created = db.ensure_thread(thread, "contact", &db.display_name(&u.to_string()).unwrap_or_default());
+            let _ = db.refresh_contact_thread_title(&u.to_string());
+            created
+        }
+        Ok(ids::ThreadRef::Group(_)) => db.ensure_thread(thread, "group", ""),
+        Ok(ids::ThreadRef::SelfNote) => db.ensure_thread(thread, "self", ""),
+        Err(_) => Ok(false),
+    };
+    created.unwrap_or(false)
+}
+
+/// Maps one decrypted content to timeline changes and events.
+pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
+    let meta = &content.metadata;
+    let sender = uuid_of(&meta.sender);
+    let self_aci = core.db.borrow().self_aci().to_owned();
+    let ts_server = meta.server_timestamp.timestamp_millis();
+    match &content.body {
+        ContentBody::DataMessage(dm) => {
+            let Some(thread) = thread_of(core, content) else { return Ok(()) };
+            if core.db.borrow().contact_blocked(&sender).unwrap_or(false) && !thread.starts_with("g:") {
+                return Ok(());
+            }
+            if let Some(mk) = group_master_key(dm) {
+                if group_needs_refresh(core, &thread, dm) {
+                    crate::groups::refresh_from_store(core, &mk).await;
+                }
+            }
+            if dm.profile_key.is_some() && sender != self_aci {
+                crate::profile::schedule_profile_fetch(core, &sender);
+            }
+            data_message(core, &thread, &sender, dm, false, ts_server, meta.client_timestamp.timestamp_millis()).await?;
+        }
+        ContentBody::EditMessage(em) => {
+            let Some(thread) = thread_of(core, content) else { return Ok(()) };
+            edit_message(core, &thread, &sender, em)?;
+        }
+        ContentBody::SynchronizeMessage(sm) => {
+            if let Some(sync_message::Content::Sent(sent)) = &sm.content {
+                if let Some(thread) = thread_of(core, content) {
+                    if let Some(dm) = &sent.message {
+                        if let Some(mk) = group_master_key(dm) {
+                            if group_needs_refresh(core, &thread, dm) {
+                                crate::groups::refresh_from_store(core, &mk).await;
+                            }
+                        }
+                        let ts = sent.timestamp.map(|t| t as i64).unwrap_or(ts_server);
+                        data_message(core, &thread, &self_aci, dm, true, ts_server, ts).await?;
+                    }
+                    if let Some(em) = &sent.edit_message {
+                        edit_message(core, &thread, &self_aci, em)?;
+                    }
+                }
+            }
+            if let Some(sync_message::Content::Blocked(b)) = &sm.content {
+                crate::profile::apply_blocked_sync(core, b);
+            }
+            if !sm.read.is_empty() {
+                let refs: Vec<(String, i64)> = sm
+                    .read
+                    .iter()
+                    .filter_map(|r| {
+                        Some((
+                            ids::aci_of(r.sender_aci.as_deref(), r.sender_aci_binary.as_deref())?,
+                            r.timestamp? as i64,
+                        ))
+                    })
+                    .collect();
+                let threads = core.db.borrow().mark_read_refs(&refs)?;
+                for t in &threads {
+                    core.emit_thread(t);
+                    core.emit.emit("notify_clear", json!({"thread": t}));
+                }
+                if !threads.is_empty() {
+                    core.emit_unread_total();
+                }
+            }
+        }
+        ContentBody::ReceiptMessage(rm) => {
+            let status = match rm.r#type() {
+                receipt_message::Type::Delivery => "delivered",
+                receipt_message::Type::Read | receipt_message::Type::Viewed => "read",
+            };
+            let ts: Vec<i64> = rm.timestamp.iter().map(|t| *t as i64).collect();
+            let changed = core.db.borrow().apply_receipt(&sender, &ts, status, ts_server)?;
+            for id in changed {
+                core.emit_message(id, false);
+            }
+        }
+        ContentBody::TypingMessage(tm) => {
+            let thread = match &tm.group_id {
+                Some(g) => format!("g:{}", hex::encode(g)),
+                None => ids::contact_thread(&sender),
+            };
+            let started = tm.action() == typing_message::Action::Started;
+            {
+                let mut typing = core.typing.borrow_mut();
+                let list = typing.entry(thread.clone()).or_default();
+                list.retain(|a| a != &sender);
+                if started {
+                    list.push(sender.clone());
+                }
+            }
+            core.emit.emit("typing", json!({"thread": thread, "author": sender, "started": started}));
+        }
+        ContentBody::CallMessage(cm) => {
+            if let Some(offer) = &cm.offer {
+                let video = offer.r#type() == call_message::offer::Type::OfferVideoCall;
+                core.emit.emit("call_incoming", json!({"thread": ids::contact_thread(&sender), "video": video}));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn group_master_key(dm: &DataMessage) -> Option<[u8; 32]> {
+    dm.group_v2.as_ref()?.master_key.as_deref()?.try_into().ok()
+}
+
+fn group_needs_refresh(core: &Core, thread: &str, dm: &DataMessage) -> bool {
+    let Some(ctx) = &dm.group_v2 else { return false };
+    let known: i64 = core
+        .db
+        .borrow()
+        .conn()
+        .query_row("SELECT revision FROM threads WHERE id = ?1", [thread], |r| r.get(0))
+        .unwrap_or(-1);
+    ctx.group_change.is_some() || i64::from(ctx.revision.unwrap_or(0)) > known || known < 0
+}
+
+fn attachment_json(index: usize, a: &AttachmentPointer) -> Value {
+    json!({
+        "index": index,
+        "mime": a.content_type.clone().unwrap_or_default(),
+        "file": "",
+        "thumb": "",
+        "width": a.width.unwrap_or(0),
+        "height": a.height.unwrap_or(0),
+        "size": a.size.unwrap_or(0),
+        "name": a.file_name.clone().unwrap_or_default(),
+        "caption": a.caption.clone().unwrap_or_default(),
+        "state": "remote",
+        "_pointer": base64::engine::general_purpose::STANDARD.encode(a.encode_to_vec()),
+    })
+}
+
+/// Handles a data message (incoming, or sent by us on another device when `outgoing`).
+async fn data_message(
+    core: &Rc<Core>,
+    thread: &str,
+    author: &str,
+    dm: &DataMessage,
+    outgoing: bool,
+    ts_server: i64,
+    fallback_ts: i64,
+) -> Result<()> {
+    let ts = dm.timestamp.map(|t| t as i64).unwrap_or(fallback_ts);
+    let created = ensure_thread(core, thread);
+
+    if let Some(data_message::Delete { target_sent_timestamp: Some(t) }) = &dm.delete {
+        let id = core.db.borrow().apply_remote_delete(author, *t as i64)?;
+        if let Some(id) = id {
+            core.emit_message(id, false);
+            core.emit_thread(thread);
+            core.emit_unread_total();
+        }
+        return Ok(());
+    }
+    if let Some(r) = &dm.reaction {
+        let target = ids::aci_of(r.target_author_aci.as_deref(), r.target_author_aci_binary.as_deref());
+        if let (Some(target), Some(target_ts)) = (target, r.target_sent_timestamp) {
+            let id = core.db.borrow().apply_reaction(
+                &target,
+                target_ts as i64,
+                author,
+                r.emoji.as_deref().unwrap_or_default(),
+                r.remove.unwrap_or(false),
+                ts,
+            )?;
+            if let Some(id) = id {
+                core.emit_message(id, false);
+            }
+        }
+        return Ok(());
+    }
+
+    let flags = dm.flags.unwrap_or(0);
+    let mut msg = NewMessage {
+        thread: thread.to_owned(),
+        author: author.to_owned(),
+        outgoing,
+        ts,
+        ts_server,
+        status: if outgoing { "sent" } else { "received" }.to_owned(),
+        body: dm.body.clone().unwrap_or_default(),
+        kind: "text".into(),
+        expires_in: i64::from(dm.expire_timer.unwrap_or(0)),
+        ..Default::default()
+    };
+    if flags & FLAG_EXPIRATION_TIMER_UPDATE != 0 {
+        let secs = i64::from(dm.expire_timer.unwrap_or(0));
+        core.db.borrow().set_expire_timer(thread, secs)?;
+        msg.kind = "system".into();
+        msg.body = format!("expire_timer:{secs}");
+        msg.read = true;
+    } else if dm.group_v2.as_ref().is_some_and(|g| g.group_change.is_some())
+        && msg.body.is_empty()
+        && dm.attachments.is_empty()
+    {
+        msg.kind = "system".into();
+        msg.body = "group_update".into();
+        msg.read = true;
+    } else if msg.body.is_empty() && dm.attachments.is_empty() && dm.sticker.is_none() {
+        // Profile key updates, polls, payments and other content without visible message.
+        if created {
+            core.emit_thread(thread);
+        }
+        return Ok(());
+    }
+    if let Some(q) = &dm.quote {
+        if let (Some(qa), Some(qid)) = (ids::aci_of(q.author_aci.as_deref(), q.author_aci_binary.as_deref()), q.id) {
+            msg.quote = Some((qa, qid as i64, q.text.clone().unwrap_or_default()));
+        }
+    }
+    msg.attachments = dm.attachments.iter().enumerate().map(|(i, a)| attachment_json(i, a)).collect();
+    if let Some(sticker) = dm.sticker.as_ref().and_then(|s| s.data.as_ref()) {
+        let mut a = attachment_json(msg.attachments.len(), sticker);
+        a["sticker"] = json!(true);
+        msg.attachments.push(a);
+    }
+
+    let id = core.db.borrow().insert_message(&msg)?;
+    let Some(id) = id else { return Ok(()) };
+    core.emit_message(id, true);
+    core.emit_thread(thread);
+    if !outgoing && msg.kind == "text" {
+        core.emit_unread_total();
+        notify(core, thread, id, author, &msg);
+    }
+    crate::profile::auto_download(core, id);
+    Ok(())
+}
+
+fn edit_message(core: &Rc<Core>, thread: &str, author: &str, em: &EditMessage) -> Result<()> {
+    let (Some(target), Some(dm)) = (em.target_sent_timestamp, &em.data_message) else { return Ok(()) };
+    let edit_ts = dm.timestamp.map(|t| t as i64).unwrap_or_else(now_ms);
+    let id = core
+        .db
+        .borrow()
+        .apply_edit(author, target as i64, dm.body.as_deref().unwrap_or_default(), edit_ts)?;
+    if let Some(id) = id {
+        core.emit_message(id, false);
+        core.emit_thread(thread);
+    }
+    Ok(())
+}
+
+/// Emits "notify" for a new, unread, unmuted message from someone else.
+fn notify(core: &Core, thread: &str, id: i64, author: &str, msg: &NewMessage) {
+    let db = core.db.borrow();
+    if db.thread_muted(thread, now_ms()).unwrap_or(false) || author == db.self_aci() {
+        return;
+    }
+    let t = db.thread_json(thread).ok().flatten().unwrap_or(Value::Null);
+    let sender_name = db.display_name(author).unwrap_or_default();
+    let body = if msg.body.is_empty() {
+        msg.attachments.first().and_then(|a| a["mime"].as_str()).unwrap_or_default().to_owned()
+    } else {
+        msg.body.clone()
+    };
+    core.emit.emit(
+        "notify",
+        json!({
+            "thread": thread,
+            "message_id": id,
+            "title": t["title"],
+            "body": body,
+            "sender_name": sender_name,
+            "avatar": t["avatar"],
+        }),
+    );
 }

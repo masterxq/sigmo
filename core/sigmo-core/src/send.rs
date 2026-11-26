@@ -20,5 +20,8 @@ pub fn thread_delete(_core: &Rc<Core>, _cmd: &Value) -> Result<Value> { bail!("n
 pub fn thread_archive(_core: &Rc<Core>, _cmd: &Value) -> Result<Value> { bail!("not_implemented") }
 pub fn thread_mute(_core: &Rc<Core>, _cmd: &Value) -> Result<Value> { bail!("not_implemented") }
 
+/// Sends what is queued, waiting at most a short time (used before closing a drain connection).
+pub async fn flush_outbox(_core: &Rc<Core>) {}
+
 pub async fn outbox_worker(_core: Rc<Core>) {}
 pub async fn expiry_worker(_core: Rc<Core>) {}

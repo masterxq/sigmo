@@ -290,7 +290,10 @@ pub struct Core {
     pub manager: RefCell<Option<Manager<SqliteStore, Registered>>>,
     pub registration: RefCell<Option<crate::account::RegistrationSession>>,
     pub linking: RefCell<Option<AbortHandle>>,
-    pub receiving: RefCell<Option<AbortHandle>>,
+    /// Running receive loop and whether it drains (closes after `queue_empty`).
+    pub receiving: RefCell<Option<(AbortHandle, bool)>>,
+    /// Incremented on every connect/stop, so a finishing loop knows whether it is still current.
+    pub receive_generation: Cell<u64>,
     /// True once the receive loop reported the first `queue_empty` of a connection.
     pub online: Cell<bool>,
     pub outbox_wake: Notify,
@@ -308,6 +311,7 @@ impl Core {
             registration: RefCell::new(None),
             linking: RefCell::new(None),
             receiving: RefCell::new(None),
+            receive_generation: Cell::new(0),
             online: Cell::new(false),
             outbox_wake: Notify::new(),
             typing: RefCell::new(HashMap::new()),

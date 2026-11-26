@@ -7,6 +7,7 @@ pub mod account;
 pub mod core;
 pub mod groups;
 pub mod identity;
+pub mod ids;
 pub mod presage_ext;
 pub mod profile;
 pub mod receive;
