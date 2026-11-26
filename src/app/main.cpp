@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "Application.h"
+#include "Services.h"
+#include "UiSettings.h"
+#include "platform/Settings.h"
+#include "bridge/DatabaseKey.h"
+#include "mock/MockCore.h"
+#include "models/SigmoApi.h"
+#include "models/SigmoModels.h"
+#ifdef SIGMO_WITH_RUST_CORE
+#include "bridge/RustCore.h"
+#endif
+
+#include <KAboutData>
+#include <KDBusService>
+#include <KLocalizedQmlContext>
+#include <KLocalizedString>
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QDir>
+#include <QIcon>
+#include <QLoggingCategory>
+#include <QQmlApplicationEngine>
+#include <QQmlExtensionPlugin>
+#include <QStandardPaths>
+#include <QUrl>
+
+Q_IMPORT_QML_PLUGIN(org_sigmo_uiPlugin)
+
+Q_LOGGING_CATEGORY(lcMain, "sigmo.main")
+
+using namespace Qt::StringLiterals;
+
+namespace
+{
+struct Options {
+    bool background = false;
+    QStringList urls;
+};
+
+Options parse(QCommandLineParser &parser, const QStringList &arguments)
+{
+    parser.parse(arguments);
+    Options o;
+    o.background = parser.isSet(u"background"_s);
+    o.urls = parser.positionalArguments();
+    return o;
+}
+
+// sgnl:// and signalcaptcha:// links from the browser or other apps.
+void handleUrls(const QStringList &urls, SigmoApi *api, Application *app)
+{
+    for (const QString &url : urls) {
+        const QString scheme = QUrl(url).scheme();
+        if (scheme == u"signalcaptcha") {
+            api->handleCaptchaUrl(url);
+            app->showWindow();
+        } else if (scheme == u"sgnl") {
+            // Group invite links and contact links: shown in the window; the UI decides what to do with them.
+            app->showWindow();
+            qCInfo(lcMain) << "signal link received:" << url;
+        }
+    }
+}
+}
+
+int main(int argc, char *argv[])
+{
+    // KStatusNotifierItem builds a QMenu, so this has to be a widgets application.
+    QApplication qapp(argc, argv);
+    QApplication::setQuitOnLastWindowClosed(false);
+    KLocalizedString::setApplicationDomain("sigmo");
+
+    KAboutData about(u"sigmo"_s,
+                     i18n("Sigmo"),
+                     QStringLiteral(SIGMO_VERSION),
+                     i18n("Messenger for Signal"),
+                     KAboutLicense::Custom,
+                     i18n("Unofficial client, not affiliated with Signal Messenger LLC."));
+    // KAboutLicense has no AGPL key. presage is AGPL-3.0-only, so the program as a whole is too.
+    about.setLicenseText(i18n("GNU Affero General Public License, version 3\nhttps://www.gnu.org/licenses/agpl-3.0.html"));
+    about.setOrganizationDomain("sigmo.org");
+    about.setDesktopFileName(u"org.sigmo.Sigmo"_s);
+    KAboutData::setApplicationData(about);
+    QApplication::setWindowIcon(QIcon::fromTheme(u"org.sigmo.Sigmo"_s));
+
+    QCommandLineParser parser;
+    about.setupCommandLine(&parser);
+    parser.addOption({u"background"_s, i18n("Start without a window and keep running in the background.")});
+    parser.addOption({u"mock"_s, i18n("Use built-in sample data instead of a Signal account (for development).")});
+    parser.addOption({u"data-dir"_s, i18n("Directory for account data and databases."), u"dir"_s});
+    parser.addPositionalArgument(u"urls"_s, i18n("sgnl:// or signalcaptcha:// links to open."), u"[urls...]"_s);
+    parser.process(qapp);
+    about.processCommandLine(&parser);
+
+    // One instance per session; a second start forwards its arguments here.
+    KDBusService dbusService(KDBusService::Unique);
+
+    const Options options = parse(parser, QCoreApplication::arguments());
+
+    // Backend.
+    CoreBackend *core = nullptr;
+#ifdef SIGMO_WITH_RUST_CORE
+    RustCore *rustCore = nullptr;
+    if (!parser.isSet(u"mock"_s)) {
+        rustCore = new RustCore(&qapp);
+        core = rustCore;
+    }
+#endif
+    if (!core) {
+        core = new MockCore(MockCore::StartState::Registered, &qapp);
+    }
+
+    // Window life cycle and platform services.
+    Application *app = nullptr;
+    Application::Ui ui;
+    ui.module = u"org.sigmo.ui"_s;
+    ui.component = u"Main"_s;
+    ui.prepare = [](QQmlApplicationEngine &engine) {
+        KLocalization::setupLocalizedContext(&engine);
+    };
+    app = new Application(ui, &qapp);
+    auto *services = new Services(core, app, &qapp);
+    auto *settings = new UiSettings(services, &qapp);
+    SigmoApi *api = SigmoModels::initialize(core, settings);
+
+    // UI state that the platform needs: the chat on screen gets no notifications.
+    auto updateActiveThread = [api, services] {
+        services->setActiveThread(api->windowActive() ? api->activeThread() : QString());
+    };
+    QObject::connect(api, &SigmoApi::activeThreadChanged, &qapp, updateActiveThread);
+    QObject::connect(api, &SigmoApi::windowActiveChanged, &qapp, updateActiveThread);
+    QObject::connect(api, &SigmoApi::openThreadRequested, app, &Application::openThread);
+    QObject::connect(app, &Application::windowVisibleChanged, &qapp, [api, services](bool visible) {
+        if (!visible) {
+            api->setWindowActive(false);
+            if (!services->settings()->runInBackground()) {
+                QCoreApplication::quit();
+            }
+        }
+    });
+
+    // Further starts of the program (launcher, links, D-Bus activation).
+    QObject::connect(&dbusService, &KDBusService::activateRequested, &qapp,
+                     [&parser, api, app](const QStringList &arguments, const QString &) {
+                         const Options o = parse(parser, arguments);
+                         if (!o.urls.isEmpty()) {
+                             handleUrls(o.urls, api, app);
+                         } else if (!o.background) {
+                             app->showWindow();
+                         }
+                     });
+    QObject::connect(&dbusService, &KDBusService::openRequested, &qapp, [api, app](const QList<QUrl> &urls) {
+        QStringList list;
+        for (const QUrl &url : urls) {
+            list << url.toString();
+        }
+        handleUrls(list, api, app);
+    });
+
+    auto startUi = [&options, services, api, app] {
+        services->start();
+        if (!options.urls.isEmpty()) {
+            handleUrls(options.urls, api, app);
+        } else if (!options.background) {
+            app->showWindow();
+        }
+    };
+
+#ifdef SIGMO_WITH_RUST_CORE
+    if (rustCore) {
+        QString dataDir = parser.value(u"data-dir"_s);
+        if (dataDir.isEmpty()) {
+            dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        }
+        QDir().mkpath(dataDir);
+        auto *key = new DatabaseKey(&qapp);
+        QObject::connect(key, &DatabaseKey::ready, &qapp, [rustCore, dataDir, startUi, api](const QString &k) {
+            const QString error = rustCore->start(dataDir, k);
+            if (!error.isEmpty()) {
+                Q_EMIT api->errorOccurred(u"database"_s, i18n("The message database could not be opened: %1", error));
+            }
+            startUi();
+        });
+        QObject::connect(key, &DatabaseKey::failed, &qapp, [startUi, api](const QString &message) {
+            qCWarning(lcMain) << "database key unavailable:" << message;
+            startUi();
+            Q_EMIT api->errorOccurred(
+                u"database"_s,
+                i18n("The key for the message database could not be read from the wallet: %1", message));
+        });
+        key->load();
+    } else
+#endif
+    {
+        startUi();
+    }
+
+    const int rc = QApplication::exec();
+    core->shutdown();
+    return rc;
+}

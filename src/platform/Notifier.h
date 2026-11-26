@@ -47,6 +47,9 @@ public:
     void setActiveThread(const QString &thread);
     // Use KNotificationReplyAction instead of the plain "Reply" action. Default off.
     void setInlineReply(bool enabled);
+    // When disabled, no new notifications are shown; existing ones can still be cleared.
+    void setEnabled(bool enabled);
+    bool isEnabled() const;
     bool inlineReply() const;
     // Component name for the notifyrc file (default "sigmo").
     void setComponentName(const QString &name);
@@ -96,4 +99,5 @@ private:
     QString m_activeThread;
     QString m_componentName;
     QHash<QString, Note> m_notes;
+    bool m_enabled = true;
 };

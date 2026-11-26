@@ -126,6 +126,16 @@ Notifier::Content Notifier::compose(const QString &threadTitle, bool group, cons
     return c;
 }
 
+void Notifier::setEnabled(bool enabled)
+{
+    m_enabled = enabled;
+}
+
+bool Notifier::isEnabled() const
+{
+    return m_enabled;
+}
+
 void Notifier::handleCoreEvent(const QString &type, const QJsonObject &payload)
 {
     if (type == "notify"_L1) {
@@ -138,7 +148,7 @@ void Notifier::handleCoreEvent(const QString &type, const QJsonObject &payload)
 void Notifier::show(const QJsonObject &notify)
 {
     const QString thread = notify.value("thread"_L1).toString();
-    if (thread.isEmpty() || thread == m_activeThread) {
+    if (!m_enabled || thread.isEmpty() || thread == m_activeThread) {
         return;
     }
     const QString key = keyFor(thread);
