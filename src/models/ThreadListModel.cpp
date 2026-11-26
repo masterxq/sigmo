@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "ThreadListModel.h"
+
+#include "SigmoApi.h"
+#include "bridge/CoreBackend.h"
+
+#include <QDateTime>
+#include <QJsonArray>
+
+#include <algorithm>
+
+namespace
+{
+qint64 lastTs(const QVariantMap &t)
+{
+    return t.value(QStringLiteral("last_ts")).toLongLong();
+}
+
+bool isMuted(const QVariantMap &t)
+{
+    const qint64 until = t.value(QStringLiteral("muted_until")).toLongLong();
+    return until < 0 || until > QDateTime::currentMSecsSinceEpoch();
+}
+}
+
+ThreadListModel::ThreadListModel(QObject *parent)
+    : QAbstractListModel(parent)
+{
+    if (auto *api = SigmoApi::instance()) {
+        connect(api, &SigmoApi::coreEvent, this, &ThreadListModel::onEvent);
+        connect(api, &SigmoApi::typingChanged, this, [this](const QString &thread) {
+            const int row = indexOf(thread);
+            if (row >= 0)
+                Q_EMIT dataChanged(index(row), index(row), {TypingRole});
+        });
+        connect(api, &SigmoApi::accountChanged, this, &ThreadListModel::reload);
+    }
+    reload();
+}
+
+int ThreadListModel::rowCount(const QModelIndex &parent) const
+{
+    return parent.isValid() ? 0 : int(m_rows.size());
+}
+
+QVariant ThreadListModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() >= m_rows.size())
+        return {};
+    const auto &t = m_rows.at(index.row());
+    auto *api = SigmoApi::instance();
+    switch (role) {
+    case ThreadIdRole:
+        return t.value(QStringLiteral("id"));
+    case KindRole:
+        return t.value(QStringLiteral("kind"));
+    case TitleRole:
+        return t.value(QStringLiteral("title"));
+    case AvatarRole:
+        return t.value(QStringLiteral("avatar"));
+    case LastTimestampRole:
+        return t.value(QStringLiteral("last_ts"));
+    case LastSnippetRole:
+        return t.value(QStringLiteral("last_snippet"));
+    case LastAuthorRole:
+        return t.value(QStringLiteral("last_author"));
+    case UnreadRole:
+        return t.value(QStringLiteral("unread"));
+    case MutedUntilRole:
+        return t.value(QStringLiteral("muted_until"));
+    case MutedRole:
+        return isMuted(t);
+    case ArchivedRole:
+        return t.value(QStringLiteral("archived"));
+    case DraftRole:
+        return t.value(QStringLiteral("draft"));
+    case TypingRole: {
+        QStringList names = api ? api->typingNames(t.value(QStringLiteral("id")).toString()) : QStringList();
+        if (names.isEmpty())
+            names = t.value(QStringLiteral("typing")).toStringList();
+        return names;
+    }
+    case BlockedRole:
+        return t.value(QStringLiteral("blocked"));
+    case LeftRole:
+        return t.value(QStringLiteral("left"));
+    case MemberCountRole:
+        return t.value(QStringLiteral("member_count"));
+    case TimeTextRole:
+        return api ? api->formatListTime(lastTs(t)) : QString();
+    case ColorRole:
+        return api ? api->avatarColor(t.value(QStringLiteral("id")).toString()) : QColor();
+    case ThreadRole:
+        return t;
+    }
+    return {};
+}
+
+QHash<int, QByteArray> ThreadListModel::roleNames() const
+{
+    return {
+        {ThreadIdRole, "threadId"},   {KindRole, "kind"},
+        {TitleRole, "title"},         {AvatarRole, "avatar"},
+        {LastTimestampRole, "lastTimestamp"}, {LastSnippetRole, "lastSnippet"},
+        {LastAuthorRole, "lastAuthor"}, {UnreadRole, "unread"},
+        {MutedUntilRole, "mutedUntil"}, {MutedRole, "muted"},
+        {ArchivedRole, "archived"},   {DraftRole, "draft"},
+        {TypingRole, "typing"},       {BlockedRole, "blocked"},
+        {LeftRole, "hasLeft"},           {MemberCountRole, "memberCount"},
+        {TimeTextRole, "timeText"},   {ColorRole, "avatarColor"},
+        {ThreadRole, "thread"},
+    };
+}
+
+void ThreadListModel::setArchived(bool archived)
+{
+    if (archived == m_archived)
+        return;
+    m_archived = archived;
+    Q_EMIT archivedChanged();
+    reload();
+}
+
+void ThreadListModel::setFilterText(const QString &text)
+{
+    if (text == m_filter)
+        return;
+    m_filter = text;
+    Q_EMIT filterTextChanged();
+    reload();
+}
+
+bool ThreadListModel::accepts(const QVariantMap &t) const
+{
+    if (t.value(QStringLiteral("archived")).toBool() != m_archived)
+        return false;
+    if (m_filter.isEmpty())
+        return true;
+    return t.value(QStringLiteral("title")).toString().contains(m_filter, Qt::CaseInsensitive)
+        || t.value(QStringLiteral("last_snippet")).toString().contains(m_filter, Qt::CaseInsensitive);
+}
+
+void ThreadListModel::reload()
+{
+    beginResetModel();
+    m_rows.clear();
+    if (auto *api = SigmoApi::instance(); api && api->core() && api->registered()) {
+        const auto list = api->core()->query({{QStringLiteral("q"), QStringLiteral("threads")}, {QStringLiteral("archived"), m_archived}}).toArray();
+        for (const auto &v : list) {
+            const auto t = v.toObject().toVariantMap();
+            if (accepts(t))
+                m_rows.append(t);
+        }
+        std::stable_sort(m_rows.begin(), m_rows.end(), [](const auto &a, const auto &b) { return lastTs(a) > lastTs(b); });
+    }
+    endResetModel();
+    Q_EMIT countChanged();
+    updateOtherCount();
+}
+
+void ThreadListModel::updateOtherCount()
+{
+    int n = 0;
+    if (auto *api = SigmoApi::instance(); api && api->core() && api->registered())
+        n = int(api->core()->query({{QStringLiteral("q"), QStringLiteral("threads")}, {QStringLiteral("archived"), !m_archived}}).toArray().size());
+    if (n != m_otherCount) {
+        m_otherCount = n;
+        Q_EMIT otherCountChanged();
+    }
+}
+
+int ThreadListModel::indexOf(const QString &threadId) const
+{
+    for (int i = 0; i < m_rows.size(); ++i) {
+        if (m_rows.at(i).value(QStringLiteral("id")).toString() == threadId)
+            return i;
+    }
+    return -1;
+}
+
+QVariantMap ThreadListModel::get(int row) const
+{
+    return row >= 0 && row < m_rows.size() ? m_rows.at(row) : QVariantMap();
+}
+
+void ThreadListModel::upsert(const QVariantMap &t)
+{
+    const QString id = t.value(QStringLiteral("id")).toString();
+    const int old = indexOf(id);
+    if (!accepts(t)) {
+        if (old >= 0)
+            removeThread(id);
+        return;
+    }
+    // Target position by last activity.
+    int target = 0;
+    while (target < m_rows.size() && (target == old || lastTs(m_rows.at(target)) > lastTs(t)))
+        ++target;
+    if (old < 0) {
+        beginInsertRows({}, target, target);
+        m_rows.insert(target, t);
+        endInsertRows();
+        Q_EMIT countChanged();
+        return;
+    }
+    // target counts positions in the list without the old row.
+    const int dest = target > old ? target - 1 : target;
+    if (dest != old) {
+        beginMoveRows({}, old, old, {}, dest > old ? dest + 1 : dest);
+        m_rows.move(old, dest);
+        endMoveRows();
+    }
+    m_rows[dest] = t;
+    Q_EMIT dataChanged(index(dest), index(dest));
+}
+
+void ThreadListModel::removeThread(const QString &id)
+{
+    const int row = indexOf(id);
+    if (row < 0)
+        return;
+    beginRemoveRows({}, row, row);
+    m_rows.removeAt(row);
+    endRemoveRows();
+    Q_EMIT countChanged();
+}
+
+void ThreadListModel::onEvent(const QString &type, const QJsonObject &p)
+{
+    if (type == QLatin1String("thread_updated") || type == QLatin1String("group_updated")) {
+        auto t = p.value(QStringLiteral("thread")).toObject().toVariantMap();
+        if (type == QLatin1String("group_updated") && t.isEmpty()) {
+            // group_updated may carry only the id
+            if (auto *api = SigmoApi::instance())
+                t = api->thread(p.value(QStringLiteral("thread")).toString());
+        }
+        if (!t.isEmpty()) {
+            upsert(t);
+            updateOtherCount();
+        }
+    } else if (type == QLatin1String("thread_removed")) {
+        removeThread(p.value(QStringLiteral("thread")).toString());
+        updateOtherCount();
+    }
+}

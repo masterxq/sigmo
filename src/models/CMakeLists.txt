@@ -1,4 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Placeholder until the owning track adds sources; keep the target name.
-add_library(sigmo_models INTERFACE)
-target_link_libraries(sigmo_models INTERFACE sigmo_common)
+# Models and the "Sigmo" QML singleton. Everything talks to the core only through CoreBackend.
+add_library(sigmo_models STATIC
+    SigmoModels.cpp SigmoModels.h
+    SigmoApi.cpp SigmoApi.h
+    ThreadListModel.cpp ThreadListModel.h
+    MessageModel.cpp MessageModel.h
+    ContactModel.cpp ContactModel.h
+    GroupMemberModel.cpp GroupMemberModel.h
+    CountryCodes.cpp
+)
+target_include_directories(sigmo_models PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(sigmo_models
+    PUBLIC sigmo_common sigmo_bridge Qt6::Core Qt6::Gui Qt6::Qml
+    PRIVATE KF6::I18n)
+target_compile_definitions(sigmo_models PRIVATE TRANSLATION_DOMAIN="sigmo")

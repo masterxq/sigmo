@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "GroupMemberModel.h"
+
+#include "SigmoApi.h"
+#include "bridge/CoreBackend.h"
+
+#include <KLocalizedString>
+
+#include <algorithm>
+
+GroupMemberModel::GroupMemberModel(QObject *parent)
+    : QAbstractListModel(parent)
+{
+    if (auto *api = SigmoApi::instance())
+        connect(api, &SigmoApi::coreEvent, this, &GroupMemberModel::onEvent);
+}
+
+int GroupMemberModel::rowCount(const QModelIndex &parent) const
+{
+    return parent.isValid() ? 0 : int(m_rows.size());
+}
+
+QVariant GroupMemberModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() >= m_rows.size())
+        return {};
+    const auto &m = m_rows.at(index.row());
+    auto *api = SigmoApi::instance();
+    const QString aci = m.value(QStringLiteral("aci")).toString();
+    const bool isSelf = api && aci == api->aci();
+    switch (role) {
+    case AciRole:
+        return aci;
+    case NameRole:
+        if (isSelf)
+            return i18nc("the user themself in a member list", "You");
+        return m.value(QStringLiteral("name")).toString().isEmpty() && api ? api->displayName(aci) : m.value(QStringLiteral("name"));
+    case RoleRole:
+        return m.value(QStringLiteral("role"));
+    case IsAdminRole:
+        return m.value(QStringLiteral("role")).toString() == QLatin1String("admin");
+    case PendingRole:
+        return m.value(QStringLiteral("pending")).toBool();
+    case AvatarRole:
+        if (isSelf)
+            return api->profile().value(QStringLiteral("avatar"));
+        return api ? api->contact(aci).value(QStringLiteral("avatar")) : QVariant();
+    case IsSelfRole:
+        return isSelf;
+    case ColorRole:
+        return api ? api->avatarColor(QStringLiteral("c:") + aci) : QColor();
+    case SubtitleRole: {
+        if (m.value(QStringLiteral("pending")).toBool())
+            return i18n("Invited");
+        const auto c = api ? api->contact(aci) : QVariantMap();
+        const QString number = c.value(QStringLiteral("number")).toString();
+        return number.isEmpty() || !api ? QString() : api->formatPhone(number);
+    }
+    }
+    return {};
+}
+
+QHash<int, QByteArray> GroupMemberModel::roleNames() const
+{
+    return {
+        {AciRole, "aci"},         {NameRole, "name"},     {RoleRole, "role"},
+        {IsAdminRole, "isAdmin"}, {PendingRole, "pending"}, {AvatarRole, "avatar"},
+        {IsSelfRole, "isSelf"},   {ColorRole, "avatarColor"}, {SubtitleRole, "subtitle"},
+    };
+}
+
+void GroupMemberModel::setGroup(const QString &group)
+{
+    if (group == m_group)
+        return;
+    m_group = group;
+    Q_EMIT groupChanged();
+    reload();
+}
+
+QStringList GroupMemberModel::memberAcis() const
+{
+    QStringList out;
+    for (const auto &m : m_rows)
+        out << m.value(QStringLiteral("aci")).toString();
+    return out;
+}
+
+void GroupMemberModel::reload()
+{
+    beginResetModel();
+    m_rows.clear();
+    m_info.clear();
+    m_memberCount = 0;
+    auto *api = SigmoApi::instance();
+    if (api && !m_group.isEmpty()) {
+        m_info = api->group(m_group);
+        QList<QVariantMap> members;
+        for (const auto &v : m_info.value(QStringLiteral("members")).toList())
+            members << v.toMap();
+        const QString self = api->aci();
+        std::stable_sort(members.begin(), members.end(), [&](const auto &a, const auto &b) {
+            // You first, then admins, then by name.
+            const bool sa = a.value(QStringLiteral("aci")).toString() == self;
+            const bool sb = b.value(QStringLiteral("aci")).toString() == self;
+            if (sa != sb)
+                return sa;
+            const bool aa = a.value(QStringLiteral("role")).toString() == QLatin1String("admin");
+            const bool ab = b.value(QStringLiteral("role")).toString() == QLatin1String("admin");
+            if (aa != ab)
+                return aa;
+            return QString::localeAwareCompare(a.value(QStringLiteral("name")).toString(), b.value(QStringLiteral("name")).toString()) < 0;
+        });
+        m_rows = members;
+        m_memberCount = int(members.size());
+        for (const auto &v : m_info.value(QStringLiteral("pending")).toList()) {
+            auto p = v.toMap();
+            p.insert(QStringLiteral("pending"), true);
+            m_rows << p;
+        }
+    }
+    endResetModel();
+    Q_EMIT loaded();
+}
+
+void GroupMemberModel::onEvent(const QString &type, const QJsonObject &p)
+{
+    if (m_group.isEmpty() || (type != QLatin1String("group_updated") && type != QLatin1String("thread_updated")))
+        return;
+    const auto v = p.value(QStringLiteral("thread"));
+    const QString id = v.isObject() ? v.toObject().value(QStringLiteral("id")).toString() : v.toString();
+    if (id == m_group)
+        reload();
+}

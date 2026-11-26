@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#pragma once
+
+#include <QAbstractListModel>
+#include <QJsonObject>
+#include <QVariantMap>
+
+// Conversations, newest activity first. Loads through query "threads" and follows thread_updated,
+// thread_removed and typing events.
+class ThreadListModel : public QAbstractListModel
+{
+    Q_OBJECT
+    Q_PROPERTY(bool archived READ archived WRITE setArchived NOTIFY archivedChanged)
+    Q_PROPERTY(QString filterText READ filterText WRITE setFilterText NOTIFY filterTextChanged)
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+    // Number of threads in the other list (archived ones when archived == false).
+    Q_PROPERTY(int otherCount READ otherCount NOTIFY otherCountChanged)
+
+public:
+    enum Roles {
+        ThreadIdRole = Qt::UserRole + 1,
+        KindRole,
+        TitleRole,
+        AvatarRole,
+        LastTimestampRole,
+        LastSnippetRole,
+        LastAuthorRole,
+        UnreadRole,
+        MutedUntilRole,
+        MutedRole,
+        ArchivedRole,
+        DraftRole,
+        TypingRole,
+        BlockedRole,
+        LeftRole,
+        MemberCountRole,
+        TimeTextRole,
+        ColorRole,
+        ThreadRole,
+    };
+    Q_ENUM(Roles)
+
+    explicit ThreadListModel(QObject *parent = nullptr);
+
+    int rowCount(const QModelIndex &parent = {}) const override;
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    bool archived() const { return m_archived; }
+    void setArchived(bool archived);
+    QString filterText() const { return m_filter; }
+    void setFilterText(const QString &text);
+    int count() const { return int(m_rows.size()); }
+    int otherCount() const { return m_otherCount; }
+
+    Q_INVOKABLE void reload();
+    Q_INVOKABLE int indexOf(const QString &threadId) const;
+    Q_INVOKABLE QVariantMap get(int row) const;
+
+Q_SIGNALS:
+    void archivedChanged();
+    void filterTextChanged();
+    void countChanged();
+    void otherCountChanged();
+
+private:
+    void onEvent(const QString &type, const QJsonObject &payload);
+    bool accepts(const QVariantMap &t) const;
+    void upsert(const QVariantMap &t);
+    void removeThread(const QString &id);
+    void updateOtherCount();
+
+    QList<QVariantMap> m_rows;
+    bool m_archived = false;
+    QString m_filter;
+    int m_otherCount = 0;
+};
