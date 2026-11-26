@@ -2,9 +2,13 @@
 // CoreBoot with the key file (no wallet) and a fake core: key errors stay apart from database errors, retrying
 // the key and starting over.
 #include "CoreBoot.h"
+#ifdef SIGMO_WITH_RUST_CORE
+#include "bridge/RustCore.h"
+#endif
 
 #include <QDir>
 #include <QFile>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -52,6 +56,27 @@ class TestCoreBoot : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+#ifdef SIGMO_WITH_RUST_CORE
+    // Commands while no core runs get a failed result instead of silence.
+    void commandWithoutCore()
+    {
+        RustCore core;
+        QSignalSpy events(&core, &CoreBackend::event);
+        const qint64 a = core.command(QJsonObject{{u"cmd"_s, u"link_secondary"_s}});
+        const qint64 b = core.command(QJsonObject{{u"cmd"_s, u"devices"_s}});
+        QVERIFY(a > 0);
+        QVERIFY(b != a);
+        QTRY_COMPARE(events.count(), 2);
+        const QJsonObject first = events[0][1].toJsonObject();
+        QCOMPARE(events[0][0].toString(), u"result"_s);
+        QCOMPARE(first.value(u"id").toInteger(), a);
+        QCOMPARE(first.value(u"ok").toBool(true), false);
+        QCOMPARE(first.value(u"error").toString(), u"core_stopped"_s);
+        QCOMPARE(first.value(u"cmd").toString(), u"link_secondary"_s);
+        QCOMPARE(events[1][1].toJsonObject().value(u"id").toInteger(), b);
+    }
+#endif
+
     // Existing databases never get a new key: not with --no-keychain, not by falling back to a key file.
     void noNewKeyForExistingDatabases_data()
     {

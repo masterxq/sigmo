@@ -13,6 +13,8 @@
 
 Q_LOGGING_CATEGORY(lcCore, "sigmo.core")
 
+using namespace Qt::StringLiterals;
+
 // Lets the core thread reach the RustCore object as long as it exists. The core thread can outlive RustCore when
 // shutdown() runs into its time limit, so the pointer is cleared under the mutex before RustCore goes away.
 struct RustCore::Relay {
@@ -99,8 +101,22 @@ bool RustCore::isRunning() const
 qint64 RustCore::command(const QJsonObject &cmd)
 {
     if (!m_handle) {
-        qCWarning(lcCore) << "command while core is not running:" << cmd.value(u"cmd").toString();
-        return 0;
+        // Every command gets its result, also without a core (key or database error, during a restart). The ids
+        // are far above the core's own, so they cannot be mistaken for one of its results.
+        const qint64 id = m_localId++;
+        const QString name = cmd.value(u"cmd").toString();
+        qCWarning(lcCore) << "command while core is not running:" << name;
+        QJsonObject result{{u"ev"_s, u"result"_s}, {u"id"_s, id}, {u"ok"_s, false}, {u"error"_s, u"core_stopped"_s}};
+        if (!name.isEmpty()) {
+            result.insert(u"cmd"_s, name);
+        }
+        QMetaObject::invokeMethod(
+            this,
+            [this, result] {
+                Q_EMIT this->event(u"result"_s, result);
+            },
+            Qt::QueuedConnection);
+        return id;
     }
     const QByteArray json = toJson(cmd);
     return qint64(m_handle->core->command(rust::Str(json.constData(), json.size())));

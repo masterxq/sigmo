@@ -37,4 +37,6 @@ private:
     // rust::Box<CoreHandle>, kept opaque here so that users of this header do not need the cxx headers.
     struct Handle;
     std::unique_ptr<Handle> m_handle;
+    // Ids for results made up while no core runs (2^50 and up: exact in QML numbers, far from the core's ids).
+    qint64 m_localId = qint64(1) << 50;
 };

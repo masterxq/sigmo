@@ -59,6 +59,7 @@ void CoreBoot::retryKey()
 void CoreBoot::loadKey()
 {
     setState(State::LoadingKey);
+    Q_EMIT attemptStarted();
     QDir().mkpath(m_dataDir);
     if (m_key) {
         m_key->disconnect(this);

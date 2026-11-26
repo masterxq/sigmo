@@ -28,6 +28,9 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <functional>
+#include <memory>
+
 Q_IMPORT_QML_PLUGIN(org_sigmo_uiPlugin)
 
 Q_LOGGING_CATEGORY(lcMain, "sigmo.main")
@@ -39,6 +42,33 @@ namespace
 struct Options {
     bool background = false;
     QStringList urls;
+};
+
+// Requests from outside (launcher, links) that arrive while the core is still starting wait until the attempt is
+// over: before that the account state is unknown (the window would show the welcome page, commands would go
+// nowhere, a captcha link could land in the wrong place).
+class StartGate
+{
+public:
+    void run(std::function<void()> action)
+    {
+        if (m_open) {
+            action();
+        } else {
+            m_waiting.append(std::move(action));
+        }
+    }
+    void setOpen(bool open)
+    {
+        m_open = open;
+        while (m_open && !m_waiting.isEmpty()) {
+            m_waiting.takeFirst()();
+        }
+    }
+
+private:
+    bool m_open = false;
+    QList<std::function<void()>> m_waiting;
 };
 
 Options parse(QCommandLineParser &parser, const QStringList &arguments)
@@ -157,37 +187,46 @@ int main(int argc, char *argv[])
     });
 
     // Further starts of the program (launcher, links, D-Bus activation).
+    auto gate = std::make_shared<StartGate>();
     QObject::connect(&dbusService, &KDBusService::activateRequested, &qapp,
-                     [&parser, api, app](const QStringList &arguments, const QString &) {
+                     [&parser, api, app, gate](const QStringList &arguments, const QString &) {
                          const Options o = parse(parser, arguments);
-                         if (!o.urls.isEmpty()) {
-                             handleUrls(o.urls, api, app);
-                         } else if (!o.background) {
-                             app->showWindow();
-                         }
+                         gate->run([o, api, app] {
+                             if (!o.urls.isEmpty()) {
+                                 handleUrls(o.urls, api, app);
+                             } else if (!o.background) {
+                                 app->showWindow();
+                             }
+                         });
                      });
     // The desktop file declares no actions; any action request brings up the window.
     QObject::connect(&dbusService, &KDBusService::activateActionRequested, &qapp,
-                     [app](const QString &action, const QVariant &) {
+                     [app, gate](const QString &action, const QVariant &) {
                          qCDebug(lcMain) << "action requested:" << action;
-                         app->showWindow();
+                         gate->run([app] {
+                             app->showWindow();
+                         });
                      });
-    QObject::connect(&dbusService, &KDBusService::openRequested, &qapp, [api, app](const QList<QUrl> &urls) {
+    QObject::connect(&dbusService, &KDBusService::openRequested, &qapp, [api, app, gate](const QList<QUrl> &urls) {
         qCDebug(lcMain) << "open requested with" << urls.size() << "link(s)";
         QStringList list;
         for (const QUrl &url : urls) {
             list << url.toString();
         }
-        handleUrls(list, api, app);
+        gate->run([list, api, app] {
+            handleUrls(list, api, app);
+        });
     });
 
-    auto startUi = [&options, services, api, app] {
+    // Services, then the window or links of this start; then requests that came in meanwhile.
+    auto startUi = [&options, services, api, app, gate] {
         services->start();
         if (!options.urls.isEmpty()) {
             handleUrls(options.urls, api, app);
         } else if (!options.background) {
             app->showWindow();
         }
+        gate->setOpen(true);
     };
 
 #ifdef SIGMO_WITH_RUST_CORE
@@ -220,11 +259,20 @@ int main(int argc, char *argv[])
             services->reportProblem(i18n("Your messages cannot be opened."));
         }, Qt::QueuedConnection);
         QObject::connect(boot, &CoreBoot::coreStarted, services, &Services::clearProblem);
-        // Services and window come up after the first attempt, whatever its result.
-        QObject::connect(boot, &CoreBoot::attemptFinished, &qapp, [startUi, started = false]() mutable {
+        // Account state right away, not only once the core's first event arrives: requests waiting at the gate
+        // (a captcha link for example) depend on it.
+        QObject::connect(boot, &CoreBoot::coreStarted, api, &SigmoApi::refresh);
+        // Services and window come up after the first attempt, whatever its result. Later attempts (trying the
+        // key again, starting over) close the gate while they run.
+        QObject::connect(boot, &CoreBoot::attemptFinished, &qapp, [startUi, gate, started = false]() mutable {
             if (!std::exchange(started, true)) {
                 startUi();
+            } else {
+                gate->setOpen(true);
             }
+        });
+        QObject::connect(boot, &CoreBoot::attemptStarted, &qapp, [gate] {
+            gate->setOpen(false);
         });
         // "Try again" after a wallet error; "Start over" after a database that does not open (old data kept aside).
         QObject::connect(api, &SigmoApi::keyRetryRequested, boot, &CoreBoot::retryKey);

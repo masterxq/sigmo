@@ -49,7 +49,8 @@ Q_SIGNALS:
     void coreStarted();
     void keyFailed(const QString &message);
     void databaseFailed(const QString &message);
-    // An attempt (start, retry, reset) is over, with whatever result.
+    // An attempt (start, retry, reset) begins / is over, with whatever result.
+    void attemptStarted();
     void attemptFinished();
 
 private:
