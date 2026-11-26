@@ -66,6 +66,11 @@ async fn send_sync(core: &Core, message: SyncMessage) -> Result<()> {
 /// `profile_set {given_name, family_name, about, avatar}`: writes the versioned profile. Missing fields keep
 /// their value; `avatar: ""` removes the picture.
 pub async fn profile_set(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
+    Box::pin(profile_set_impl(core, cmd)).await
+}
+
+async fn profile_set_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let manager = core.manager()?;
     let field =
         |k: &str| cmd[k].as_str().map(|s| s.trim().to_owned()).unwrap_or_else(|| kv(core, &format!("profile.{k}")));
@@ -154,6 +159,13 @@ pub fn schedule_profile_fetch(core: &Rc<Core>, aci: &str) {
         }
         FETCHING.with(|f| f.borrow_mut().remove(&aci));
     });
+}
+
+/// Fetches a profile now, regardless of the refresh interval (for example on the sync message
+/// `FetchLatest(LocalProfile)` with our own ACI, after a profile change on another device).
+pub fn refetch_profile(core: &Rc<Core>, aci: &str) {
+    let _ = core.db.borrow().kv_set(&format!("profile_fetch:{aci}"), "");
+    schedule_profile_fetch(core, aci);
 }
 
 /// Value of the `profile_fetch:<aci>` marker: time of the last fetch and the profile key version it used.
@@ -318,6 +330,11 @@ pub fn normalize_phone(s: &str) -> Option<String> {
 
 /// `contact_lookup {phone | username}` -> `{aci, name}` or error `not_found`.
 pub async fn contact_lookup(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
+    Box::pin(contact_lookup_impl(core, cmd)).await
+}
+
+async fn contact_lookup_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let mut manager = core.manager()?;
     let phone = cmd["phone"].as_str().filter(|s| !s.trim().is_empty());
     let username = cmd["username"].as_str().map(|s| s.trim().trim_start_matches('@')).filter(|s| !s.is_empty());
@@ -401,6 +418,11 @@ fn blocked_message(contacts: &[(String, String)], groups: &[Vec<u8>]) -> sync_me
 /// `block {aci | group, blocked}`: local block list, synced to our other devices. The storage service
 /// record is not written (libsignal-service has no storage service writes).
 pub async fn block(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
+    Box::pin(block_impl(core, cmd)).await
+}
+
+async fn block_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let blocked = cmd["blocked"].as_bool().unwrap_or(true);
     let thread = if let Some(group) = cmd["group"].as_str().filter(|s| !s.is_empty()) {
         if !matches!(ids::parse_thread(group), Ok(ids::ThreadRef::Group(_))) {
@@ -537,6 +559,11 @@ pub async fn refresh_identities(core: &Rc<Core>) {
 /// `verify_identity {aci, verified}`: marks the current safety number as verified (or not) and syncs the
 /// state to our other devices. Answers like the `identity` query.
 pub async fn verify_identity(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
+    Box::pin(verify_identity_impl(core, cmd)).await
+}
+
+async fn verify_identity_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let aci = parse_aci(cmd["aci"].as_str().unwrap_or_default())?.to_string();
     let verified = cmd["verified"].as_bool().unwrap_or(true);
     let key = store_identity(core, &aci).await?.ok_or_else(|| anyhow!("no_identity"))?;
@@ -569,9 +596,67 @@ pub async fn verify_identity(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     Ok(identity)
 }
 
+/// Verification state synced from another device (`SyncMessage.verified`).
+pub fn apply_verified_sync(core: &Rc<Core>, v: &Verified) {
+    let Some(aci) = ids::aci_of(v.destination_aci.as_deref(), v.destination_aci_binary.as_deref()) else { return };
+    let verified = v.state == Some(verified::State::Verified as i32);
+    let db = core.db.borrow();
+    if let Some(key) = v.identity_key.as_deref().filter(|k| !k.is_empty()) {
+        if db.set_identity(&aci, key).unwrap_or(false) {
+            core.emit.emit("identity_changed", json!({"aci": aci}));
+        }
+    }
+    if let Err(e) = db.set_verified(&aci, verified) {
+        warn!(error = %e, "cannot store verification state");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Collects events of a core started on a temporary, unregistered account.
+    struct Sink(std::sync::Mutex<Vec<Value>>);
+
+    impl crate::EventSink for std::sync::Arc<Sink> {
+        fn deliver(&self, json: &str) {
+            self.0.lock().unwrap().push(serde_json::from_str(json).unwrap());
+        }
+    }
+
+    fn run(core: &crate::CoreHandle, sink: &Sink, cmd: Value) -> Value {
+        let id = core.command(&cmd.to_string());
+        for _ in 0..500 {
+            if let Some(r) = sink.0.lock().unwrap().iter().find(|e| e["ev"] == "result" && e["id"] == id) {
+                return r.clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no result for {cmd}");
+    }
+
+    #[test]
+    fn commands_without_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = std::sync::Arc::new(Sink(Default::default()));
+        let core = crate::start(crate::Config::new(dir.path(), ""), Box::new(sink.clone())).unwrap();
+        let aci = Uuid::new_v4().to_string();
+        // Blocking works locally; the sync to other devices needs an account.
+        let r = run(&core, &sink, json!({"cmd": "block", "aci": aci, "blocked": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["data"]["synced"], false);
+        let r = run(&core, &sink, json!({"cmd": "block", "group": "g:00", "blocked": true}));
+        assert_eq!(r["ok"], false);
+        let r = run(&core, &sink, json!({"cmd": "attachment_download", "message_id": 1, "index": 0}));
+        assert_eq!(r["error"], "not_found");
+        let r = run(&core, &sink, json!({"cmd": "group_leave", "group": format!("g:{}", "ab".repeat(32))}));
+        assert!(r["error"].as_str().unwrap().starts_with("unknown group"), "{r}");
+        let r = run(&core, &sink, json!({"cmd": "contact_lookup", "phone": "+4915112345678"}));
+        assert_eq!(r["error"], "not_registered");
+        let r = run(&core, &sink, json!({"cmd": "profile_set", "given_name": "A"}));
+        assert_eq!(r["error"], "not_registered");
+        core.shutdown();
+    }
 
     #[test]
     fn phone_numbers() {

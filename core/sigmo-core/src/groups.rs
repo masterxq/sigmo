@@ -45,6 +45,11 @@ type Gm = GroupsManager<InMemoryCredentialsCache>;
 
 /// `group_create {title, members, avatar}` -> `{thread}`.
 pub async fn create(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
+    Box::pin(create_impl(core, cmd)).await
+}
+
+async fn create_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let title = validate_title(cmd["title"].as_str().unwrap_or_default())?;
     let manager = core.manager()?;
     let data = manager.registration_data();
@@ -100,6 +105,11 @@ pub async fn create(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 
 /// `group_update {group, title?, description?, avatar?}`.
 pub async fn update(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
+    Box::pin(update_impl(core, cmd)).await
+}
+
+async fn update_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (_, mk) = group_ref(core, cmd)?;
     let title = match cmd["title"].as_str() {
         Some(t) => Some(validate_title(t)?),
@@ -139,6 +149,11 @@ pub async fn update(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 /// `group_add_members {group, members}`: members with a known profile key join directly, the others are
 /// invited (pending until they accept).
 pub async fn add_members(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
+    Box::pin(add_members_impl(core, cmd)).await
+}
+
+async fn add_members_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (_, mk) = group_ref(core, cmd)?;
     let manager = core.manager()?;
     let data = manager.registration_data();
@@ -171,6 +186,11 @@ pub async fn add_members(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 
 /// `group_remove_member {group, member}`: removes a member or withdraws an invitation.
 pub async fn remove_member(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
+    Box::pin(remove_member_impl(core, cmd)).await
+}
+
+async fn remove_member_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (_, mk) = group_ref(core, cmd)?;
     let member = parse_aci(cmd["member"].as_str().unwrap_or_default())?;
     let manager = core.manager()?;
@@ -195,6 +215,11 @@ pub async fn remove_member(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 /// `group_leave {group, new_admin?}`. The last admin of a group with other members has to name a new admin
 /// (`new_admin`), otherwise the command fails with `last_admin`.
 pub async fn leave(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
+    Box::pin(leave_impl(core, cmd)).await
+}
+
+async fn leave_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (_, mk) = group_ref(core, cmd)?;
     let manager = core.manager()?;
     let self_aci = manager.registration_data().service_ids.aci();
@@ -814,5 +839,32 @@ mod tests {
         let mut actions = Actions { version: 8, ..Default::default() };
         actions.modify_title = Some(ops.build_modify_title_action("x", &mut rand::rng()));
         assert!(!actions.encode_to_vec().is_empty());
+    }
+}
+#[cfg(test)]
+mod future_size {
+    use super::*;
+
+    fn size<F>(_f: &dyn Fn(&'static Rc<Core>, &'static Value) -> F) -> usize {
+        std::mem::size_of::<F>()
+    }
+
+    /// The dispatcher's future is as large as its largest command; ours stay boxed (debug builds overflowed
+    /// the core thread's stack with ~100 KiB command futures).
+    #[test]
+    fn command_futures_are_small() {
+        let sizes = [
+            size(&|c, v| create(c, v)),
+            size(&|c, v| update(c, v)),
+            size(&|c, v| add_members(c, v)),
+            size(&|c, v| remove_member(c, v)),
+            size(&|c, v| leave(c, v)),
+            size(&|c, v| crate::profile::profile_set(c, v)),
+            size(&|c, v| crate::profile::contact_lookup(c, v)),
+            size(&|c, v| crate::profile::attachment_download(c, v)),
+            size(&|c, v| crate::profile::block(c, v)),
+            size(&|c, v| crate::profile::verify_identity(c, v)),
+        ];
+        assert!(sizes.iter().all(|s| *s <= 256), "{sizes:?}");
     }
 }

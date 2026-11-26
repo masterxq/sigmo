@@ -105,6 +105,10 @@ fn update(core: &Core, message_id: i64, index: u64, f: impl FnOnce(&mut Value)) 
 
 /// Command `attachment_download {message_id, index}`.
 pub async fn attachment_download(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    Box::pin(attachment_download_impl(core, cmd)).await
+}
+
+async fn attachment_download_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let message_id = cmd["message_id"].as_i64().ok_or_else(|| anyhow!("missing message_id"))?;
     let index = cmd["index"].as_u64().ok_or_else(|| anyhow!("missing index"))?;
     let entry = {
