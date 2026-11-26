@@ -91,6 +91,8 @@ Services::Services(CoreBackend *core, Application *app, QObject *parent)
         }
     });
 
+    m_notifier->setAddressBook(m_addressBook);
+
     connect(m_core, &CoreBackend::event, this, &Services::onCoreEvent);
     applySettings();
 }

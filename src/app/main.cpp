@@ -3,6 +3,7 @@
 #include "Services.h"
 #include "UiSettings.h"
 #include "DataReset.h"
+#include "platform/AddressBook.h"
 #include "platform/Settings.h"
 #include "bridge/DatabaseKey.h"
 #include "mock/MockCore.h"
@@ -122,11 +123,13 @@ int main(int argc, char *argv[])
     ui.component = u"Main"_s;
     ui.prepare = [](QQmlApplicationEngine &engine) {
         KLocalization::setupLocalizedContext(&engine);
+        SigmoModels::registerImageProviders(&engine);
     };
     app = new Application(ui, &qapp);
     auto *services = new Services(core, app, &qapp);
     auto *settings = new UiSettings(services, &qapp);
     SigmoApi *api = SigmoModels::initialize(core, settings);
+    SigmoModels::setAddressBook(services->addressBook());
 
     // UI state that the platform needs: the chat on screen gets no notifications.
     auto updateActiveThread = [api, services] {
