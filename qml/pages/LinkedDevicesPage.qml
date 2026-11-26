@@ -70,6 +70,8 @@ FormCard.FormCardPage {
                         }
                     }
                     QQC2.ToolButton {
+                        implicitWidth: Style.touchTarget
+                        implicitHeight: Style.touchTarget
                         visible: Sigmo.primaryDevice && !deviceRow.isThis && deviceRow.modelData.id !== 1
                         icon.name: "edit-delete"
                         display: QQC2.AbstractButton.IconOnly

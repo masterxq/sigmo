@@ -25,6 +25,7 @@
 #include <QQmlExtensionPlugin>
 #include <QProcess>
 #include <QQuickStyle>
+#include <QQuickItem>
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -47,6 +48,27 @@ void messageHandler(QtMsgType type, const QMessageLogContext &ctx, const QString
     }
     if (g_previous)
         g_previous(type, ctx, msg);
+}
+
+// Lists visible, enabled buttons that are too small to hit with a finger: icon-sized ones below minSize logical
+// pixels, wide ones (labels, rows) below 3/4 of it in height. Buttons inside a larger button are skipped.
+void reportSmallTargets(QQuickItem *item, const QString &state, int minSize, bool insideButton = false)
+{
+    if (!item || !item->isVisible() || item->opacity() <= 0.01)
+        return;
+    const bool button = item->inherits("QQuickAbstractButton") && item->isEnabled();
+    if (button && !insideButton && item->width() > 0 && item->height() > 0) {
+        const bool wide = item->width() >= 2 * minSize;
+        const bool small = wide ? item->height() < minSize * 3 / 4 : (item->width() < minSize || item->height() < minSize);
+        const QPointF pos = item->mapToScene(QPointF(0, 0));
+        const bool onScreen = item->window() && pos.x() < item->window()->width() && pos.y() < item->window()->height()
+            && pos.x() + item->width() > 0 && pos.y() + item->height() > 0;
+        if (small && onScreen)
+            qInfo("touch %s: %s \"%s\" %.0fx%.0f at %.0f,%.0f", qPrintable(state), item->metaObject()->className(),
+                  qPrintable(item->property("text").toString()), item->width(), item->height(), pos.x(), pos.y());
+    }
+    for (QQuickItem *child : item->childItems())
+        reportSmallTargets(child, state, minSize, insideButton || button);
 }
 
 void wait(int ms)
@@ -103,6 +125,7 @@ int main(int argc, char **argv)
     p.addOption({QStringLiteral("check"), QStringLiteral("Load all states once and fail on QML warnings.")});
     p.addOption({QStringLiteral("simulate"), QStringLiteral("Simulate incoming messages.")});
     p.addOption({QStringLiteral("phonebook"), QStringLiteral("Start with the sample phone book turned on.")});
+    p.addOption({QStringLiteral("touch"), QStringLiteral("Report buttons smaller than this many logical pixels."), QStringLiteral("px")});
     p.process(app);
 
     if (p.isSet(QStringLiteral("lang"))) {
@@ -231,6 +254,9 @@ int main(int argc, char **argv)
                 }
             }
             wait(delay);
+            // The overlay with popups and dialogs is a child of the content item as well.
+            if (p.isSet(QStringLiteral("touch")))
+                reportSmallTargets(window->contentItem(), state, p.value(QStringLiteral("touch")).toInt());
             if (!outDir.isEmpty()) {
                 QString file = state;
                 file.replace(QLatin1Char(':'), QLatin1Char('-'));

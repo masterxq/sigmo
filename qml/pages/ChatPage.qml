@@ -199,6 +199,8 @@ Kirigami.Page {
         spacing: Kirigami.Units.smallSpacing
 
         QQC2.ToolButton {
+            implicitWidth: Style.touchTarget
+            implicitHeight: Style.touchTarget
             visible: page.win.twoColumns
             icon.name: page.win.listMode === "full" ? "sidebar-collapse-left" : "sidebar-expand-left"
             display: QQC2.AbstractButton.IconOnly
@@ -260,6 +262,8 @@ Kirigami.Page {
         }
 
         QQC2.ToolButton {
+            implicitWidth: Style.touchTarget
+            implicitHeight: Style.touchTarget
             icon.name: "search"
             display: QQC2.AbstractButton.IconOnly
             text: i18nc("@action:button", "Search in chat")
@@ -270,6 +274,8 @@ Kirigami.Page {
 
         // Calls are not implemented yet; the buttons explain that.
         QQC2.ToolButton {
+            implicitWidth: Style.touchTarget
+            implicitHeight: Style.touchTarget
             visible: !page.isSelf
             icon.name: "call-start"
             display: QQC2.AbstractButton.IconOnly
@@ -280,6 +286,8 @@ Kirigami.Page {
             onClicked: page.callHint()
         }
         QQC2.ToolButton {
+            implicitWidth: Style.touchTarget
+            implicitHeight: Style.touchTarget
             visible: !page.isSelf
             icon.name: "camera-video-symbolic"
             display: QQC2.AbstractButton.IconOnly

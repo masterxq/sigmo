@@ -56,6 +56,8 @@ Kirigami.Page {
             spacing: Kirigami.Units.smallSpacing
 
             QQC2.ToolButton {
+                implicitWidth: Style.touchTarget
+                implicitHeight: Style.touchTarget
                 visible: page.showArchive
                 icon.name: "go-previous"
                 display: QQC2.AbstractButton.IconOnly
@@ -66,8 +68,10 @@ Kirigami.Page {
             // Own profile picture leads to the profile.
             QQC2.AbstractButton {
                 visible: !page.showArchive && !page.searching
-                implicitWidth: Math.round(Kirigami.Units.gridUnit * 2)
+                // touch area of a finger, picture a bit smaller
+                implicitWidth: Style.touchTarget
                 implicitHeight: implicitWidth
+                padding: Math.max(0, Math.round((Style.touchTarget - Kirigami.Units.gridUnit * 2) / 2))
                 Accessible.name: i18nc("@action:button", "Profile")
                 onClicked: applicationWindow().openLayer("pages/ProfilePage.qml")
                 contentItem: ThreadAvatar {
@@ -95,6 +99,8 @@ Kirigami.Page {
             }
 
             QQC2.ToolButton {
+                implicitWidth: Style.touchTarget
+                implicitHeight: Style.touchTarget
                 visible: !page.showCalls
                 icon.name: page.searching ? "dialog-close" : "search"
                 display: QQC2.AbstractButton.IconOnly
@@ -109,6 +115,8 @@ Kirigami.Page {
             }
 
             QQC2.ToolButton {
+                implicitWidth: Style.touchTarget
+                implicitHeight: Style.touchTarget
                 visible: win.twoColumns && win.chatPage !== null
                 icon.name: "sidebar-collapse-left"
                 display: QQC2.AbstractButton.IconOnly
@@ -119,6 +127,8 @@ Kirigami.Page {
             }
 
             QQC2.ToolButton {
+                implicitWidth: Style.touchTarget
+                implicitHeight: Style.touchTarget
                 icon.name: "overflow-menu"
                 display: QQC2.AbstractButton.IconOnly
                 text: i18nc("@action:button", "More")
@@ -330,6 +340,8 @@ Kirigami.Page {
                 width: ListView.view.width
                 height: Style.touchTarget + Kirigami.Units.smallSpacing
                 QQC2.ToolButton {
+                    implicitWidth: Style.touchTarget
+                    implicitHeight: Style.touchTarget
                     anchors.centerIn: parent
                     icon.name: "sidebar-expand-left"
                     display: QQC2.AbstractButton.IconOnly

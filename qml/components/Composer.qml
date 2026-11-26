@@ -150,6 +150,8 @@ QQC2.Control {
                 }
             }
             QQC2.ToolButton {
+                implicitWidth: Style.touchTarget
+                implicitHeight: Style.touchTarget
                 icon.name: "dialog-close"
                 display: QQC2.AbstractButton.IconOnly
                 text: i18nc("@action:button", "Cancel")

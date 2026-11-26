@@ -575,26 +575,36 @@ Item {
                     id: reactionRow
                     visible: !root.deleted && (root.reactions || []).length > 0
                     Layout.alignment: root.outgoing ? Qt.AlignRight : Qt.AlignLeft
-                    Layout.topMargin: -Kirigami.Units.smallSpacing
+                    // The pills are small; their touch area is finger-sized and overlaps the bubble edge.
+                    readonly property real pillHeight: Math.round(Kirigami.Units.gridUnit * 1.4)
+                    readonly property real slack: Math.max(0, (Style.touchTarget - pillHeight) / 2)
+                    Layout.topMargin: -Kirigami.Units.smallSpacing - slack
+                    Layout.bottomMargin: -slack
                     Layout.leftMargin: root.outgoing ? 0 : Kirigami.Units.largeSpacing
                     Layout.rightMargin: root.outgoing ? Kirigami.Units.largeSpacing : 0
-                    spacing: Kirigami.Units.smallSpacing / 2
+                    // touch areas are wider than the pills; pull them together
+                    spacing: -Kirigami.Units.smallSpacing
                     Repeater {
                         model: root.deleted ? [] : root.reactions
                         delegate: QQC2.AbstractButton {
                             id: pill
                             required property var modelData
-                            implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.4)
-                            implicitWidth: pillRow.implicitWidth + Kirigami.Units.largeSpacing
+                            implicitHeight: Style.touchTarget
+                            implicitWidth: Math.max(Style.touchTarget, pillRow.implicitWidth + Kirigami.Units.largeSpacing)
                             onClicked: root.reactionClicked(modelData.emoji, modelData.mine)
                             QQC2.ToolTip.text: (modelData.authors || []).join(", ")
                             QQC2.ToolTip.visible: hovered && QQC2.ToolTip.text.length > 0
-                            background: Rectangle {
+                            background: Item {
+                                Rectangle {
+                                anchors.centerIn: parent
+                                width: pillRow.implicitWidth + Kirigami.Units.largeSpacing
+                                height: reactionRow.pillHeight
                                 radius: height / 2
                                 color: pill.modelData.mine ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Style.accent, 0.25)
                                                            : Style.incomingBubble(Kirigami.Theme)
                                 border.width: 2
                                 border.color: Kirigami.Theme.backgroundColor
+                                }
                             }
                             contentItem: Row {
                                 id: pillRow

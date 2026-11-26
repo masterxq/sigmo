@@ -80,6 +80,8 @@ FormCard.FormCardPage {
                 name: page.isSelf ? i18n("Note to Self") : (page.thread.title || "")
             }
             QQC2.RoundButton {
+                implicitWidth: Style.touchTarget
+                implicitHeight: Style.touchTarget
                 visible: page.admin
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
