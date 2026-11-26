@@ -10,6 +10,8 @@ Kirigami.ApplicationWindow {
     id: root
 
     title: i18nc("@title:window", "Sigmo")
+    // Shown by the application (after it applied the activation token), not while loading.
+    visible: false
     width: Kirigami.Units.gridUnit * 24
     height: Kirigami.Units.gridUnit * 42
     minimumWidth: Kirigami.Units.gridUnit * 14

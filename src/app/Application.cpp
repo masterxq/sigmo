@@ -24,7 +24,15 @@ Application::Application(Ui ui, QObject *parent)
     connect(&m_releaseTimer, &QTimer::timeout, this, &Application::releaseEngine);
 }
 
-Application::~Application() = default;
+Application::~Application()
+{
+    // The window reports itself hidden while the engine destroys it; by then the members it would touch are gone.
+    if (m_window) {
+        disconnect(m_window, nullptr, this, nullptr);
+    }
+    m_window = nullptr;
+    m_engine.reset();
+}
 
 bool Application::windowVisible() const
 {
@@ -88,6 +96,9 @@ void Application::createEngine()
     }
     connect(m_window, &QWindow::visibleChanged, this, &Application::onVisibilityChanged);
     Q_EMIT windowCreated(m_window);
+    // A component may already be visible after loading (Kirigami windows default to visible); take its state over
+    // so that hiding it later is noticed.
+    onVisibilityChanged();
 }
 
 void Application::onVisibilityChanged()

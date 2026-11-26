@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Window life cycle of Application with the real QML (sample data, offscreen): engine release after the grace
-// period, and a rebuilt engine that still sees the Sigmo singleton.
+// Window life cycle of Application with the real QML (sample data, offscreen): visibility of the first window,
+// engine release after the grace period, and a rebuilt engine that still sees the Sigmo singleton.
 #include "Application.h"
 #include "MockCore.h"
 #include "SigmoApi.h"
@@ -103,6 +103,27 @@ private Q_SLOTS:
         QVERIFY2(g_problems.isEmpty(), qPrintable(g_problems.join(u'\n')));
     }
 
+    // The main component is visible as soon as it is loaded (Kirigami windows default to visible); the
+    // application must notice that, so closing the window releases the engine later.
+    void firstWindowIsSeen()
+    {
+        Application app(ui());
+        app.setEngineGracePeriod(10ms);
+        QSignalSpy visible(&app, &Application::windowVisibleChanged);
+        app.showWindow();
+        QVERIFY(app.window());
+        QVERIFY(app.window()->isVisible());
+        QVERIFY(app.windowVisible());
+        QCOMPARE(visible.count(), 1);
+        QCOMPARE(visible.first().first().toBool(), true);
+
+        app.window()->hide();
+        QCOMPARE(visible.count(), 2);
+        QCOMPARE(visible.last().first().toBool(), false);
+        QVERIFY(!app.windowVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(!app.hasEngine(), 1000);
+    }
+
     // A rebuilt engine sees the same Sigmo singleton; the page reads account state from it.
     void singletonAfterRebuild()
     {
@@ -139,6 +160,7 @@ private Q_SLOTS:
         QMetaObject::invokeMethod(m_api, "focusComposer", Qt::QueuedConnection, Q_ARG(QString, thread));
         QTRY_COMPARE(m_api->activeThread(), thread);
         QTRY_COMPARE(focus.count(), 1);
+        QVERIFY(app.windowVisible());
     }
 };
 
