@@ -332,6 +332,17 @@ pub async fn expiry_worker(core: Rc<Core>) {
     }
 }
 
+/// Flushes the queue and waits for a running flush, for at most `limit`.
+pub async fn finish_pending(core: &Rc<Core>, limit: Duration) {
+    let _ = tokio::time::timeout(limit, async {
+        flush_outbox(core).await;
+        while core.flushing.get() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+}
+
 /// Sends all queued items in order. Stops at the first temporary failure (the network is probably gone).
 pub async fn flush_outbox(core: &Rc<Core>) {
     if core.flushing.replace(true) {
@@ -522,6 +533,16 @@ async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
             deliver(core, &item.thread, dm.into(), ts).await
         }
         "read" => send_read(core, p).await,
+        "delivery" => {
+            let u = Uuid::parse_str(p["author"].as_str().unwrap_or_default()).map_err(|_| anyhow!("permanent: bad author"))?;
+            let receipt = ReceiptMessage {
+                r#type: Some(receipt_message::Type::Delivery.into()),
+                timestamp: vec![p["ts"].as_u64().unwrap_or(0)],
+            };
+            let mut manager = core.manager()?;
+            manager.send_message(ServiceId::Aci(Aci::from(u)), receipt, now_ms() as u64).await?;
+            Ok(())
+        }
         other => Err(anyhow!("permanent: unknown outbox kind {other}")),
     }
 }

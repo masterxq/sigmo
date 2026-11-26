@@ -243,7 +243,7 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "devices" => account::devices(core).await,
         "unlink_device" => account::unlink_device(core, cmd).await,
         "connect" => receive::connect(core, cmd),
-        "disconnect" => receive::disconnect(core),
+        "disconnect" => receive::disconnect(core).await,
         "send" => send::send(core, cmd).await,
         "react" => send::react(core, cmd).await,
         "edit" => send::edit(core, cmd).await,
@@ -290,8 +290,10 @@ pub struct Core {
     pub manager: RefCell<Option<Manager<SqliteStore, Registered>>>,
     pub registration: RefCell<Option<crate::account::RegistrationSession>>,
     pub linking: RefCell<Option<AbortHandle>>,
-    /// Running receive loop and whether it drains (closes after `queue_empty`).
-    pub receiving: RefCell<Option<(AbortHandle, bool)>>,
+    /// Running receive loop.
+    pub receiving: RefCell<Option<AbortHandle>>,
+    /// Mode of the connection: drain closes it after `queue_empty`.
+    pub receive_drain: Cell<bool>,
     /// Incremented on every connect/stop, so a finishing loop knows whether it is still current.
     pub receive_generation: Cell<u64>,
     /// True once the receive loop reported the first `queue_empty` of a connection.
@@ -300,6 +302,8 @@ pub struct Core {
     /// Guards against two concurrent outbox flushes.
     pub flushing: Cell<bool>,
     pub typing: RefCell<HashMap<String, Vec<String>>>,
+    /// Counter per "thread|author" so that only the latest typing start expires the indicator.
+    pub typing_seq: RefCell<HashMap<String, u64>>,
 }
 
 impl Core {
@@ -313,11 +317,13 @@ impl Core {
             registration: RefCell::new(None),
             linking: RefCell::new(None),
             receiving: RefCell::new(None),
+            receive_drain: Cell::new(false),
             receive_generation: Cell::new(0),
             online: Cell::new(false),
             outbox_wake: Notify::new(),
             flushing: Cell::new(false),
             typing: RefCell::new(HashMap::new()),
+            typing_seq: RefCell::new(HashMap::new()),
         }
     }
 

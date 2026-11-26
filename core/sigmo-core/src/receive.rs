@@ -27,44 +27,64 @@ use crate::timeline::{now_ms, NewMessage};
 
 const FLAG_EXPIRATION_TIMER_UPDATE: u32 = 2;
 
+/// Opens the receive connection. On a running connection only the mode changes; `drain` on a connection whose
+/// queue is already empty reports `queue_empty` again and disconnects. Reconnecting after a loss is up to the caller.
 pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let drain = cmd["mode"].as_str() == Some("drain");
     let manager = core.manager()?;
-    let running = core.receiving.borrow().as_ref().map(|(_, d)| *d);
-    // A persistent request upgrades a running drain; anything else keeps the running connection.
-    if let Some(running_drain) = running {
-        if !(running_drain && !drain) {
-            return Ok(json!({"already": true}));
+    if core.receiving.borrow().is_some() {
+        core.receive_drain.set(drain);
+        if drain && core.online.get() {
+            let core = core.clone();
+            let generation = core.receive_generation.get();
+            tokio::task::spawn_local(async move {
+                crate::send::finish_pending(&core, DRAIN_FLUSH).await;
+                if core.receive_generation.get() != generation {
+                    return;
+                }
+                core.emit.emit("queue_empty", json!({}));
+                stop(&core);
+                core.emit.emit("connection", json!({"state": "offline"}));
+            });
+        } else if core.online.get() {
+            core.emit.emit("connection", json!({"state": "online"}));
         }
+        return Ok(json!({"already": true}));
     }
     stop(core);
-    let generation = core.receive_generation.get() + 1;
-    core.receive_generation.set(generation);
+    core.receive_drain.set(drain);
+    let generation = core.receive_generation.get();
     core.emit.emit("connection", json!({"state": "connecting"}));
-    let task = tokio::task::spawn_local(receive_loop(core.clone(), manager, drain, generation));
-    *core.receiving.borrow_mut() = Some((task.abort_handle(), drain));
+    let task = tokio::task::spawn_local(receive_loop(core.clone(), manager, generation));
+    *core.receiving.borrow_mut() = Some(task.abort_handle());
     Ok(json!({}))
 }
 
-pub fn disconnect(core: &Rc<Core>) -> Result<Value> {
+/// Sends what is pending (at most two seconds), then closes the connection.
+pub async fn disconnect(core: &Rc<Core>) -> Result<Value> {
     if core.manager.borrow().is_none() {
         bail!("not_registered");
+    }
+    if core.online.get() {
+        crate::send::finish_pending(core, std::time::Duration::from_secs(2)).await;
     }
     stop(core);
     core.emit.emit("connection", json!({"state": "offline"}));
     Ok(json!({}))
 }
 
+const DRAIN_FLUSH: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Stops the receive loop without emitting events.
 pub fn stop(core: &Core) {
-    if let Some((h, _)) = core.receiving.borrow_mut().take() {
+    if let Some(h) = core.receiving.borrow_mut().take() {
         h.abort();
     }
     core.receive_generation.set(core.receive_generation.get() + 1);
     core.online.set(false);
 }
 
-async fn receive_loop(core: Rc<Core>, mut manager: Manager<SqliteStore, Registered>, drain: bool, generation: u64) {
+async fn receive_loop(core: Rc<Core>, mut manager: Manager<SqliteStore, Registered>, generation: u64) {
     let stream = match manager.receive_messages().await {
         Ok(s) => s,
         Err(e) => {
@@ -73,7 +93,8 @@ async fn receive_loop(core: Rc<Core>, mut manager: Manager<SqliteStore, Register
         }
     };
     futures::pin_mut!(stream);
-    core.emit.emit("connection", json!({"state": if drain { "draining" } else { "online" }}));
+    let state = if core.receive_drain.get() { "draining" } else { "online" };
+    core.emit.emit("connection", json!({"state": state}));
     let mut error = Some("connection closed".to_owned());
     while let Some(item) = stream.next().await {
         match item {
@@ -83,9 +104,9 @@ async fn receive_loop(core: Rc<Core>, mut manager: Manager<SqliteStore, Register
                 core.emit.emit("queue_empty", json!({}));
                 crate::profile::refresh_identities(&core).await;
                 core.outbox_wake.notify_one();
-                if drain {
-                    // Give the outgoing queue a moment to flush before closing.
-                    crate::send::flush_outbox(&core).await;
+                if core.receive_drain.get() {
+                    // Send what is queued before closing.
+                    crate::send::finish_pending(&core, DRAIN_FLUSH).await;
                     error = None;
                     break;
                 }
@@ -171,10 +192,16 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 crate::profile::schedule_profile_fetch(core, &sender);
             }
             data_message(core, &thread, &sender, dm, false, ts_server, meta.client_timestamp.timestamp_millis()).await?;
+            if meta.needs_receipt {
+                queue_delivery_receipt(core, &sender, dm.timestamp);
+            }
         }
         ContentBody::EditMessage(em) => {
             let Some(thread) = thread_of(core, content) else { return Ok(()) };
             edit_message(core, &thread, &sender, em)?;
+            if meta.needs_receipt {
+                queue_delivery_receipt(core, &sender, em.data_message.as_ref().and_then(|d| d.timestamp));
+            }
         }
         ContentBody::SynchronizeMessage(sm) => {
             if let Some(sync_message::Content::Sent(sent)) = &sm.content {
@@ -243,6 +270,9 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 }
             }
             core.emit.emit("typing", json!({"thread": thread, "author": sender, "started": started}));
+            if started {
+                expire_typing(core, thread, sender);
+            }
         }
         ContentBody::CallMessage(cm) => {
             if let Some(offer) = &cm.offer {
@@ -253,6 +283,43 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// Signal clients repeat "started" while typing; without a repeat the indicator ends after 15 seconds.
+fn expire_typing(core: &Rc<Core>, thread: String, author: String) {
+    let key = format!("{thread}|{author}");
+    let seq = {
+        let mut seqs = core.typing_seq.borrow_mut();
+        let n = seqs.entry(key.clone()).or_insert(0);
+        *n += 1;
+        *n
+    };
+    let core = core.clone();
+    tokio::task::spawn_local(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        if core.typing_seq.borrow().get(&key) != Some(&seq) {
+            return;
+        }
+        let removed = {
+            let mut typing = core.typing.borrow_mut();
+            let list = typing.entry(thread.clone()).or_default();
+            let before = list.len();
+            list.retain(|a| a != &author);
+            before != list.len()
+        };
+        if removed {
+            core.emit.emit("typing", json!({"thread": thread, "author": author, "started": false}));
+        }
+    });
+}
+
+fn queue_delivery_receipt(core: &Core, sender: &str, ts: Option<u64>) {
+    let Some(ts) = ts else { return };
+    let thread = ids::contact_thread(sender);
+    let payload = json!({"author": sender, "ts": ts});
+    if core.db.borrow().outbox_push("delivery", &thread, &payload, None).is_ok() {
+        core.outbox_wake.notify_one();
+    }
 }
 
 fn group_master_key(dm: &DataMessage) -> Option<[u8; 32]> {
