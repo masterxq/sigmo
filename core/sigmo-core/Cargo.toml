@@ -23,6 +23,10 @@ mime_guess = "2"
 url = "2.5"
 uuid = { version = "1", features = ["v4"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# groups, profile and attachments: direct HTTP requests, avatar encryption, thumbnails
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+aes-gcm = "0.11"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
 [dev-dependencies]
 tempfile = "3"
