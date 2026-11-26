@@ -233,6 +233,29 @@ void MockCore::populate()
         auto &edit = addMessage(t, me, at(1, 12, 6), u"Und O-Saft, falls du keinen hast"_s);
         edit.insert(u"edited"_s, true);
         addMessage(t, mia, ago(95), u"Kommst du heute Abend noch zum Konzert im Park?"_s);
+        // voice message from Mia (on the device) and one of mine; a sticker
+        const QString v1 = dir + u"/voice-1.aac"_s;
+        MockImages::voice(v1, 7400, 1);
+        auto &voice = addMessage(t, mia, ago(94), QString());
+        voice.insert(u"attachments"_s, QJsonArray{QJsonObject{{u"index"_s, 0}, {u"mime"_s, u"audio/aac"_s}, {u"file"_s, v1},
+                                                              {u"thumb"_s, QString()}, {u"width"_s, 0}, {u"height"_s, 0},
+                                                              {u"size"_s, QFileInfo(v1).size()}, {u"name"_s, QString()},
+                                                              {u"caption"_s, QString()}, {u"sticker"_s, false},
+                                                              {u"voice_note"_s, true}, {u"state"_s, u"ready"_s}}});
+        const QString v2 = dir + u"/voice-2.aac"_s;
+        MockImages::voice(v2, 3100, 2);
+        auto &voice2 = addMessage(t, me, ago(90), QString());
+        voice2.insert(u"attachments"_s, QJsonArray{QJsonObject{{u"index"_s, 0}, {u"mime"_s, u"audio/aac"_s}, {u"file"_s, v2},
+                                                               {u"thumb"_s, QString()}, {u"width"_s, 0}, {u"height"_s, 0},
+                                                               {u"size"_s, QFileInfo(v2).size()}, {u"name"_s, QString()},
+                                                               {u"caption"_s, QString()}, {u"sticker"_s, false},
+                                                               {u"voice_note"_s, true}, {u"state"_s, u"ready"_s}}});
+        const QString st = MockImages::sticker(dir + u"/sticker-1"_s, QColor(0xff, 0xc8, 0x3d));
+        auto &sticker = addMessage(t, mia, ago(89), QString());
+        sticker.insert(u"attachments"_s, QJsonArray{QJsonObject{{u"index"_s, 0}, {u"mime"_s, st.endsWith(u".webp"_s) ? u"image/webp"_s : u"image/png"_s},
+                                                                {u"file"_s, st}, {u"thumb"_s, QString()}, {u"width"_s, 512}, {u"height"_s, 512},
+                                                                {u"size"_s, QFileInfo(st).size()}, {u"name"_s, QString()},
+                                                                {u"caption"_s, QString()}, {u"sticker"_s, true}, {u"state"_s, u"ready"_s}}});
         auto &me1 = addMessage(t, me, ago(80), u"Ich versuch's, muss aber vorher noch das Rad aus der Werkstatt holen"_s);
         auto &q = addMessage(t, mia, ago(14), u"Die schließen um 18 Uhr, oder? Sonst kann ich dich auch abholen 🚲"_s);
         quote(q, me1);
@@ -271,6 +294,11 @@ void MockCore::populate()
         auto &ans = addMessage(hike, lena, ago(64), u"Oben liegt noch Schnee, lieber mitnehmen"_s);
         quote(ans, rq);
         addMessage(hike, ben, ago(40), u"Ich hab noch ein Paar übrig, falls jemand braucht"_s);
+        auto &bv = addMessage(hike, ben, ago(39), QString());
+        bv.insert(u"attachments"_s, QJsonArray{QJsonObject{{u"index"_s, 0}, {u"mime"_s, u"audio/aac"_s}, {u"file"_s, QString()},
+                                                           {u"thumb"_s, QString()}, {u"width"_s, 0}, {u"height"_s, 0},
+                                                           {u"size"_s, 41250}, {u"name"_s, QString()}, {u"caption"_s, QString()},
+                                                           {u"sticker"_s, false}, {u"voice_note"_s, true}, {u"state"_s, u"remote"_s}}});
         auto &forest = addMessage(hike, clara, ago(33), u"Vom letzten Mal im Ilsetal"_s);
         forest.insert(u"attachments"_s, QJsonArray{photo(u"forest"_s, MockImages::Photo::Forest, 900, 1200, 23)});
         addMessage(hike, jonas, ago(31), u"Wie schön! 🌲"_s);
@@ -1018,10 +1046,17 @@ qint64 MockCore::command(const QJsonObject &c)
                     return;
                 auto list = msg->value(u"attachments"_s).toArray();
                 auto a = list.at(index).toObject();
-                const QString path = m_dir.path() + u"/"_s + a.value(u"name"_s).toString();
-                QFile f(path);
-                if (f.open(QIODevice::WriteOnly))
-                    f.write(QByteArray(int(a.value(u"size"_s).toInteger() % 4096), 'x'));
+                QString name = a.value(u"name"_s).toString();
+                if (name.isEmpty())
+                    name = u"attachment-%1-%2"_s.arg(mid).arg(index);
+                const QString path = m_dir.path() + u"/"_s + name;
+                if (a.value(u"mime"_s).toString().startsWith(u"audio/"_s)) {
+                    MockImages::voice(path, 5200, int(mid));
+                } else {
+                    QFile f(path);
+                    if (f.open(QIODevice::WriteOnly))
+                        f.write(QByteArray(int(a.value(u"size"_s).toInteger() % 4096), 'x'));
+                }
                 a.insert(u"state"_s, u"ready"_s);
                 a.insert(u"file"_s, path);
                 list.replace(index, a);

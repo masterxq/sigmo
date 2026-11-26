@@ -12,6 +12,7 @@ qt_add_qml_module(sigmo_qml
     QML_FILES
         Main.qml
         components/ActionSheet.qml
+        components/AudioAttachment.qml
         components/Composer.qml
         components/EmojiPicker.qml
         components/FloatingActionButton.qml

@@ -19,6 +19,8 @@ QtObject {
                                     ? Math.min(Kirigami.Theme.smallFont.pointSize, Kirigami.Theme.defaultFont.pointSize * 0.9)
                                     : Kirigami.Theme.defaultFont.pointSize * 0.85
     readonly property real touchTarget: Kirigami.Units.gridUnit * 2.5
+    // The audio attachment that played last (only one plays at a time).
+    property Item playingAudio: null
     readonly property var quickReactions: ["❤️", "👍", "👎", "😂", "😮", "😢"]
 
     function incomingBubble(theme) {

@@ -46,9 +46,15 @@ Item {
 
     readonly property bool system: kind === "system"
     readonly property bool call: kind === "call"
-    readonly property var images: (attachments || []).filter(a => (a.mime || "").startsWith("image/"))
-    readonly property var files: (attachments || []).filter(a => !(a.mime || "").startsWith("image/"))
-    readonly property bool imageOnly: !deleted && images.length > 0 && body.length === 0 && !quote && files.length === 0
+    readonly property var stickers: (attachments || []).filter(a => !!a.sticker)
+    readonly property var images: (attachments || []).filter(a => !a.sticker && (a.mime || "").startsWith("image/"))
+    readonly property var audios: (attachments || []).filter(a => !a.sticker && (a.mime || "").startsWith("audio/"))
+    readonly property var files: (attachments || []).filter(a => !a.sticker && !(a.mime || "").startsWith("image/") && !(a.mime || "").startsWith("audio/"))
+    readonly property bool imageOnly: !deleted && images.length > 0 && body.length === 0 && !quote && files.length === 0 && audios.length === 0
+    // A sticker is shown on its own, without a bubble.
+    readonly property bool stickerOnly: !deleted && stickers.length > 0 && body.length === 0 && !quote
+    // No padding, footer as overlay.
+    readonly property bool bare: imageOnly || stickerOnly
     readonly property bool showAvatar: isGroup && !outgoing && !system && !call
     readonly property real avatarSize: Math.round(Kirigami.Units.gridUnit * 1.8)
     readonly property real sidePadding: Kirigami.Units.largeSpacing
@@ -228,13 +234,13 @@ Item {
 
                     Kirigami.ShadowedRectangle {
                         id: bubble
-                        readonly property real pad: root.imageOnly ? 0 : Kirigami.Units.largeSpacing
+                        readonly property real pad: root.bare ? 0 : Kirigami.Units.largeSpacing
                         readonly property real r: Style.bubbleRadius
                         readonly property real j: Style.bubbleJoinRadius
                         anchors.fill: parent
                         implicitWidth: Math.min(root.maxBubbleWidth, content.implicitWidth + pad * 2)
-                        implicitHeight: content.implicitHeight + (root.imageOnly ? 0 : Kirigami.Units.smallSpacing * 3)
-                        color: root.deleted ? "transparent" : root.outgoing ? Style.outgoingBubble : Style.incomingBubble(Kirigami.Theme)
+                        implicitHeight: content.implicitHeight + (root.bare ? 0 : Kirigami.Units.smallSpacing * 3)
+                        color: root.deleted || root.stickerOnly ? "transparent" : root.outgoing ? Style.outgoingBubble : Style.incomingBubble(Kirigami.Theme)
                         border.width: root.deleted ? 1 : 0
                         border.color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.2)
                         corners.topLeftRadius: !root.outgoing && !root.firstOfGroup ? j : r
@@ -245,13 +251,13 @@ Item {
                         ColumnLayout {
                             id: content
                             x: bubble.pad
-                            y: root.imageOnly ? 0 : Kirigami.Units.smallSpacing * 1.5
+                            y: root.bare ? 0 : Kirigami.Units.smallSpacing * 1.5
                             width: bubble.width - bubble.pad * 2
                             spacing: Kirigami.Units.smallSpacing
 
                             // author name in groups
                             QQC2.Label {
-                                visible: root.isGroup && !root.outgoing && root.firstOfGroup && !root.imageOnly
+                                visible: root.isGroup && !root.outgoing && root.firstOfGroup && !root.bare
                                 text: root.authorName
                                 color: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
                                        ? Qt.lighter(root.authorColor, 1.6) : root.authorColor
@@ -354,6 +360,65 @@ Item {
                                 }
                             }
 
+                            // sticker (webp, transparent background)
+                            Repeater {
+                                model: root.deleted ? [] : root.stickers
+                                delegate: Item {
+                                    id: stickerItem
+                                    required property var modelData
+                                    readonly property real size: Math.round(Kirigami.Units.gridUnit * 8.5)
+                                    implicitWidth: size
+                                    implicitHeight: size
+                                    Layout.preferredWidth: size
+                                    Layout.preferredHeight: size
+                                    Image {
+                                        id: stickerImage
+                                        anchors.fill: parent
+                                        source: stickerItem.modelData.state === "ready" ? Sigmo.fileUrl(stickerItem.modelData.file || stickerItem.modelData.thumb) : ""
+                                        fillMode: Image.PreserveAspectFit
+                                        asynchronous: true
+                                        sourceSize.width: Math.round(stickerItem.size * 2)
+                                        sourceSize.height: Math.round(stickerItem.size * 2)
+                                    }
+                                    // Not downloaded (or not decodable): a placeholder that loads it on tap.
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        visible: stickerImage.status !== Image.Ready
+                                        radius: Style.bubbleRadius
+                                        color: Style.incomingBubble(Kirigami.Theme)
+                                        Kirigami.Icon {
+                                            anchors.centerIn: parent
+                                            visible: stickerItem.modelData.state !== "loading"
+                                            implicitWidth: Kirigami.Units.iconSizes.medium
+                                            implicitHeight: implicitWidth
+                                            source: stickerItem.modelData.state === "ready" ? "image-missing" : "download"
+                                            color: Style.subtle(Kirigami.Theme)
+                                        }
+                                        QQC2.BusyIndicator {
+                                            anchors.centerIn: parent
+                                            running: stickerItem.modelData.state === "loading"
+                                            visible: running
+                                        }
+                                    }
+                                    TapHandler {
+                                        onTapped: if (stickerItem.modelData.state !== "ready") root.attachmentClicked(stickerItem.modelData.index)
+                                        onLongPressed: root.openMenu(root)
+                                    }
+                                }
+                            }
+
+                            // voice messages and audio files
+                            Repeater {
+                                model: root.deleted ? [] : root.audios
+                                delegate: AudioAttachment {
+                                    required property var modelData
+                                    attachment: modelData
+                                    outgoing: root.outgoing
+                                    Layout.preferredWidth: Math.min(root.maxBubbleWidth - bubble.pad * 2, Kirigami.Units.gridUnit * 14)
+                                    onDownloadRequested: root.attachmentClicked(modelData.index)
+                                }
+                            }
+
                             // other files
                             Repeater {
                                 model: root.deleted ? [] : root.files
@@ -430,7 +495,7 @@ Item {
                             // footer: edited, time, status
                             RowLayout {
                                 id: footer
-                                visible: !root.imageOnly
+                                visible: !root.bare
                                 Layout.alignment: Qt.AlignRight
                                 spacing: Kirigami.Units.smallSpacing
                                 QQC2.Label {
@@ -452,9 +517,9 @@ Item {
                             }
                         }
 
-                        // time over images without text
+                        // time over images and stickers without text
                         Rectangle {
-                            visible: root.imageOnly
+                            visible: root.bare
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
                             anchors.margins: Kirigami.Units.smallSpacing * 1.5

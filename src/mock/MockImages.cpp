@@ -3,6 +3,8 @@
 
 #include <QImage>
 #include <QLinearGradient>
+#include <QFile>
+#include <QImageWriter>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRadialGradient>
@@ -232,5 +234,74 @@ bool photo(const QString &path, Photo kind, int w, int h, int seed)
     }
     p.end();
     return img.save(path, "JPG", 88);
+}
+
+QString sticker(const QString &basePath, const QColor &color)
+{
+    const int s = 512;
+    QImage img(s, s, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing);
+    // white sticker outline, face, eyes, smile
+    p.setPen(Qt::NoPen);
+    p.setBrush(Qt::white);
+    p.drawEllipse(QRectF(16, 16, s - 32, s - 32));
+    p.setBrush(color);
+    p.drawEllipse(QRectF(40, 40, s - 80, s - 80));
+    p.setBrush(QColor(40, 30, 30));
+    p.drawEllipse(QRectF(s * 0.32, s * 0.34, s * 0.09, s * 0.13));
+    p.drawEllipse(QRectF(s * 0.59, s * 0.34, s * 0.09, s * 0.13));
+    QPen smile(QColor(40, 30, 30), s * 0.04, Qt::SolidLine, Qt::RoundCap);
+    p.setPen(smile);
+    p.setBrush(Qt::NoBrush);
+    p.drawArc(QRectF(s * 0.28, s * 0.38, s * 0.44, s * 0.36), 200 * 16, 140 * 16);
+    p.end();
+    if (QImageWriter::supportedImageFormats().contains("webp")) {
+        const QString path = basePath + QStringLiteral(".webp");
+        if (img.save(path, "WEBP", 90))
+            return path;
+    }
+    const QString path = basePath + QStringLiteral(".png");
+    return img.save(path, "PNG") ? path : QString();
+}
+
+bool voice(const QString &path, int milliseconds, int seed)
+{
+    const int rate = 16000;
+    const int samples = rate * milliseconds / 1000;
+    QByteArray pcm;
+    pcm.resize(samples * 2);
+    QRandomGenerator rng(seed);
+    double freq = 180 + rng.bounded(80);
+    for (int i = 0; i < samples; ++i) {
+        if (i % (rate / 4) == 0)
+            freq = 150 + rng.bounded(150);
+        const double t = double(i) / rate;
+        // syllable-like envelope
+        const double env = 0.5 * (1 - std::cos(2 * M_PI * std::fmod(t, 0.25) / 0.25));
+        const qint16 v = qint16(9000 * env * std::sin(2 * M_PI * freq * t));
+        pcm[2 * i] = char(v & 0xff);
+        pcm[2 * i + 1] = char((v >> 8) & 0xff);
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    auto u32 = [&](quint32 v) { const char b[4] = {char(v), char(v >> 8), char(v >> 16), char(v >> 24)}; f.write(b, 4); };
+    auto u16 = [&](quint16 v) { const char b[2] = {char(v), char(v >> 8)}; f.write(b, 2); };
+    f.write("RIFF");
+    u32(36 + quint32(pcm.size()));
+    f.write("WAVEfmt ");
+    u32(16);
+    u16(1); // PCM
+    u16(1); // mono
+    u32(rate);
+    u32(rate * 2);
+    u16(2);
+    u16(16);
+    f.write("data");
+    u32(quint32(pcm.size()));
+    f.write(pcm);
+    return true;
 }
 }
