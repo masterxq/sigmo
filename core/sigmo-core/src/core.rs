@@ -192,7 +192,7 @@ fn restrict_permissions(dir: &Path) {
 #[cfg(not(unix))]
 fn restrict_permissions(_dir: &Path) {}
 
-async fn open_store(config: &Config) -> Result<SqliteStore> {
+pub(crate) async fn open_store(config: &Config) -> Result<SqliteStore> {
     let path = config.data_dir.join("presage.db");
     let mut options: SqliteConnectOptions = format!("sqlite://{}", path.display()).parse()?;
     options = options.create_if_missing(true).foreign_keys(true);
@@ -297,11 +297,13 @@ pub struct Core {
     /// True once the receive loop reported the first `queue_empty` of a connection.
     pub online: Cell<bool>,
     pub outbox_wake: Notify,
+    /// Guards against two concurrent outbox flushes.
+    pub flushing: Cell<bool>,
     pub typing: RefCell<HashMap<String, Vec<String>>>,
 }
 
 impl Core {
-    fn new(config: Config, emit: Emitter, db: Timeline, store: SqliteStore) -> Self {
+    pub(crate) fn new(config: Config, emit: Emitter, db: Timeline, store: SqliteStore) -> Self {
         Self {
             config,
             emit,
@@ -314,6 +316,7 @@ impl Core {
             receive_generation: Cell::new(0),
             online: Cell::new(false),
             outbox_wake: Notify::new(),
+            flushing: Cell::new(false),
             typing: RefCell::new(HashMap::new()),
         }
     }

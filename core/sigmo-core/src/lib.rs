@@ -14,6 +14,9 @@ pub mod receive;
 pub mod send;
 pub mod timeline;
 
+#[cfg(test)]
+mod tests;
+
 pub use crate::core::{start, Config, CoreHandle, EventSink};
 pub use presage;
 pub use presage_store_sqlite;
