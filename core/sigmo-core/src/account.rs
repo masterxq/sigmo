@@ -99,6 +99,7 @@ pub(crate) async fn activate(core: &Rc<Core>, manager: Manager<SqliteStore, Regi
         let _ = db.kv_set("state", "registered");
     }
     *core.manager.borrow_mut() = Some(manager);
+    crate::presage_ext::prune_message_store(core).await;
     core.emit_account_state();
     crate::groups::sync_all_from_store(core).await;
     crate::profile::sync_contacts_from_store(core).await;

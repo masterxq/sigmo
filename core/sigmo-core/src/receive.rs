@@ -43,6 +43,7 @@ pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
                     return;
                 }
                 core.emit.emit("queue_empty", json!({}));
+                crate::presage_ext::prune_message_store(&core).await;
                 stop(&core);
                 core.emit.emit("connection", json!({"state": "offline"}));
             });
@@ -246,6 +247,7 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                     })
                     .collect();
                 let threads = core.db.borrow().mark_read_refs(&refs)?;
+                core.expiry_wake.notify_one();
                 for t in &threads {
                     core.emit_thread(t);
                     core.emit.emit("notify_clear", json!({"thread": t}));
@@ -285,6 +287,8 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 list.retain(|a| a != &sender);
                 if started {
                     list.push(sender.clone());
+                } else if list.is_empty() {
+                    typing.remove(&thread);
                 }
             }
             core.emit.emit("typing", json!({"thread": thread, "author": sender, "started": started}));
@@ -324,15 +328,23 @@ fn expire_typing(core: &Rc<Core>, thread: String, author: String) {
     let core = core.clone();
     tokio::task::spawn_local(async move {
         tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-        if core.typing_seq.borrow().get(&key) != Some(&seq) {
-            return;
+        {
+            let mut seqs = core.typing_seq.borrow_mut();
+            if seqs.get(&key) != Some(&seq) {
+                return;
+            }
+            seqs.remove(&key);
         }
         let removed = {
             let mut typing = core.typing.borrow_mut();
             let list = typing.entry(thread.clone()).or_default();
             let before = list.len();
             list.retain(|a| a != &author);
-            before != list.len()
+            let removed = before != list.len();
+            if list.is_empty() {
+                typing.remove(&thread);
+            }
+            removed
         };
         if removed {
             core.emit.emit("typing", json!({"thread": thread, "author": author, "started": false}));
@@ -467,6 +479,9 @@ async fn data_message(
 
     let id = core.db.borrow().insert_message(&msg)?;
     let Some(id) = id else { return Ok(()) };
+    if msg.expires_in > 0 && (outgoing || msg.read) {
+        core.expiry_wake.notify_one();
+    }
     core.emit_message(id, true);
     core.emit_thread(thread);
     if !outgoing && msg.kind == "text" {

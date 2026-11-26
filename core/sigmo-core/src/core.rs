@@ -197,7 +197,8 @@ fn restrict_permissions(_dir: &Path) {}
 pub(crate) async fn open_store(config: &Config) -> Result<SqliteStore> {
     let path = config.data_dir.join("presage.db");
     let mut options: SqliteConnectOptions = format!("sqlite://{}", path.display()).parse()?;
-    options = options.create_if_missing(true).foreign_keys(true);
+    // Small page cache per pooled connection (default 2 MB each).
+    options = options.create_if_missing(true).foreign_keys(true).pragma("cache_size", "-1024");
     if !config.db_key.is_empty() {
         options = options.pragma("key", crate::timeline::sqlcipher_key_pragma(&config.db_key));
     }
@@ -307,6 +308,8 @@ pub struct Core {
     /// True once the receive loop reported the first `queue_empty` of a connection.
     pub online: Cell<bool>,
     pub outbox_wake: Notify,
+    /// Wakes the disappearing-messages worker (a message with a timer was read or sent).
+    pub expiry_wake: Notify,
     /// Token of a pending server challenge (`captcha_required`); the queue waits until it is answered.
     pub proof_required: RefCell<Option<String>>,
     /// Guards against two concurrent outbox flushes.
@@ -331,6 +334,7 @@ impl Core {
             receive_generation: Cell::new(0),
             online: Cell::new(false),
             outbox_wake: Notify::new(),
+            expiry_wake: Notify::new(),
             proof_required: RefCell::new(None),
             flushing: Cell::new(false),
             typing: RefCell::new(HashMap::new()),

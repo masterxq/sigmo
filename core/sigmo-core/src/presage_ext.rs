@@ -101,6 +101,17 @@ pub async fn groups_manager(
     ))
 }
 
+/// presage keeps a copy of every message it receives or sends in its own store. Sigmo has its own timeline, so
+/// that copy only costs space and outlives deleted and disappearing messages. Expire timers, contacts, groups
+/// and keys live in other tables and stay.
+pub async fn prune_message_store(core: &crate::core::Core) {
+    use presage::store::ContentsStore;
+    let mut store = core.store.clone();
+    if let Err(e) = store.clear_messages().await {
+        tracing::warn!(error = %e, "cannot prune presage's message store");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

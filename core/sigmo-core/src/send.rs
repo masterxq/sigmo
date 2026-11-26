@@ -149,6 +149,9 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         "expires_in": expires_in,
     });
     queue(core, "message", &thread, payload, Some(id))?;
+    if expires_in > 0 {
+        core.expiry_wake.notify_one();
+    }
     core.emit_message(id, true);
     core.emit_thread(&thread);
     Ok(json!({"message_id": id, "ts": ts}))
@@ -236,6 +239,7 @@ pub async fn mark_read(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (thread, _) = thread_arg(cmd)?;
     let up_to = cmd["up_to_ts"].as_i64().unwrap_or(i64::MAX);
     let refs = core.db.borrow().mark_read(&thread, up_to)?;
+    core.expiry_wake.notify_one();
     core.emit_thread(&thread);
     core.emit_unread_total();
     if !refs.is_empty() && core.manager.borrow().is_some() {
@@ -344,9 +348,17 @@ pub async fn expiry_worker(core: Rc<Core>) {
         for t in &threads {
             core.emit_thread(t);
         }
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        // Sleep until the next message is due; reading or sending one with a timer wakes the worker early.
+        let next = core.db.borrow().next_expiry().ok().flatten();
+        let wait = next.map_or(EXPIRY_MAX_SLEEP, |t| {
+            Duration::from_millis(u64::try_from(t - now_ms()).unwrap_or(0)).min(EXPIRY_MAX_SLEEP)
+        });
+        let _ = tokio::time::timeout(wait, core.expiry_wake.notified()).await;
     }
 }
+
+/// Upper bound for the expiry worker's sleep, in case a wake-up was missed.
+const EXPIRY_MAX_SLEEP: Duration = Duration::from_secs(600);
 
 /// Flushes the queue and waits for a running flush, for at most `limit`.
 pub async fn finish_pending(core: &Rc<Core>, limit: Duration) {

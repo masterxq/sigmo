@@ -488,3 +488,30 @@ fn cancelled_flush_does_not_block_the_queue() {
         assert!(!f.core.flushing.get(), "a dropped flush must release the flag");
     });
 }
+
+#[test]
+fn damaged_protocol_store_fails_the_start() {
+    struct Nop;
+    impl EventSink for Nop {
+        fn deliver(&self, _json: &str) {}
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("presage.db"), vec![0x42u8; 32 * 1024]).unwrap();
+    let r = crate::core::start(Config::new(dir.path(), "0123"), Box::new(Nop));
+    assert!(r.is_err());
+    // An encrypted store opened with the wrong key as well.
+    let dir = tempfile::tempdir().unwrap();
+    drop(crate::core::start(Config::new(dir.path(), "right"), Box::new(Nop)).unwrap());
+    std::fs::remove_file(dir.path().join("sigmo.db")).unwrap();
+    assert!(crate::core::start(Config::new(dir.path(), "wrong"), Box::new(Nop)).is_err());
+}
+
+#[test]
+fn pruning_presage_messages_keeps_the_account() {
+    run(async {
+        let f = Fixture::new().await;
+        crate::presage_ext::prune_message_store(&f.core).await;
+        use presage::store::StateStore;
+        assert!(f.core.store.is_registered().await);
+    });
+}

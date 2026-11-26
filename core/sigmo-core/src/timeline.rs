@@ -60,6 +60,9 @@ CREATE TABLE IF NOT EXISTS messages (
     UNIQUE (author, ts)
 );
 CREATE INDEX IF NOT EXISTS messages_thread_ts ON messages (thread, ts, id);
+CREATE INDEX IF NOT EXISTS messages_unread ON messages (thread)
+    WHERE outgoing = 0 AND is_read = 0 AND deleted = 0 AND kind = 'text';
+CREATE INDEX IF NOT EXISTS messages_expiring ON messages (expires_in) WHERE expires_in > 0;
 CREATE TABLE IF NOT EXISTS reactions (
     message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
     author TEXT NOT NULL,
@@ -190,6 +193,8 @@ impl Reader {
         )?;
         apply_key(&conn, key)?;
         conn.busy_timeout(std::time::Duration::from_millis(500))?;
+        // Small page cache: the queries of the interface touch few pages, and the process idles most of the time.
+        conn.pragma_update(None, "cache_size", -512)?;
         Ok(Self { conn })
     }
 
@@ -211,6 +216,7 @@ impl Timeline {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "cache_size", -1024)?;
         conn.execute_batch(SCHEMA)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         let self_aci = kv_get(&conn, "aci")?.unwrap_or_default();
@@ -638,6 +644,16 @@ impl Timeline {
         self.conn
             .execute("UPDATE threads SET expire_timer = ?2 WHERE id = ?1", params![thread, seconds])?;
         Ok(())
+    }
+
+    /// When the next read message with a timer runs out (ms), if any.
+    pub fn next_expiry(&self) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT MIN((CASE WHEN ts_server > 0 THEN ts_server ELSE ts END) + expires_in * 1000) FROM messages
+             WHERE expires_in > 0 AND is_read = 1",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     /// Deletes messages whose timer ran out. Returns (thread, id) pairs.
@@ -1519,6 +1535,102 @@ mod tests {
         t.insert_message(&msg(3000, false, &downloaded, "")).unwrap().unwrap();
         t.delete_thread(&format!("c:{BOB}")).unwrap();
         assert!(!downloaded.exists());
+    }
+
+    #[test]
+    fn hot_queries_use_indexes() {
+        let (_d, t) = db();
+        let plan = |sql: &str| -> String {
+            let mut stmt = t.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(3)).unwrap();
+            rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("; ")
+        };
+        let paging = plan(&format!(
+            "SELECT {MSG_COLS} FROM messages m WHERE thread = 'x' AND
+             (ts, id) < (SELECT ts, id FROM messages WHERE id = 5) ORDER BY ts DESC, id DESC LIMIT 40"
+        ));
+        assert!(paging.contains("messages_thread_ts"), "{paging}");
+        let unread = plan(
+            "SELECT COUNT(*) FROM messages
+             WHERE thread = 'x' AND outgoing = 0 AND is_read = 0 AND deleted = 0 AND kind = 'text'",
+        );
+        assert!(unread.contains("messages_unread"), "{unread}");
+        let expiring = plan("SELECT thread, id FROM messages WHERE expires_in > 0 AND is_read = 1");
+        assert!(expiring.contains("messages_expiring"), "{expiring}");
+    }
+
+    #[test]
+    fn long_thread_pages_quickly() {
+        let (_d, t) = db();
+        t.conn().execute_batch("BEGIN").unwrap();
+        for i in 1..=20_000i64 {
+            incoming(&t, i * 1000, &format!("m{i}"));
+        }
+        t.conn().execute_batch("COMMIT").unwrap();
+        let th = format!("c:{BOB}");
+        let start = std::time::Instant::now();
+        let mut before: Option<i64> = None;
+        let mut pages = 0;
+        loop {
+            let mut q = json!({"q": "messages", "thread": th, "limit": 40});
+            if let Some(b) = before {
+                q["before_id"] = json!(b);
+            }
+            let page = t.query(&q).unwrap();
+            let page = page.as_array().unwrap();
+            if page.is_empty() {
+                break;
+            }
+            before = page[0]["id"].as_i64();
+            pages += 1;
+        }
+        assert_eq!(pages, 500);
+        // Generous bound for unoptimized builds; a full scan per page would take far longer.
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        t.mark_read(&th, i64::MAX).unwrap();
+        incoming(&t, 99_999_000, "new");
+        assert_eq!(t.thread_json(&th).unwrap().unwrap()["unread"], 1);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn next_expiry_only_for_read_messages() {
+        let (_d, t) = db();
+        assert_eq!(t.next_expiry().unwrap(), None);
+        let mut m = NewMessage {
+            thread: format!("c:{BOB}"),
+            author: BOB.into(),
+            ts: 1000,
+            status: "received".into(),
+            body: "x".into(),
+            expires_in: 60,
+            ..Default::default()
+        };
+        t.insert_message(&m).unwrap();
+        assert_eq!(t.next_expiry().unwrap(), None, "unread messages do not run down");
+        m.ts = 2000;
+        m.read = true;
+        t.insert_message(&m).unwrap();
+        assert_eq!(t.next_expiry().unwrap(), Some(62_000));
+    }
+
+    #[test]
+    fn damaged_database_is_an_error_not_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sigmo.db");
+        std::fs::write(&path, vec![0x5au8; 64 * 1024]).unwrap();
+        assert!(Timeline::open(&path, "k").is_err());
+        assert!(Timeline::open(&path, "").is_err());
+        assert!(Reader::open(&path, "k").is_err());
+        // Truncated after a valid start.
+        let (dir2, t) = db();
+        incoming(&t, 1000, "a");
+        drop(t);
+        let p2 = dir2.path().join("sigmo.db");
+        let bytes = std::fs::read(&p2).unwrap();
+        std::fs::write(&p2, &bytes[..bytes.len().min(100)]).unwrap();
+        assert!(Timeline::open(&p2, "test-key").is_err());
     }
 
     #[test]
