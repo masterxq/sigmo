@@ -11,7 +11,7 @@ Item {
 
     // Thread id ("c:<aci>", "g:<hex>", "n:self") or "c:<aci>" for a person; selects the color.
     property string key
-    // Local file path of the picture, may be empty.
+    // Local file path of the picture or an image:// URL (phone book photos), may be empty.
     property string path
     property string name
     property string kind: key.startsWith("g:") ? "group" : key.startsWith("n:") ? "self" : "contact"
@@ -65,11 +65,13 @@ Item {
         id: image
         anchors.fill: parent
         visible: false
-        source: root.path ? Sigmo.fileUrl(root.path) : ""
+        readonly property bool provided: root.path.startsWith("image:")
+        source: !root.path ? "" : provided ? root.path : Sigmo.fileUrl(root.path)
         sourceSize.width: Math.round(root.width * 2)
         sourceSize.height: Math.round(root.height * 2)
         fillMode: Image.PreserveAspectCrop
-        asynchronous: true
+        // Phone book photos come from the GUI thread.
+        asynchronous: !provided
         cache: true
     }
     Kirigami.ShadowedTexture {

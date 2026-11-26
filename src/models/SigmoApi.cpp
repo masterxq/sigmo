@@ -59,10 +59,9 @@ void SigmoApi::refresh()
     if (registered()) {
         applyProfile(ask(QStringLiteral("profile")).toObject());
         loadContacts();
-        int total = 0;
-        for (const auto &t : ask(QStringLiteral("threads"), {{QStringLiteral("archived"), false}}).toArray()) {
-            total += t.toObject().value(QStringLiteral("unread")).toInt();
-        }
+        // The core counts unmuted threads, archived ones included; the event unread_total keeps it current.
+        const QJsonValue v = ask(QStringLiteral("unread_total"));
+        const int total = v.isDouble() ? v.toInt() : m_unreadTotal;
         if (total != m_unreadTotal) {
             m_unreadTotal = total;
             Q_EMIT unreadTotalChanged();
@@ -480,7 +479,7 @@ qint64 SigmoApi::setVerified(const QString &aci, bool verified)
 
 QVariantMap SigmoApi::thread(const QString &thread) const
 {
-    return ask(QStringLiteral("thread"), {{QStringLiteral("thread"), thread}}).toObject().toVariantMap();
+    return resolveThread(ask(QStringLiteral("thread"), {{QStringLiteral("thread"), thread}}).toObject().toVariantMap());
 }
 
 QVariantMap SigmoApi::group(const QString &group) const
@@ -512,12 +511,152 @@ QString SigmoApi::displayName(const QString &aci) const
 {
     if (aci == m_aci)
         return i18nc("the user themself", "You");
+    return contactName(aci);
+}
+
+QString SigmoApi::contactName(const QString &aci, const QString &coreName) const
+{
     const auto c = m_contacts.value(aci);
-    const QString name = c.value(QStringLiteral("name")).toString();
-    if (!name.isEmpty())
-        return name;
     const QString number = c.value(QStringLiteral("number")).toString();
-    return number.isEmpty() ? i18n("Unknown") : formatPhone(number);
+    const QString book = phoneBookName(number);
+    if (!book.isEmpty())
+        return book;
+    static const QRegularExpression e164(QStringLiteral("^\\+[0-9]{6,15}$"));
+    if (!coreName.isEmpty() && e164.match(coreName).hasMatch())
+        return formatPhone(coreName);
+    if (!coreName.isEmpty() && !looksLikeUuid(coreName))
+        return coreName;
+    const QString name = c.value(QStringLiteral("name")).toString();
+    if (!name.isEmpty() && !looksLikeUuid(name))
+        return name;
+    if (!number.isEmpty())
+        return formatPhone(number);
+    const QString user = c.value(QStringLiteral("username")).toString();
+    if (!user.isEmpty())
+        return QLatin1Char('@') + user;
+    return i18nc("contact without name or number", "Unknown");
+}
+
+QString SigmoApi::contactAvatar(const QString &aci, const QString &coreAvatar) const
+{
+    if (!coreAvatar.isEmpty())
+        return coreAvatar;
+    const auto c = m_contacts.value(aci);
+    const QString avatar = c.value(QStringLiteral("avatar")).toString();
+    if (!avatar.isEmpty())
+        return avatar;
+    return phoneBookPhoto(c.value(QStringLiteral("number")).toString());
+}
+
+QVariantMap SigmoApi::resolveThread(QVariantMap t) const
+{
+    const QString id = t.value(QStringLiteral("id")).toString();
+    const QString aci = aciOfThread(id);
+    if (aci.isEmpty() || t.isEmpty())
+        return t;
+    t.insert(QStringLiteral("title"), contactName(aci, t.value(QStringLiteral("title")).toString()));
+    t.insert(QStringLiteral("avatar"), contactAvatar(aci, t.value(QStringLiteral("avatar")).toString()));
+    return t;
+}
+
+bool SigmoApi::looksLikeUuid(const QString &s)
+{
+    static const QRegularExpression uuid(
+        QStringLiteral("^(PNI:)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"));
+    return s.size() >= 36 && uuid.match(s).hasMatch();
+}
+
+bool SigmoApi::looksLikeMimeType(const QString &s)
+{
+    static const QRegularExpression mime(QStringLiteral("^(application|audio|font|image|message|model|multipart|text|video)/[A-Za-z0-9.+_-]+$"));
+    return s.size() < 128 && mime.match(s).hasMatch();
+}
+
+QString SigmoApi::formatSnippet(const QString &snippet) const
+{
+    if (!looksLikeMimeType(snippet))
+        return snippet;
+    const QString type = snippet.section(QLatin1Char('/'), 0, 0);
+    if (snippet == QLatin1String("image/webp"))
+        return i18nc("chat list, last message is a sticker", "Sticker");
+    if (snippet == QLatin1String("image/gif"))
+        return i18nc("chat list, last message is an animation", "GIF");
+    if (type == QLatin1String("image"))
+        return i18nc("chat list, last message is a picture", "📷 Photo");
+    if (type == QLatin1String("video"))
+        return i18nc("chat list, last message is a video", "🎥 Video");
+    if (snippet == QLatin1String("audio/aac"))
+        return i18nc("chat list, last message is a voice message", "🎤 Voice message");
+    if (type == QLatin1String("audio"))
+        return i18nc("chat list, last message is an audio file", "🎵 Audio");
+    return i18nc("chat list, last message is a file", "📎 File");
+}
+
+// ---- phone book
+
+void SigmoApi::setAddressBook(QObject *book)
+{
+    if (m_addressBook == book)
+        return;
+    if (m_addressBook)
+        disconnect(m_addressBook, nullptr, this, nullptr);
+    m_addressBook = book;
+    if (book) {
+        if (book->metaObject()->indexOfSignal("changed()") >= 0)
+            connect(book, SIGNAL(changed()), this, SLOT(onPhoneBookChanged()));
+        if (book->metaObject()->indexOfSignal("enabledChanged(bool)") >= 0)
+            connect(book, SIGNAL(enabledChanged(bool)), this, SLOT(onPhoneBookChanged()));
+        connect(book, &QObject::destroyed, this, &SigmoApi::onPhoneBookChanged);
+    }
+    onPhoneBookChanged();
+}
+
+void SigmoApi::onPhoneBookChanged()
+{
+    ++m_phoneBookGeneration;
+    Q_EMIT phoneBookChanged();
+}
+
+bool SigmoApi::phoneBookActive() const
+{
+    return m_addressBook && m_addressBook->property("enabled").toBool();
+}
+
+QVariantList SigmoApi::phoneBookEntries() const
+{
+    QVariantList list;
+    if (phoneBookActive())
+        QMetaObject::invokeMethod(m_addressBook.data(), "entryList", Qt::DirectConnection, Q_RETURN_ARG(QVariantList, list));
+    return list;
+}
+
+QString SigmoApi::phoneBookName(const QString &e164) const
+{
+    QString name;
+    if (!e164.isEmpty() && phoneBookActive())
+        QMetaObject::invokeMethod(m_addressBook.data(), "nameFor", Qt::DirectConnection, Q_RETURN_ARG(QString, name),
+                                  Q_ARG(QString, e164));
+    return name;
+}
+
+QString SigmoApi::phoneBookPhoto(const QString &e164) const
+{
+    bool has = false;
+    if (!e164.isEmpty() && phoneBookActive())
+        QMetaObject::invokeMethod(m_addressBook.data(), "hasPhoto", Qt::DirectConnection, Q_RETURN_ARG(bool, has),
+                                  Q_ARG(QString, e164));
+    if (!has)
+        return {};
+    return QStringLiteral("image://sigmo-phonebook/%1/%2").arg(e164).arg(m_phoneBookGeneration);
+}
+
+QImage SigmoApi::phoneBookImage(const QString &e164) const
+{
+    QImage image;
+    if (!e164.isEmpty() && phoneBookActive())
+        QMetaObject::invokeMethod(m_addressBook.data(), "photoImage", Qt::DirectConnection, Q_RETURN_ARG(QImage, image),
+                                  Q_ARG(QString, e164));
+    return image;
 }
 
 QStringList SigmoApi::typingNames(const QString &thread) const

@@ -235,7 +235,10 @@ Kirigami.ApplicationWindow {
             openLayer("pages/SettingsPage.qml");
             return true;
         case "newchat":
-            openLayer("pages/NewChatPage.qml");
+            // arg: text for the search field, or "end" to scroll to the end of the list
+            openLayer("pages/NewChatPage.qml", arg && arg !== "end" ? { initialQuery: arg } : {});
+            if (arg === "end" && pageStack.layers.currentItem)
+                pageStack.layers.currentItem.flickable.contentY = Math.max(0, pageStack.layers.currentItem.flickable.contentHeight - pageStack.layers.currentItem.flickable.height);
             return true;
         case "newgroup":
             openLayer("pages/NewGroupPage.qml");

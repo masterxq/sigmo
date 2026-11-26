@@ -96,6 +96,7 @@ QJsonObject &MockCore::addThread(const QString &id, const QString &kind, const Q
 {
     m_threads.insert(id, QJsonObject{{u"id"_s, id}, {u"kind"_s, kind}, {u"title"_s, title}, {u"avatar"_s, avatar},
                                      {u"last_ts"_s, 0}, {u"last_snippet"_s, QString()}, {u"last_author"_s, QString()},
+                                     {u"last_author_aci"_s, QString()},
                                      {u"unread"_s, 0}, {u"muted_until"_s, 0}, {u"archived"_s, false}, {u"draft"_s, QString()},
                                      {u"typing"_s, QJsonArray()}, {u"blocked"_s, false}, {u"left"_s, false},
                                      {u"member_count"_s, 0}});
@@ -109,7 +110,7 @@ QJsonObject &MockCore::addMessage(const QString &thread, const QString &author, 
     QJsonObject m{{u"id"_s, m_nextId++},
                   {u"thread"_s, thread},
                   {u"author"_s, author},
-                  {u"author_name"_s, nameOf(author)},
+                  {u"author_name"_s, outgoing ? QString() : nameOf(author)},
                   {u"outgoing"_s, outgoing},
                   {u"ts"_s, ts},
                   {u"ts_server"_s, ts + 300},
@@ -130,12 +131,14 @@ QJsonObject &MockCore::addMessage(const QString &thread, const QString &author, 
     return list[pos];
 }
 
-QJsonObject &MockCore::addSystem(const QString &thread, qint64 ts, const QString &body)
+QJsonObject &MockCore::addSystem(const QString &thread, qint64 ts, const QString &body, const QString &author)
 {
-    auto &m = addMessage(thread, QString(), ts, body);
+    // Like the core: machine-readable body, author is who caused the change (outgoing when that was us).
+    auto &m = addMessage(thread, author, ts, body);
     m.insert(u"kind"_s, u"system"_s);
-    m.insert(u"outgoing"_s, false);
-    m.insert(u"author_name"_s, QString());
+    m.insert(u"status"_s, author == m_selfAci ? u"sent"_s : u"received"_s);
+    if (author == m_selfAci)
+        m.insert(u"author_name"_s, QString());
     return m;
 }
 
@@ -206,6 +209,9 @@ void MockCore::populate()
                                      av(u"hanna"_s, MockImages::Avatar::Sun, QColor(0xff, 0xb3, 0x47), QColor(0xe8, 0x5d, 0x3f), 4));
     const QString paul = addContact(u"paul"_s, u"Paul"_s, u"Neumann"_s, u"+4915100000112"_s);
     const QString tobias = addContact(u"tobias"_s, u"Tobias"_s, u"Lang"_s, u"+4915100000113"_s);
+    // Known by number only (no profile name yet), and one known only by its ACI.
+    const QString kai = addContact(u"kai"_s, QString(), QString(), u"+4915100000114"_s);
+    const QString ghost = addContact(u"ghost"_s, QString(), QString(), QString());
     m_contacts[tobias].blocked = true;
     m_contacts[mia].verified = true;
     const QString me = m_selfAci;
@@ -243,7 +249,7 @@ void MockCore::populate()
                                     u"https://signal.group/#CjQKIExample-mock-invite-link"_s,
                                     {{me, u"admin"_s}, {lena, u"admin"_s}, {ben, u"member"_s}, {jonas, u"member"_s}, {clara, u"member"_s}},
                                     {paul}});
-        addSystem(hike, at(40, 19, 0), u"Lena hat die Gruppe erstellt."_s);
+        addSystem(hike, at(40, 19, 0), u"group_update"_s, lena);
         const QStringList filler = {u"Wer ist beim nächsten Mal dabei?"_s, u"Ich!"_s, u"Bin dabei 👍"_s,
                                     u"Treffpunkt wie immer?"_s, u"Ja, 8:30 am Bahnhof"_s, u"Ich bringe Kaffee mit"_s,
                                     u"Wetter sieht gut aus"_s, u"Hat jemand Stöcke übrig?"_s, u"Ich hab zwei Paar"_s,
@@ -336,13 +342,23 @@ void MockCore::populate()
         addThread(g, u"group"_s, u"Balkonkraftwerk Sammelbestellung"_s);
         m_groups.insert(g, Group{u"Sammelbestellung für die Nachbarschaft. Lieferung voraussichtlich Ende des Monats."_s,
                                  u"https://signal.group/#CjQKIExample-mock-invite-solar"_s,
-                                 {{me, u"admin"_s}, {david, u"member"_s}, {emma, u"member"_s}, {paul, u"member"_s}}, {}});
-        addSystem(g, at(9, 20, 0), u"Du hast die Gruppe erstellt."_s);
+                                 {{me, u"admin"_s}, {david, u"member"_s}, {emma, u"member"_s}, {paul, u"member"_s}, {ghost, u"member"_s}}, {}});
+        addSystem(g, at(9, 20, 0), u"group_update"_s, me);
         addMessage(g, me, at(9, 20, 2), u"Hier sammeln wir die Bestellungen. Bitte bis Freitag melden!"_s);
         addMessage(g, emma, at(8, 8, 30), u"Ich nehme ein Set mit 2 Modulen"_s);
         addMessage(g, david, at(7, 19, 5), u"Für mich eins mit Speicher, falls das geht"_s);
+        addMessage(g, ghost, at(7, 20, 12), u"Ich wäre auch dabei, 1 Set bitte"_s);
+        addMessage(g, paul, at(7, 21, 0), u"Ich auch!"_s);
         auto &f = addMessage(g, me, at(6, 22, 40), u"Liste ist aktualisiert, Zahlung bitte bis Montag"_s);
         f.insert(u"status"_s, u"failed"_s);
+    }
+
+    // --- Kai: number only, no profile name (the phone book can name him)
+    {
+        const QString t = u"c:"_s + kai;
+        addThread(t, u"contact"_s, nameOf(kai));
+        addMessage(t, kai, at(10, 18, 30), u"Hi, hier ist Kai, wir haben uns beim Flohmarkt kennengelernt"_s);
+        addMessage(t, me, at(10, 18, 45), u"Hallo Kai! Klar, der mit dem Plattenspieler 😄"_s);
     }
 
     // --- Emma, older
@@ -387,7 +403,11 @@ QString MockCore::nameOf(const QString &aci) const
     if (aci == m_selfAci)
         return QString(m_given + QLatin1Char(' ') + m_family).trimmed();
     const auto c = m_contacts.value(aci);
-    return c.name().isEmpty() ? c.number : c.name();
+    if (!c.name().isEmpty())
+        return c.name();
+    if (!c.number.isEmpty())
+        return c.number;
+    return c.username.isEmpty() ? aci : c.username;
 }
 
 QJsonObject MockCore::contactJson(const Contact &c) const
@@ -423,19 +443,36 @@ void MockCore::refreshThread(const QString &thread, bool emitEvent)
         return;
     auto &t = m_threads[thread];
     const auto &list = m_messages.value(thread);
-    if (!list.isEmpty()) {
-        const auto &last = list.last();
-        QString snippet = last.value(u"body"_s).toString();
-        if (last.value(u"deleted"_s).toBool())
-            snippet = u"This message was deleted."_s;
-        else if (snippet.isEmpty() && !last.value(u"attachments"_s).toArray().isEmpty()) {
-            const auto a = last.value(u"attachments"_s).toArray().first().toObject();
-            snippet = a.value(u"mime"_s).toString().startsWith(u"image/"_s) ? u"📷 Photo"_s : u"📎 "_s + a.value(u"name"_s).toString();
+    // Like the core: last_ts from the newest message that is not deleted (system messages count), snippet and
+    // author from the newest one that is neither deleted nor a system message.
+    t.insert(u"last_ts"_s, 0);
+    t.insert(u"last_snippet"_s, QString());
+    t.insert(u"last_author"_s, QString());
+    t.insert(u"last_author_aci"_s, QString());
+    bool haveTs = false;
+    for (auto it = list.crbegin(); it != list.crend(); ++it) {
+        const auto &m = *it;
+        if (m.value(u"deleted"_s).toBool())
+            continue;
+        if (!haveTs) {
+            t.insert(u"last_ts"_s, m.value(u"ts"_s));
+            haveTs = true;
         }
-        t.insert(u"last_ts"_s, last.value(u"ts"_s));
+        if (m.value(u"kind"_s).toString() == u"system"_s)
+            continue;
+        QString snippet = m.value(u"body"_s).toString().left(200);
+        const auto atts = m.value(u"attachments"_s).toArray();
+        if (snippet.isEmpty() && !atts.isEmpty()) {
+            const auto a = atts.first().toObject();
+            snippet = a.value(u"name"_s).toString();
+            if (snippet.isEmpty())
+                snippet = a.value(u"mime"_s).toString();
+        }
+        const QString author = m.value(u"author"_s).toString();
         t.insert(u"last_snippet"_s, snippet);
-        const QString author = last.value(u"author"_s).toString();
-        t.insert(u"last_author"_s, author.isEmpty() ? QString() : (author == m_selfAci ? u"You"_s : m_contacts.value(author).given));
+        t.insert(u"last_author"_s, author == m_selfAci ? QString() : nameOf(author));
+        t.insert(u"last_author_aci"_s, author);
+        break;
     }
     if (m_groups.contains(thread))
         t.insert(u"member_count"_s, m_groups[thread].members.size());
@@ -450,13 +487,22 @@ void MockCore::emitThread(const QString &thread)
     emitNow(u"thread_updated"_s, {{u"thread"_s, m_threads.value(thread)}});
 }
 
+int MockCore::unreadTotal() const
+{
+    // Like the core: muted threads do not count, archived ones do.
+    int total = 0;
+    for (const auto &t : std::as_const(m_threads)) {
+        const qint64 muted = t.value(u"muted_until"_s).toInteger();
+        if (muted < 0 || muted > nowMs())
+            continue;
+        total += t.value(u"unread"_s).toInt();
+    }
+    return total;
+}
+
 void MockCore::emitUnreadTotal()
 {
-    int total = 0;
-    for (const auto &t : std::as_const(m_threads))
-        if (!t.value(u"archived"_s).toBool())
-            total += t.value(u"unread"_s).toInt();
-    emitNow(u"unread_total"_s, {{u"count"_s, total}});
+    emitNow(u"unread_total"_s, {{u"count"_s, unreadTotal()}});
 }
 
 void MockCore::emitNow(const QString &type, QJsonObject payload)
@@ -522,12 +568,12 @@ QJsonObject MockCore::groupJson(const QString &group) const
                        {u"invite_link"_s, g.inviteLink}, {u"i_am_admin"_s, admin}};
 }
 
-void MockCore::groupSystem(const QString &group, const QString &text)
+void MockCore::groupSystem(const QString &group, const QString &code)
 {
-    auto &m = addSystem(group, nowMs(), text);
+    auto &m = addSystem(group, nowMs(), code, m_selfAci);
     emitNow(u"message_new"_s, {{u"message"_s, m}});
     refreshThread(group);
-    emitNow(u"group_updated"_s, {{u"thread"_s, m_threads.value(group)}});
+    emitNow(u"group_updated"_s, {{u"thread"_s, group}});
 }
 
 void MockCore::receive(const QString &thread, const QString &author, const QString &body)
@@ -714,7 +760,7 @@ qint64 MockCore::command(const QJsonObject &c)
             setStatusLater(thread, mid, u"delivered"_s, 1400);
             setStatusLater(thread, mid, u"read"_s, 4000);
         }
-        finish(id, true, {}, {{u"id"_s, mid}});
+        finish(id, true, {}, {{u"message_id"_s, mid}, {u"ts"_s, msg.value(u"ts"_s)}});
     } else if (cmd == u"react"_s) {
         auto *m = findMessage(thread, c.value(u"target_author"_s).toString(), c.value(u"target_ts"_s).toInteger());
         if (!m) {
@@ -829,6 +875,7 @@ qint64 MockCore::command(const QJsonObject &c)
         if (m_threads.contains(thread)) {
             m_threads[thread].insert(u"muted_until"_s, c.value(u"until"_s).toInteger());
             emitThread(thread);
+            emitUnreadTotal();
         }
         finish(id, true);
     } else if (cmd == u"group_create"_s) {
@@ -840,7 +887,7 @@ qint64 MockCore::command(const QJsonObject &c)
             group.members.append({v.toString(), u"member"_s});
         group.inviteLink = u"https://signal.group/#CjQKIExample-mock-"_s + g.mid(2, 12);
         m_groups.insert(g, group);
-        addSystem(g, nowMs(), u"You created the group."_s);
+        addSystem(g, nowMs(), u"group_update"_s, m_selfAci);
         refreshThread(g);
         finish(id, true, {}, {{u"thread"_s, g}});
     } else if (cmd == u"group_update"_s) {
@@ -851,15 +898,15 @@ qint64 MockCore::command(const QJsonObject &c)
         }
         if (c.contains(u"title"_s)) {
             m_threads[g].insert(u"title"_s, c.value(u"title"_s).toString());
-            groupSystem(g, u"You changed the group name to \"%1\"."_s.arg(c.value(u"title"_s).toString()));
+            groupSystem(g, u"group_update"_s);
         }
         if (c.contains(u"description"_s)) {
             m_groups[g].description = c.value(u"description"_s).toString();
-            groupSystem(g, u"You changed the group description."_s);
+            groupSystem(g, u"group_update"_s);
         }
         if (c.contains(u"avatar"_s)) {
             m_threads[g].insert(u"avatar"_s, c.value(u"avatar"_s).toString());
-            groupSystem(g, c.value(u"avatar"_s).toString().isEmpty() ? u"You removed the group picture."_s : u"You changed the group picture."_s);
+            groupSystem(g, u"group_update"_s);
         }
         finish(id, true);
     } else if (cmd == u"group_add_members"_s) {
@@ -874,7 +921,7 @@ qint64 MockCore::command(const QJsonObject &c)
             m_groups[g].pending.removeAll(v.toString());
             names << nameOf(v.toString());
         }
-        groupSystem(g, u"You added %1."_s.arg(names.join(u", "_s)));
+        groupSystem(g, u"group_update"_s);
         finish(id, true);
     } else if (cmd == u"group_remove_member"_s) {
         const QString g = c.value(u"group"_s).toString();
@@ -890,7 +937,7 @@ qint64 MockCore::command(const QJsonObject &c)
                 break;
             }
         m_groups[g].pending.removeAll(member);
-        groupSystem(g, u"You removed %1."_s.arg(nameOf(member)));
+        groupSystem(g, u"group_update"_s);
         finish(id, true);
     } else if (cmd == u"group_leave"_s) {
         const QString g = c.value(u"group"_s).toString();
@@ -905,7 +952,7 @@ qint64 MockCore::command(const QJsonObject &c)
                 break;
             }
         m_threads[g].insert(u"left"_s, true);
-        groupSystem(g, u"You left the group."_s);
+        groupSystem(g, u"group_update"_s);
         finish(id, true);
     } else if (cmd == u"profile_set"_s) {
         if (c.contains(u"given_name"_s))
@@ -1009,8 +1056,11 @@ QJsonValue MockCore::query(const QJsonObject &q)
     const QString name = q.value(u"q"_s).toString();
     if (name == u"account"_s)
         return account();
-    if (m_accountState != u"registered"_s && name != u"profile"_s)
-        return name == u"threads"_s || name == u"messages"_s || name == u"contacts"_s ? QJsonValue(QJsonArray()) : QJsonValue(QJsonObject());
+    if (m_accountState != u"registered"_s && name != u"profile"_s) {
+        if (name == u"unread_total"_s)
+            return 0;
+        return name == u"threads"_s || name == u"messages"_s || name == u"contacts"_s ? QJsonValue(QJsonArray()) : QJsonValue(QJsonValue::Null);
+    }
     if (name == u"threads"_s) {
         const bool archived = q.value(u"archived"_s).toBool();
         QList<QJsonObject> list;
@@ -1025,8 +1075,12 @@ QJsonValue MockCore::query(const QJsonObject &q)
             out.append(t);
         return out;
     }
-    if (name == u"thread"_s)
-        return m_threads.value(q.value(u"thread"_s).toString());
+    if (name == u"thread"_s) {
+        const QString id = q.value(u"thread"_s).toString();
+        return m_threads.contains(id) ? QJsonValue(m_threads.value(id)) : QJsonValue(QJsonValue::Null);
+    }
+    if (name == u"unread_total"_s)
+        return unreadTotal();
     if (name == u"messages"_s) {
         const auto &list = m_messages.value(q.value(u"thread"_s).toString());
         const qint64 before = q.value(u"before_id"_s).toInteger(0);
@@ -1045,7 +1099,7 @@ QJsonValue MockCore::query(const QJsonObject &q)
     if (name == u"message"_s) {
         if (auto *m = findMessageById(q.value(u"id"_s).toInteger()))
             return *m;
-        return QJsonObject();
+        return QJsonValue::Null;
     }
     if (name == u"contacts"_s) {
         const QString filter = q.value(u"filter"_s).toString();
@@ -1062,7 +1116,7 @@ QJsonValue MockCore::query(const QJsonObject &q)
         return profileJson();
     if (name == u"group"_s) {
         const QString g = q.value(u"group"_s).toString();
-        return m_groups.contains(g) ? QJsonValue(groupJson(g)) : QJsonValue(QJsonObject());
+        return m_groups.contains(g) ? QJsonValue(groupJson(g)) : QJsonValue(QJsonValue::Null);
     }
     if (name == u"identity"_s) {
         const QString aci = q.value(u"aci"_s).toString();
@@ -1073,5 +1127,6 @@ QJsonValue MockCore::query(const QJsonObject &q)
             digits += u"%1 "_s.arg(rng.bounded(100000), 5, 10, QLatin1Char('0'));
         return QJsonObject{{u"safety_number"_s, digits.trimmed()}, {u"verified"_s, m_contacts.value(aci).verified}};
     }
-    return QJsonValue();
+    // The bridge turns the core's {"error": ...} answers into null.
+    return QJsonValue::Null;
 }

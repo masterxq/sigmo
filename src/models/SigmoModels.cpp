@@ -4,6 +4,8 @@
 #include "ContactModel.h"
 #include "GroupMemberModel.h"
 #include "MessageModel.h"
+#include "PhoneBookImageProvider.h"
+#include "PhoneBookModel.h"
 #include "SigmoApi.h"
 #include "ThreadListModel.h"
 
@@ -22,6 +24,7 @@ SigmoApi *initialize(CoreBackend *core, QObject *settings)
         qmlRegisterType<MessageModel>(uri, 1, 0, "MessageModel");
         qmlRegisterType<ContactModel>(uri, 1, 0, "ContactModel");
         qmlRegisterType<GroupMemberModel>(uri, 1, 0, "GroupMemberModel");
+        qmlRegisterType<PhoneBookModel>(uri, 1, 0, "PhoneBookModel");
     }
     if (settings)
         instance->setSettings(settings);
@@ -31,5 +34,22 @@ SigmoApi *initialize(CoreBackend *core, QObject *settings)
 SigmoApi *api()
 {
     return SigmoApi::instance();
+}
+
+void setAddressBook(QObject *addressBook)
+{
+    if (auto *instance = SigmoApi::instance())
+        instance->setAddressBook(addressBook);
+}
+
+void registerImageProviders(QQmlEngine *engine)
+{
+    if (engine && !engine->imageProvider(QString::fromLatin1(PhoneBookImageProvider::Id)))
+        engine->addImageProvider(QString::fromLatin1(PhoneBookImageProvider::Id), new PhoneBookImageProvider);
+}
+
+void ensureImageProviders(QObject *qmlObject)
+{
+    registerImageProviders(qmlEngine(qmlObject));
 }
 }

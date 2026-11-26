@@ -6,9 +6,11 @@
 //   sigmo-ui-preview --check          load all pages offscreen, exit 1 on QML warnings
 //   sigmo-ui-preview                  interactive window with live simulation
 #include "MockCore.h"
+#include "MockPhoneBook.h"
 #include "MockSettings.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
+#include "platform/AddressBook.h"
 
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
@@ -25,6 +27,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTimer>
 
 Q_IMPORT_QML_PLUGIN(org_sigmo_uiPlugin)
@@ -99,6 +102,7 @@ int main(int argc, char **argv)
     p.addOption({QStringLiteral("delay"), QStringLiteral("Settle time per shot in ms."), QStringLiteral("ms"), QStringLiteral("900")});
     p.addOption({QStringLiteral("check"), QStringLiteral("Load all states once and fail on QML warnings.")});
     p.addOption({QStringLiteral("simulate"), QStringLiteral("Simulate incoming messages.")});
+    p.addOption({QStringLiteral("phonebook"), QStringLiteral("Start with the sample phone book turned on.")});
     p.process(app);
 
     if (p.isSet(QStringLiteral("lang"))) {
@@ -117,6 +121,20 @@ int main(int argc, char **argv)
     MockSettings settings;
     settings.setProperty("lastSync", QDateTime::currentMSecsSinceEpoch() - 4 * 60000);
     SigmoModels::initialize(&core, &settings);
+
+    // Phone book: sample entries behind the real AddressBook, switched by the "addressBookEnabled" setting.
+    QTemporaryDir phoneBookImages;
+    AddressBook addressBook;
+    addressBook.setDefaultCallingCode(QStringLiteral("+49"));
+    addressBook.setSourceModel(MockPhoneBook::create(phoneBookImages.path(), &addressBook));
+    if (p.isSet(QStringLiteral("phonebook")) || p.isSet(QStringLiteral("check")))
+        settings.setProperty("addressBookEnabled", true);
+    auto followSetting = [&] {
+        addressBook.setEnabled(settings.property("addressBookEnabled").toBool());
+    };
+    QObject::connect(&settings, &MockSettings::changed, &addressBook, followSetting);
+    followSetting();
+    SigmoModels::setAddressBook(&addressBook);
     core.command({{QStringLiteral("cmd"), QStringLiteral("connect")}, {QStringLiteral("mode"), QStringLiteral("persistent")}});
 
     QQmlApplicationEngine engine;
@@ -192,7 +210,8 @@ int main(int argc, char **argv)
         for (const auto &state : states) {
             const QString name = state.section(QLatin1Char(':'), 0, 0);
             QString arg = state.section(QLatin1Char(':'), 1);
-            if (!arg.isEmpty() && !arg.startsWith(QLatin1String("c:")) && !arg.startsWith(QLatin1String("g:")) && name != QLatin1String("register"))
+            if (!arg.isEmpty() && !arg.startsWith(QLatin1String("c:")) && !arg.startsWith(QLatin1String("g:")) && name != QLatin1String("register")
+                && name != QLatin1String("newchat"))
                 arg = threadByTitle(arg);
             if (name == QLatin1String("typing")) {
                 core.simulateTyping(arg);

@@ -3,6 +3,7 @@
 add_library(sigmo_mock STATIC
     MockCore.cpp MockCore.h
     MockImages.cpp MockImages.h
+    MockPhoneBook.cpp MockPhoneBook.h
     MockSettings.h
 )
 target_include_directories(sigmo_mock PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -207,7 +207,10 @@ Item {
                     visible: root.lastOfGroup
                     anchors.fill: parent
                     key: "c:" + root.author
-                    path: Sigmo.contact(root.author).avatar || ""
+                    path: {
+                        Sigmo.phoneBookActive; // re-evaluate when the phone book changes
+                        return Sigmo.contactAvatar(root.author, "");
+                    }
                     name: root.authorName
                 }
             }

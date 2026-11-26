@@ -4,6 +4,7 @@
 #include <QColor>
 #include <QDateTime>
 #include <QHash>
+#include <QImage>
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
@@ -45,6 +46,8 @@ class SigmoApi : public QObject
     Q_PROPERTY(QString activeThread READ activeThread WRITE setActiveThread NOTIFY activeThreadChanged)
     // Whether the main window is visible and active. Written by the app.
     Q_PROPERTY(bool windowActive READ windowActive WRITE setWindowActive NOTIFY windowActiveChanged)
+    // A phone book is attached and enabled (it has entries or is still loading).
+    Q_PROPERTY(bool phoneBookActive READ phoneBookActive NOTIFY phoneBookChanged)
 
 public:
     explicit SigmoApi(CoreBackend *core, QObject *parent = nullptr);
@@ -76,6 +79,15 @@ public:
     void setActiveThread(const QString &thread);
     bool windowActive() const { return m_windowActive; }
     void setWindowActive(bool active);
+
+    // Phone book (platform AddressBook, used through its invokables nameFor/hasPhoto/photoImage/entryList, its
+    // "enabled" property and its changed() signal). Ownership stays with the caller.
+    void setAddressBook(QObject *book);
+    QObject *addressBook() const { return m_addressBook; }
+    bool phoneBookActive() const;
+    // [{name, number, uri}] sorted by name; empty when no phone book is active.
+    QVariantList phoneBookEntries() const;
+    QImage phoneBookImage(const QString &e164) const;
 
     // Account and onboarding
     Q_INVOKABLE qint64 linkSecondary(const QString &deviceName);
@@ -130,6 +142,22 @@ public:
     Q_INVOKABLE QString threadForContact(const QString &aci) const;
     Q_INVOKABLE QString aciOfThread(const QString &thread) const;
     Q_INVOKABLE QString displayName(const QString &aci) const;
+    // Name for a contact: phone book name, then the core's name (unless it is only the ACI), then the phone
+    // number, then "Unknown". coreName is what the core delivered (thread title, author_name, ...).
+    Q_INVOKABLE QString contactName(const QString &aci, const QString &coreName = {}) const;
+    // Picture for a contact: the Signal profile picture (coreAvatar) first, the phone book photo as fallback.
+    // Returns a local path or an image:// URL; empty for none.
+    Q_INVOKABLE QString contactAvatar(const QString &aci, const QString &coreAvatar = {}) const;
+    Q_INVOKABLE QString phoneBookName(const QString &e164) const;
+    // "image://sigmo-phonebook/<e164>/<generation>" if the phone book has a photo for the number, else "".
+    Q_INVOKABLE QString phoneBookPhoto(const QString &e164) const;
+    // Thread object with title and avatar resolved as above (contacts only; groups unchanged).
+    QVariantMap resolveThread(QVariantMap thread) const;
+    // Turns a MIME type the core sends instead of text (last_snippet, notify.body) into a readable label
+    // ("📷 Photo"); other text is returned unchanged.
+    Q_INVOKABLE QString formatSnippet(const QString &snippet) const;
+    static bool looksLikeUuid(const QString &s);
+    static bool looksLikeMimeType(const QString &s);
     Q_INVOKABLE QStringList typingNames(const QString &thread) const;
 
     // Helpers
@@ -182,9 +210,14 @@ Q_SIGNALS:
     void identityChanged(const QString &aci);
     void typingChanged(const QString &thread);
     void contactsChanged();
+    // Phone book attached, enabled/disabled or its contents changed: names and pictures may differ.
+    void phoneBookChanged();
 
     // Raw core events for the models.
     void coreEvent(const QString &type, const QJsonObject &payload);
+
+private Q_SLOTS:
+    void onPhoneBookChanged();
 
 private:
     qint64 run(const QString &cmd, QJsonObject fields = {});
@@ -197,6 +230,8 @@ private:
 
     QPointer<CoreBackend> m_core;
     QPointer<QObject> m_settings;
+    QPointer<QObject> m_addressBook;
+    int m_phoneBookGeneration = 0;
     QString m_accountState = QStringLiteral("unregistered");
     QString m_number;
     QString m_aci;

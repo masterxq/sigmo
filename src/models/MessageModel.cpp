@@ -34,6 +34,10 @@ MessageModel::MessageModel(QObject *parent)
 {
     if (auto *api = SigmoApi::instance()) {
         connect(api, &SigmoApi::coreEvent, this, &MessageModel::onEvent);
+        connect(api, &SigmoApi::phoneBookChanged, this, [this] {
+            if (!m_rows.isEmpty())
+                Q_EMIT dataChanged(index(0), index(int(m_rows.size()) - 1), {AuthorNameRole});
+        });
         connect(api, &SigmoApi::typingChanged, this, [this](const QString &thread) {
             if (thread == m_thread)
                 Q_EMIT typingChanged();
@@ -71,8 +75,13 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
         return m.value(QStringLiteral("id"));
     case AuthorRole:
         return m.value(QStringLiteral("author"));
-    case AuthorNameRole:
-        return m.value(QStringLiteral("author_name"));
+    case AuthorNameRole: {
+        if (m.value(QStringLiteral("outgoing")).toBool() || !api)
+            return m.value(QStringLiteral("author_name"));
+        const QString author = m.value(QStringLiteral("author")).toString();
+        return author.isEmpty() ? m.value(QStringLiteral("author_name")).toString()
+                                : api->contactName(author, m.value(QStringLiteral("author_name")).toString());
+    }
     case OutgoingRole:
         return m.value(QStringLiteral("outgoing"));
     case TimestampRole:

@@ -3,13 +3,15 @@
 
 #include <QAbstractListModel>
 #include <QJsonObject>
+#include <QQmlParserStatus>
 #include <QVariantMap>
 
 // Conversations, newest activity first. Loads through query "threads" and follows thread_updated,
 // thread_removed and typing events.
-class ThreadListModel : public QAbstractListModel
+class ThreadListModel : public QAbstractListModel, public QQmlParserStatus
 {
     Q_OBJECT
+    Q_INTERFACES(QQmlParserStatus)
     Q_PROPERTY(bool archived READ archived WRITE setArchived NOTIFY archivedChanged)
     Q_PROPERTY(QString filterText READ filterText WRITE setFilterText NOTIFY filterTextChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
@@ -37,6 +39,8 @@ public:
         TimeTextRole,
         ColorRole,
         ThreadRole,
+        LastAuthorAciRole,
+        LastFromSelfRole,
     };
     Q_ENUM(Roles)
 
@@ -45,6 +49,8 @@ public:
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
+    void classBegin() override;
+    void componentComplete() override {}
 
     bool archived() const { return m_archived; }
     void setArchived(bool archived);

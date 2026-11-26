@@ -11,8 +11,10 @@
 GroupMemberModel::GroupMemberModel(QObject *parent)
     : QAbstractListModel(parent)
 {
-    if (auto *api = SigmoApi::instance())
+    if (auto *api = SigmoApi::instance()) {
         connect(api, &SigmoApi::coreEvent, this, &GroupMemberModel::onEvent);
+        connect(api, &SigmoApi::phoneBookChanged, this, &GroupMemberModel::reload);
+    }
 }
 
 int GroupMemberModel::rowCount(const QModelIndex &parent) const
@@ -34,7 +36,7 @@ QVariant GroupMemberModel::data(const QModelIndex &index, int role) const
     case NameRole:
         if (isSelf)
             return i18nc("the user themself in a member list", "You");
-        return m.value(QStringLiteral("name")).toString().isEmpty() && api ? api->displayName(aci) : m.value(QStringLiteral("name"));
+        return api ? api->contactName(aci, m.value(QStringLiteral("name")).toString()) : m.value(QStringLiteral("name"));
     case RoleRole:
         return m.value(QStringLiteral("role"));
     case IsAdminRole:
@@ -44,7 +46,7 @@ QVariant GroupMemberModel::data(const QModelIndex &index, int role) const
     case AvatarRole:
         if (isSelf)
             return api->profile().value(QStringLiteral("avatar"));
-        return api ? api->contact(aci).value(QStringLiteral("avatar")) : QVariant();
+        return api ? api->contactAvatar(aci) : QVariant();
     case IsSelfRole:
         return isSelf;
     case ColorRole:

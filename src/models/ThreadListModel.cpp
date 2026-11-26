@@ -2,10 +2,13 @@
 #include "ThreadListModel.h"
 
 #include "SigmoApi.h"
+#include "SigmoModels.h"
 #include "bridge/CoreBackend.h"
 
 #include <QDateTime>
 #include <QJsonArray>
+
+#include <KLocalizedString>
 
 #include <algorithm>
 
@@ -34,8 +37,24 @@ ThreadListModel::ThreadListModel(QObject *parent)
                 Q_EMIT dataChanged(index(row), index(row), {TypingRole});
         });
         connect(api, &SigmoApi::accountChanged, this, &ThreadListModel::reload);
+        // Names and pictures from the phone book; contacts carry the numbers they are matched by.
+        auto refreshNames = [this] {
+            if (m_filter.isEmpty()) {
+                if (!m_rows.isEmpty())
+                    Q_EMIT dataChanged(index(0), index(int(m_rows.size()) - 1), {TitleRole, AvatarRole, LastAuthorRole, ThreadRole});
+            } else {
+                reload();
+            }
+        };
+        connect(api, &SigmoApi::phoneBookChanged, this, refreshNames);
+        connect(api, &SigmoApi::contactsChanged, this, refreshNames);
     }
     reload();
+}
+
+void ThreadListModel::classBegin()
+{
+    SigmoModels::ensureImageProviders(this);
 }
 
 int ThreadListModel::rowCount(const QModelIndex &parent) const
@@ -55,15 +74,34 @@ QVariant ThreadListModel::data(const QModelIndex &index, int role) const
     case KindRole:
         return t.value(QStringLiteral("kind"));
     case TitleRole:
-        return t.value(QStringLiteral("title"));
+        return api ? api->resolveThread(t).value(QStringLiteral("title")) : t.value(QStringLiteral("title"));
     case AvatarRole:
-        return t.value(QStringLiteral("avatar"));
+        return api ? api->resolveThread(t).value(QStringLiteral("avatar")) : t.value(QStringLiteral("avatar"));
     case LastTimestampRole:
         return t.value(QStringLiteral("last_ts"));
-    case LastSnippetRole:
-        return t.value(QStringLiteral("last_snippet"));
-    case LastAuthorRole:
-        return t.value(QStringLiteral("last_author"));
+    case LastSnippetRole: {
+        const QString snippet = t.value(QStringLiteral("last_snippet")).toString();
+        return api ? api->formatSnippet(snippet) : snippet;
+    }
+    case LastAuthorRole: {
+        // Display name of the author of the last message; "You" for own messages (the core leaves it empty).
+        const QString aci = t.value(QStringLiteral("last_author_aci")).toString();
+        const QString name = t.value(QStringLiteral("last_author")).toString();
+        if (!api || t.value(QStringLiteral("last_ts")).toLongLong() <= 0)
+            return name;
+        if (!aci.isEmpty() && aci == api->aci())
+            return i18nc("author of the last message in the chat list is the user", "You");
+        if (aci.isEmpty())
+            return name;
+        const QString book = api->phoneBookName(api->contact(aci).value(QStringLiteral("number")).toString());
+        if (!book.isEmpty())
+            return book;
+        return name.isEmpty() || SigmoApi::looksLikeUuid(name) ? api->contactName(aci) : name;
+    }
+    case LastAuthorAciRole:
+        return t.value(QStringLiteral("last_author_aci"));
+    case LastFromSelfRole:
+        return api && !api->aci().isEmpty() && t.value(QStringLiteral("last_author_aci")).toString() == api->aci();
     case UnreadRole:
         return t.value(QStringLiteral("unread"));
     case MutedUntilRole:
@@ -91,7 +129,7 @@ QVariant ThreadListModel::data(const QModelIndex &index, int role) const
     case ColorRole:
         return api ? api->avatarColor(t.value(QStringLiteral("id")).toString()) : QColor();
     case ThreadRole:
-        return t;
+        return api ? api->resolveThread(t) : t;
     }
     return {};
 }
@@ -108,7 +146,8 @@ QHash<int, QByteArray> ThreadListModel::roleNames() const
         {TypingRole, "typing"},       {BlockedRole, "blocked"},
         {LeftRole, "hasLeft"},           {MemberCountRole, "memberCount"},
         {TimeTextRole, "timeText"},   {ColorRole, "avatarColor"},
-        {ThreadRole, "thread"},
+        {ThreadRole, "thread"},       {LastAuthorAciRole, "lastAuthorAci"},
+        {LastFromSelfRole, "lastFromSelf"},
     };
 }
 
@@ -136,7 +175,9 @@ bool ThreadListModel::accepts(const QVariantMap &t) const
         return false;
     if (m_filter.isEmpty())
         return true;
-    return t.value(QStringLiteral("title")).toString().contains(m_filter, Qt::CaseInsensitive)
+    auto *api = SigmoApi::instance();
+    const QString title = api ? api->resolveThread(t).value(QStringLiteral("title")).toString() : t.value(QStringLiteral("title")).toString();
+    return title.contains(m_filter, Qt::CaseInsensitive)
         || t.value(QStringLiteral("last_snippet")).toString().contains(m_filter, Qt::CaseInsensitive);
 }
 

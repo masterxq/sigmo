@@ -52,7 +52,7 @@ private:
                        const QString &avatar = {}, const QString &username = {});
     QJsonObject &addThread(const QString &id, const QString &kind, const QString &title, const QString &avatar = {});
     QJsonObject &addMessage(const QString &thread, const QString &author, qint64 ts, const QString &body);
-    QJsonObject &addSystem(const QString &thread, qint64 ts, const QString &body);
+    QJsonObject &addSystem(const QString &thread, qint64 ts, const QString &body, const QString &author = {});
     QJsonObject imageAttachment(const QString &file, const QString &thumb, int w, int h);
     void react(QJsonObject &msg, const QString &emoji, const QStringList &authorAcis);
     void quote(QJsonObject &msg, const QJsonObject &target);
@@ -65,6 +65,7 @@ private:
     void refreshThread(const QString &thread, bool emitEvent = true);
     void emitThread(const QString &thread);
     void emitUnreadTotal();
+    int unreadTotal() const;
     void emitLater(int ms, const QString &type, const QJsonObject &payload);
     void emitNow(const QString &type, QJsonObject payload);
     void finish(qint64 id, bool ok, const QString &error = {}, const QJsonObject &data = {});
@@ -74,7 +75,7 @@ private:
     QJsonObject account() const;
     QJsonObject profileJson() const;
     QJsonObject groupJson(const QString &group) const;
-    void groupSystem(const QString &group, const QString &text);
+    void groupSystem(const QString &group, const QString &code);
 
     StartState m_state;
     QString m_accountState;

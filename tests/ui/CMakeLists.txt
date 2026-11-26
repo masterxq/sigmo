@@ -2,7 +2,7 @@
 # sigmo-ui-preview: MockCore + the real QML, for screenshots (QT_QPA_PLATFORM=offscreen) and manual UI work.
 add_executable(sigmo-ui-preview preview.cpp)
 target_link_libraries(sigmo-ui-preview PRIVATE
-    sigmo_models sigmo_mock sigmo_qmlplugin
+    sigmo_models sigmo_mock sigmo_platform sigmo_qmlplugin
     Qt6::Quick Qt6::QuickControls2 KF6::I18n KF6::I18nQml)
 target_compile_definitions(sigmo-ui-preview PRIVATE
     SIGMO_PREVIEW_LOCALE_DIR="${CMAKE_CURRENT_BINARY_DIR}/locale")
@@ -24,6 +24,6 @@ add_test(NAME ui-smoke COMMAND sigmo-ui-preview --check)
 set_tests_properties(ui-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_MOBILE=1" TIMEOUT 120)
 
 add_executable(tst_models tst_models.cpp)
-target_link_libraries(tst_models PRIVATE sigmo_models sigmo_mock Qt6::Test Qt6::Gui)
+target_link_libraries(tst_models PRIVATE sigmo_models sigmo_mock sigmo_platform Qt6::Test Qt6::Gui)
 add_test(NAME ui-models COMMAND tst_models)
 set_tests_properties(ui-models PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

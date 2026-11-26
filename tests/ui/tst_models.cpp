@@ -3,12 +3,16 @@
 #include "ContactModel.h"
 #include "MessageModel.h"
 #include "MockCore.h"
+#include "MockPhoneBook.h"
+#include "PhoneBookModel.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
 #include "ThreadListModel.h"
+#include "platform/AddressBook.h"
 
 #include <QJsonArray>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 
 class TestModels : public QObject
@@ -160,6 +164,121 @@ private Q_SLOTS:
         QTRY_VERIFY(!resultFor().isEmpty());
         QVERIFY(resultFor().at(1).toBool());
         QVERIFY(resultFor().at(3).toMap().value(QStringLiteral("thread")).toString().startsWith(QStringLiteral("g:")));
+    }
+
+    void snippetsAndLastAuthor()
+    {
+        auto *api = SigmoModels::api();
+        QCOMPARE(api->formatSnippet(QStringLiteral("image/jpeg")), QStringLiteral("📷 Photo"));
+        QCOMPARE(api->formatSnippet(QStringLiteral("audio/aac")), QStringLiteral("🎤 Voice message"));
+        QCOMPARE(api->formatSnippet(QStringLiteral("application/pdf")), QStringLiteral("📎 File"));
+        QCOMPARE(api->formatSnippet(QStringLiteral("and/or maybe")), QStringLiteral("and/or maybe"));
+        QCOMPARE(api->formatSnippet(QStringLiteral("and/or")), QStringLiteral("and/or"));
+        QCOMPARE(api->formatSnippet(QStringLiteral("Mietvertrag.pdf")), QStringLiteral("Mietvertrag.pdf"));
+        QVERIFY(SigmoApi::looksLikeUuid(core->selfAci()));
+        QVERIFY(!SigmoApi::looksLikeUuid(QStringLiteral("Mia Hoffmann")));
+
+        // Own last message: empty last_author from the core, "You" in the model.
+        ThreadListModel model;
+        const QString jonas = threadByTitle(QStringLiteral("Jonas"));
+        const int row = model.indexOf(jonas);
+        QVERIFY(row >= 0);
+        QVERIFY(model.index(row).data(ThreadListModel::LastFromSelfRole).toBool());
+        QCOMPARE(model.index(row).data(ThreadListModel::LastAuthorRole).toString(), QStringLiteral("You"));
+        // Mock answers unread_total like the core (muted threads excluded).
+        QCOMPARE(core->query({{QStringLiteral("q"), QStringLiteral("unread_total")}}).toInt(), api->unreadTotal());
+        QVERIFY(core->query({{QStringLiteral("q"), QStringLiteral("thread")}, {QStringLiteral("thread"), QStringLiteral("c:none")}}).isNull());
+    }
+
+    void phoneBook()
+    {
+        auto *api = SigmoModels::api();
+        QTemporaryDir dir;
+        AddressBook book;
+        book.setDefaultCallingCode(QStringLiteral("+49"));
+        book.setSourceModel(MockPhoneBook::create(dir.path(), &book));
+        api->setAddressBook(&book);
+
+        // Nothing changes before the user turns it on.
+        ContactModel contacts;
+        contacts.setProperty("includePhoneBook", true);
+        QCOMPARE(contacts.phoneBookCount(), 0);
+        const QString kaiThread = threadByTitle(QStringLiteral("+4915100000114"));
+        QVERIFY(!kaiThread.isEmpty());
+        QCOMPARE(api->thread(kaiThread).value(QStringLiteral("title")).toString(), QStringLiteral("+49 151 00000114"));
+
+        QSignalSpy changed(api, &SigmoApi::phoneBookChanged);
+        book.setEnabled(true);
+        QTRY_VERIFY(book.size() > 5);
+        QVERIFY(api->phoneBookActive());
+
+        // Phone book name wins over profile name and number; profile picture wins over the phone book photo.
+        QCOMPARE(api->thread(kaiThread).value(QStringLiteral("title")).toString(), QStringLiteral("Kai Richter"));
+        ThreadListModel threads;
+        const QString famThread = threadByTitle(QStringLiteral("Familie"));
+        QVERIFY(!famThread.isEmpty());
+        MessageModel messages;
+        messages.setThread(famThread);
+        bool sawMama = false;
+        for (int i = 0; i < messages.rowCount(); ++i)
+            sawMama = sawMama || messages.index(i).data(MessageModel::AuthorNameRole).toString() == QStringLiteral("Mama");
+        QVERIFY(sawMama);
+
+        QString ben, sabine;
+        for (const auto &c : core->query({{QStringLiteral("q"), QStringLiteral("contacts")}}).toArray()) {
+            const auto o = c.toObject();
+            if (o.value(QStringLiteral("number")).toString() == QStringLiteral("+4915100000104"))
+                ben = o.value(QStringLiteral("aci")).toString();
+            if (o.value(QStringLiteral("number")).toString() == QStringLiteral("+4915100000109"))
+                sabine = o.value(QStringLiteral("aci")).toString();
+        }
+        QVERIFY(api->contactAvatar(ben).startsWith(QStringLiteral("image://sigmo-phonebook/+4915100000104/")));
+        QVERIFY(!api->contactAvatar(sabine).startsWith(QStringLiteral("image:")));
+        QVERIFY(!api->contactAvatar(sabine).isEmpty());
+        QVERIFY(!api->phoneBookImage(QStringLiteral("+4915100000104")).isNull());
+
+        // Phone book rows: only numbers that are not Signal contacts (nor the own number), filter by name or digits.
+        contacts.reload();
+        QVERIFY(contacts.phoneBookCount() >= 6);
+        for (int i = contacts.contactCount(); i < contacts.rowCount(); ++i) {
+            const auto idx = contacts.index(i);
+            QCOMPARE(idx.data(ContactModel::KindRole).toString(), QStringLiteral("phonebook"));
+            QVERIFY(idx.data(ContactModel::SectionRole).toString().startsWith(QStringLiteral("pb:")));
+            QVERIFY(idx.data(ContactModel::NumberRole).toString() != QStringLiteral("+4915100000109"));
+        }
+        QCOMPARE(contacts.firstPhoneBookSection(), contacts.index(contacts.contactCount()).data(ContactModel::SectionRole).toString());
+        contacts.setFilterText(QStringLiteral("Mama"));
+        QCOMPARE(contacts.contactCount(), 1); // Sabine, found by her phone book name
+        QCOMPARE(contacts.phoneBookCount(), 0);
+        contacts.setFilterText(QStringLiteral("0176 222"));
+        QCOMPARE(contacts.phoneBookCount(), 1);
+
+        PhoneBookModel pb;
+        pb.componentComplete();
+        QVERIFY(pb.active());
+        QVERIFY(pb.count() >= 6);
+        pb.setFilterText(QStringLiteral("greta"));
+        QCOMPARE(pb.count(), 1);
+        QCOMPARE(pb.index(0).data(PhoneBookModel::NumberRole).toString(), QStringLiteral("+46701234567"));
+        pb.setExcludeSignalContacts(false);
+        pb.setFilterText(QStringLiteral("Mama"));
+        QCOMPARE(pb.count(), 1);
+
+        // Unknown contact (no name, no number): "Unknown" instead of the ACI.
+        const QString solar = threadByTitle(QStringLiteral("Balkon"));
+        messages.setThread(solar);
+        bool sawUnknown = false;
+        for (int i = 0; i < messages.rowCount(); ++i) {
+            const QString name = messages.index(i).data(MessageModel::AuthorNameRole).toString();
+            QVERIFY(!SigmoApi::looksLikeUuid(name));
+            sawUnknown = sawUnknown || name == QStringLiteral("Unknown");
+        }
+        QVERIFY(sawUnknown);
+
+        book.setEnabled(false);
+        QVERIFY(!api->phoneBookActive());
+        QCOMPARE(api->thread(kaiThread).value(QStringLiteral("title")).toString(), QStringLiteral("+49 151 00000114"));
+        api->setAddressBook(nullptr);
     }
 };
 
