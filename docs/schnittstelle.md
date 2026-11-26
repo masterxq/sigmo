@@ -36,7 +36,8 @@ er beendet ist. Pro Prozess und Datenordner läuft höchstens ein Kern: `sigmo_c
 
 ## Befehle (`command`)
 
-Jeder Befehl ist ein Objekt mit `"cmd"`. Der Kern antwortet mit `{"ev":"result","id":<id>,"ok":true|false,"cmd":"<cmd>","error":"...","data":{...}}`.
+Jeder Befehl ist ein Objekt mit `"cmd"`. Läuft der Kern nicht (Start fehlgeschlagen, gestoppt), antwortet die
+C++-Seite selbst mit `{"ev":"result","id":<id>,"ok":false,"error":"core_stopped"}`. Der Kern antwortet mit `{"ev":"result","id":<id>,"ok":true|false,"cmd":"<cmd>","error":"...","data":{...}}`.
 `data` gibt es nur bei `ok:true` (immer ein Objekt, oft `{}`), `error` nur bei `ok:false`. Ein Befehl ohne `cmd` oder
 kein JSON liefert sofort `result {ok:false, error:"invalid_command"}` (ohne `cmd`). Befehle laufen nebenläufig; die
 Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge der Befehle.

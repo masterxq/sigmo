@@ -34,7 +34,15 @@ liegt in C++ und steuert den Kern über wenige Befehle. Damit bleibt der Kern oh
 
 ## Prozessmodell
 
-- Ein Programm `sigmo`, eine Instanz je Sitzung (D-Bus-Name `org.sigmo.Sigmo`, KDBusService Unique).
+- Ein Programm `sigmo`, eine Instanz je Sitzung (D-Bus-Name `org.sigmo.Sigmo`, KDBusService Unique; der Name
+  entsteht aus Organisationsdomäne und Anwendungsname "Sigmo" und muss zu Desktop- und Service-Datei passen).
+  Weitere Starts (Launcher, `sgnl://`- und `signalcaptcha://`-Links) kommen als Activate/Open über D-Bus und
+  werden gepuffert, bis der Kernstart abgeschlossen ist.
+- Start des Kerns (`src/app/CoreBoot`): Schlüssel holen, Kern starten. Schlüsselfehler (Passwortspeicher gesperrt,
+  Abfrage abgebrochen) bieten "Erneut versuchen"; nur ein echter Öffnungsfehler der Datenbank bietet "Neu beginnen",
+  das den alten Datenordner als Sicherung umbenennt (nie löscht). Ein Fehler im Hintergrundstart erscheint im Tray
+  und als dauerhafte Benachrichtigung.
+- Beenden über SIGTERM/SIGINT/SIGHUP stoppt den Kern sauber (`shutdown`, höchstens 2 s).
 - Start bei der Anmeldung über XDG-Autostart mit `--background`: kein Fenster, Kern und Plattformdienste laufen.
 - Das Fenster entsteht erst beim Öffnen aus dem Launcher oder aus einer Benachrichtigung. Nach dem Schließen wird die
   QML-Engine nach einer Karenzzeit freigegeben (Speicher, GPU-Puffer); der Prozess bleibt im Hintergrund.
@@ -45,13 +53,17 @@ liegt in C++ und steuert den Kern über wenige Befehle. Damit bleibt der Kern oh
 
 ## Daten
 
+- Datenordner fest `~/.local/share/sigmo` (änderbar mit `--data-dir`), Einstellungen in `~/.config/sigmorc`.
 - Protokollzustand (Identität, Sitzungen, Pre-Keys, Gruppen, Kontakte, Profilschlüssel) im presage-Store
-  (SQLCipher, `~/.local/share/sigmo/presage.db`).
+  (SQLCipher, `presage.db`).
 - Timeline (Threads, Nachrichten, Reaktionen, Bearbeitungsstände, Zitate, Löschmarken, Zustellstatus, Anhänge,
   Entwürfe, Ungelesen-Zähler) in einer eigenen SQLCipher-Datenbank `sigmo.db`, zugeschnitten auf seitenweises Laden.
-- Schlüssel der Datenbanken: zufällig erzeugt, im Secret Service (ksecretd/KWallet) abgelegt. Fehlt der Dienst,
-  fragt Sigmo nach einem Kennwort (kein Klartext-Schlüssel auf der Platte).
-- Anhänge verschlüsselt im Cache, Vorschaubilder klein vorberechnet.
+- Schlüssel der Datenbanken: 32 Zufallsbytes, im Secret Service (ksecretd/KWallet) abgelegt. Gibt es keinen
+  Secret Service (oder mit `--no-keychain`), liegt der Schlüssel in `database.key` (0600) im Datenordner; das schützt
+  weniger als der Passwortspeicher. Für vorhandene Datenbanken wird nie ein neuer Schlüssel erzeugt.
+- Anhänge liegen derzeit entschlüsselt (0600) unter `attachments/`, Vorschaubilder klein vorberechnet. Offen:
+  verschlüsselter Cache (Entscheidung steht aus).
+- Volltextsuche über eine FTS5-Trigrammtabelle in `sigmo.db`.
 
 ## Funktionsumfang
 
