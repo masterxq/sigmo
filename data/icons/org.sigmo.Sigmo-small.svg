@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Sigmo app icon, variant for 16 to 32 px: bolder sigma, larger tail. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <defs>
+    <linearGradient id="bubble" gradientUnits="userSpaceOnUse" x1="5" y1="0.5" x2="11" y2="15.5">
+      <stop offset="0" stop-color="#5b93ff"/>
+      <stop offset="1" stop-color="#2a5cd6"/>
+    </linearGradient>
+  </defs>
+  <circle cx="8.5" cy="7.5" r="7.2" fill="url(#bubble)"/>
+  <path d="M3.2 10.6 L0.8 15.6 L6.6 13.8 Z" fill="url(#bubble)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round">
+    <circle cx="7.8" cy="8.6" r="2.5"/>
+    <path d="M7.8 6.1 H11.7"/>
+  </g>
+</svg>

@@ -1,1 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><circle cx="64" cy="64" r="60" fill="#3a76f0"/></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Sigmo app icon: blue speech bubble with a white sigma. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bubble" gradientUnits="userSpaceOnUse" x1="40" y1="6" x2="88" y2="120">
+      <stop offset="0" stop-color="#5b93ff"/>
+      <stop offset="1" stop-color="#2a5cd6"/>
+    </linearGradient>
+  </defs>
+  <circle cx="66" cy="60" r="54" fill="url(#bubble)"/>
+  <path d="M27 84 L10 121 L52 107 Z" fill="url(#bubble)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="12" stroke-linecap="round">
+    <circle cx="61" cy="67" r="20"/>
+    <path d="M61 47 H93"/>
+  </g>
+</svg>
