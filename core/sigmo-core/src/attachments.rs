@@ -212,12 +212,16 @@ async fn store(
     Ok((path.display().to_string(), thumb, w, h, size))
 }
 
-/// Removes the files of a message's attachments (for callers deleting messages).
-pub fn remove_files(attachments: &[Value]) {
+/// Removes the files of a message's attachments (for callers deleting messages). Only files inside `dir` are
+/// touched: outgoing attachments point at the user's own files, which must stay.
+pub fn remove_files(dir: &std::path::Path, attachments: &[Value]) {
     for a in attachments {
         for k in ["file", "thumb"] {
             if let Some(p) = a[k].as_str().filter(|p| !p.is_empty()) {
-                let _ = std::fs::remove_file(p);
+                let p = std::path::Path::new(p);
+                if p.starts_with(dir) && !p.components().any(|c| c == std::path::Component::ParentDir) {
+                    let _ = std::fs::remove_file(p);
+                }
             }
         }
     }

@@ -180,7 +180,7 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
     match &content.body {
         ContentBody::DataMessage(dm) => {
             let Some(thread) = thread_of(core, content) else { return Ok(()) };
-            if core.db.borrow().contact_blocked(&sender).unwrap_or(false) && !thread.starts_with("g:") {
+            if is_blocked(core, &thread, &sender) {
                 return Ok(());
             }
             if let Some(mk) = group_master_key(dm) {
@@ -198,6 +198,9 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
         }
         ContentBody::EditMessage(em) => {
             let Some(thread) = thread_of(core, content) else { return Ok(()) };
+            if is_blocked(core, &thread, &sender) {
+                return Ok(());
+            }
             edit_message(core, &thread, &sender, em)?;
             if meta.needs_receipt {
                 queue_delivery_receipt(core, &sender, em.data_message.as_ref().and_then(|d| d.timestamp));
@@ -220,8 +223,15 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                     }
                 }
             }
-            if let Some(sync_message::Content::Blocked(b)) = &sm.content {
-                crate::profile::apply_blocked_sync(core, b);
+            match &sm.content {
+                Some(sync_message::Content::Blocked(b)) => crate::profile::apply_blocked_sync(core, b),
+                Some(sync_message::Content::Verified(v)) => crate::profile::apply_verified_sync(core, v),
+                Some(sync_message::Content::FetchLatest(f))
+                    if f.r#type() == sync_message::fetch_latest::Type::LocalProfile =>
+                {
+                    crate::profile::refetch_profile(core, &self_aci);
+                }
+                _ => {}
             }
             if !sm.read.is_empty() {
                 let refs: Vec<(String, i64)> = sm
@@ -260,6 +270,9 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 Some(g) => format!("g:{}", hex::encode(g)),
                 None => ids::contact_thread(&sender),
             };
+            if is_blocked(core, &thread, &sender) {
+                return Ok(());
+            }
             let started = tm.action() == typing_message::Action::Started;
             {
                 let mut typing = core.typing.borrow_mut();
@@ -283,6 +296,15 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// Content from a blocked contact, or in a blocked group, is dropped.
+fn is_blocked(core: &Core, thread: &str, sender: &str) -> bool {
+    let db = core.db.borrow();
+    if db.contact_blocked(sender).unwrap_or(false) && !thread.starts_with("g:") {
+        return true;
+    }
+    thread.starts_with("g:") && db.thread_blocked(thread).unwrap_or(false)
 }
 
 /// Signal clients repeat "started" while typing; without a repeat the indicator ends after 15 seconds.

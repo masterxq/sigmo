@@ -136,6 +136,8 @@ pub fn start(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
     let thread_sink = sink.clone();
     let thread = std::thread::Builder::new()
         .name("sigmo-core".into())
+        // Reserve only; unoptimized builds keep large futures on the stack.
+        .stack_size(8 << 20)
         .spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
@@ -215,7 +217,8 @@ async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
                 tokio::task::spawn_local(async move {
                     let name = cmd["cmd"].as_str().unwrap_or_default().to_owned();
                     debug!(id, cmd = %name, "command");
-                    let res = dispatch(&core, id, &name, &cmd).await;
+                    // Boxed: some command futures are tens of KiB, too much for the stack of debug builds.
+                    let res = Box::pin(dispatch(&core, id, &name, &cmd)).await;
                     let ev = match res {
                         Ok(data) => json!({"id": id, "ok": true, "cmd": name, "data": data}),
                         Err(e) => {

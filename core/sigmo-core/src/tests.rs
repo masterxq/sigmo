@@ -320,3 +320,31 @@ fn another_account_never_sees_the_old_timeline() {
         assert_eq!(f.query(json!({"q": "messages", "thread": f.bob_thread()}))[0]["body"], "new");
     });
 }
+
+#[test]
+fn blocked_groups_are_silent() {
+    run(async {
+        let f = Fixture::new().await;
+        let mk = [7u8; 32];
+        let thread = crate::ids::group_thread(&mk);
+        {
+            let db = f.core.db.borrow();
+            db.ensure_thread(&thread, "group", "G").unwrap();
+            db.set_thread_field(&thread, crate::timeline::ThreadField::Blocked, 1i64.into()).unwrap();
+        }
+        let dm = DataMessage {
+            body: Some("spam".into()),
+            timestamp: Some(1000),
+            group_v2: Some(presage::libsignal_service::proto::GroupContextV2 {
+                master_key: Some(mk.to_vec()),
+                revision: Some(1),
+                group_change: None,
+            }),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, 1000, dm.into())).await.unwrap();
+        let ev = f.take_events();
+        assert!(!Fixture::names(&ev).iter().any(|n| n == "message_new" || n == "notify"), "{ev:?}");
+        assert_eq!(f.query(json!({"q": "messages", "thread": thread})), json!([]));
+    });
+}

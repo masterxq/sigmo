@@ -178,6 +178,8 @@ pub struct Reader {
 pub struct Timeline {
     conn: Connection,
     self_aci: String,
+    /// Downloaded attachments; their files go away together with their messages.
+    attachments_dir: std::path::PathBuf,
 }
 
 impl Reader {
@@ -212,7 +214,24 @@ impl Timeline {
         conn.execute_batch(SCHEMA)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         let self_aci = kv_get(&conn, "aci")?.unwrap_or_default();
-        Ok(Self { conn, self_aci })
+        let attachments_dir = path.parent().unwrap_or(Path::new(".")).join("attachments");
+        Ok(Self { conn, self_aci, attachments_dir })
+    }
+
+    fn remove_attachment_files(&self, attachments: &str) {
+        let atts: Vec<Value> = serde_json::from_str(attachments).unwrap_or_default();
+        crate::attachments::remove_files(&self.attachments_dir, &atts);
+    }
+
+    fn remove_attachment_files_where(&self, sql_where: &str, arg: &dyn rusqlite::ToSql) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT attachments FROM messages WHERE {sql_where} AND attachments <> '[]'"))?;
+        let lists = stmt.query_map([arg], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        for l in lists {
+            self.remove_attachment_files(&l);
+        }
+        Ok(())
     }
 
     pub fn conn(&self) -> &Connection {
@@ -289,6 +308,14 @@ impl Timeline {
             .flatten())
     }
 
+    pub fn thread_blocked(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT blocked FROM threads WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .unwrap_or(false))
+    }
+
     pub fn thread_muted(&self, id: &str, now: i64) -> Result<bool> {
         let m: Option<i64> = self
             .conn
@@ -345,6 +372,7 @@ impl Timeline {
 
     /// Removes a thread and its history.
     pub fn delete_thread(&self, id: &str) -> Result<()> {
+        self.remove_attachment_files_where("thread = ?1", &id)?;
         self.conn.execute("DELETE FROM messages WHERE thread = ?1", [id])?;
         self.conn.execute("DELETE FROM outbox WHERE thread = ?1", [id])?;
         self.conn.execute("DELETE FROM threads WHERE id = ?1", [id])?;
@@ -487,6 +515,7 @@ impl Timeline {
         let Some((id, thread)) = self.find_message(author, target_ts)? else {
             return Ok(None);
         };
+        self.remove_attachment_files_where("id = ?1", &id)?;
         self.conn.execute(
             "UPDATE messages SET deleted = 1, body = '', attachments = '[]', quote_author = NULL, quote_ts = NULL,
              quote_body = NULL, is_read = 1 WHERE id = ?1",
@@ -502,6 +531,7 @@ impl Timeline {
     pub fn delete_local(&self, id: i64) -> Result<Option<String>> {
         let thread = self.message_thread(id)?;
         if let Some(t) = &thread {
+            self.remove_attachment_files_where("id = ?1", &id)?;
             self.conn.execute("DELETE FROM messages WHERE id = ?1", [id])?;
             self.refresh_thread(t)?;
         }
@@ -621,6 +651,7 @@ impl Timeline {
             .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<Vec<(String, i64)>, _>>()?;
         for (thread, id) in &rows {
+            self.remove_attachment_files_where("id = ?1", id)?;
             self.conn.execute("DELETE FROM messages WHERE id = ?1", [id])?;
             self.refresh_thread(thread)?;
         }
@@ -1453,6 +1484,40 @@ mod tests {
         assert_eq!(v["last_ts"], 3000);
         assert_eq!(v["last_snippet"], "yo");
         assert_eq!(v["unread"], 1);
+    }
+
+    #[test]
+    fn deleting_messages_removes_downloaded_files_only() {
+        let (dir, t) = db();
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        let own = dir.path().join("photo.jpg");
+        let downloaded = att_dir.join("1_0.jpg");
+        let thumb = att_dir.join("1_0.thumb.jpg");
+        for f in [&own, &downloaded, &thumb] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let msg = |ts: i64, outgoing: bool, file: &Path, thumb: &str| NewMessage {
+            thread: format!("c:{BOB}"),
+            author: if outgoing { ME } else { BOB }.into(),
+            outgoing,
+            ts,
+            status: "received".into(),
+            attachments: vec![json!({"index": 0, "file": file.display().to_string(), "thumb": thumb})],
+            ..Default::default()
+        };
+        let a = t.insert_message(&msg(1000, false, &downloaded, &thumb.display().to_string())).unwrap().unwrap();
+        let b = t.insert_message(&msg(2000, true, &own, "")).unwrap().unwrap();
+        t.delete_local(b).unwrap();
+        assert!(own.exists(), "the user's own file stays");
+        t.apply_remote_delete(BOB, 1000).unwrap();
+        assert!(!downloaded.exists() && !thumb.exists());
+        let _ = a;
+        // Thread deletion as well.
+        std::fs::write(&downloaded, b"x").unwrap();
+        t.insert_message(&msg(3000, false, &downloaded, "")).unwrap().unwrap();
+        t.delete_thread(&format!("c:{BOB}")).unwrap();
+        assert!(!downloaded.exists());
     }
 
     #[test]
