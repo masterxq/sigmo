@@ -132,6 +132,8 @@ int main(int argc, char *argv[])
     QObject::connect(api, &SigmoApi::activeThreadChanged, &qapp, updateActiveThread);
     QObject::connect(api, &SigmoApi::windowActiveChanged, &qapp, updateActiveThread);
     QObject::connect(api, &SigmoApi::openThreadRequested, app, &Application::openThread);
+    // "Reply" from a notification: Services already opened the window on the thread; focus the input there.
+    QObject::connect(services, &Services::replyRequested, api, &SigmoApi::focusComposer, Qt::QueuedConnection);
     QObject::connect(app, &Application::windowVisibleChanged, &qapp, [api, services](bool visible) {
         if (!visible) {
             api->setWindowActive(false);
