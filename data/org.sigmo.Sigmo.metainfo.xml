@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<component type="desktop-application">
+  <id>org.sigmo.Sigmo</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>Sigmo</name>
+  <summary>Unofficial Signal messenger for Linux phones</summary>
+  <summary xml:lang="de">Inoffizieller Messenger für Signal auf Linux-Telefonen</summary>
+  <developer id="org.sigmo">
+    <name>Sigmo developers</name>
+  </developer>
+  <description>
+    <p>
+      Sigmo is a native messenger for the Signal network, made for Plasma Mobile. It runs in the background with
+      little power use, shows notifications per chat and works as primary device or as linked device.
+    </p>
+    <p xml:lang="de">
+      Sigmo ist ein nativer Messenger für das Signal-Netz, gemacht für Plasma Mobile. Er läuft sparsam im
+      Hintergrund, zeigt Benachrichtigungen je Chat und arbeitet als Hauptgerät oder als gekoppeltes Gerät.
+    </p>
+    <p>
+      Sigmo is not affiliated with or endorsed by Signal Messenger LLC. "Signal" is a trademark of Signal Messenger
+      LLC and is used here only to describe compatibility.
+    </p>
+    <p xml:lang="de">
+      Sigmo steht in keiner Verbindung zu Signal Messenger LLC und wird von ihr nicht unterstützt. "Signal" ist eine
+      Marke von Signal Messenger LLC und wird hier nur beschreibend verwendet.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.sigmo.Sigmo.desktop</launchable>
+  <provides>
+    <binary>sigmo</binary>
+    <dbus type="user">org.sigmo.Sigmo</dbus>
+    <mediatype>x-scheme-handler/sgnl</mediatype>
+    <mediatype>x-scheme-handler/signalcaptcha</mediatype>
+  </provides>
+  <categories>
+    <category>Network</category>
+    <category>InstantMessaging</category>
+    <category>Chat</category>
+  </categories>
+  <keywords>
+    <keyword>signal</keyword>
+    <keyword>messenger</keyword>
+    <keyword>chat</keyword>
+  </keywords>
+  <supports>
+    <control>touch</control>
+  </supports>
+  <recommends>
+    <control>keyboard</control>
+    <internet>always</internet>
+  </recommends>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-contacts">intense</content_attribute>
+    <content_attribute id="social-info">mild</content_attribute>
+  </content_rating>
+  <releases>
+    <release version="0.1.0" type="development" date="2026-11-26">
+      <description>
+        <p>First development version.</p>
+      </description>
+    </release>
+  </releases>
+</component>

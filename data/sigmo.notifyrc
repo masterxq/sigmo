@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Global]
+IconName=org.sigmo.Sigmo
+DesktopEntry=org.sigmo.Sigmo
+Name=Sigmo
+Comment=Sigmo
+Comment[de]=Sigmo
+
+[Event/message]
+Name=New message
+Name[de]=Neue Nachricht
+Comment=A new message arrived
+Comment[de]=Eine neue Nachricht ist eingetroffen
+Action=Popup
+Urgency=Normal
+
+[Event/call]
+Name=Incoming call
+Name[de]=Eingehender Anruf
+Comment=Someone is calling; calls are not supported yet
+Comment[de]=Jemand ruft an; Anrufe werden noch nicht unterstützt
+Action=Popup
+Urgency=High
+
+[Event/identityChanged]
+Name=Safety number changed
+Name[de]=Sicherheitsnummer geändert
+Comment=The safety number of a contact changed
+Comment[de]=Die Sicherheitsnummer eines Kontakts hat sich geändert
+Action=Popup
+
+[Event/error]
+Name=Problem
+Name[de]=Problem
+Comment=Sigmo needs attention, e.g. the account was unlinked
+Comment[de]=Sigmo braucht Aufmerksamkeit, z. B. weil das Konto entkoppelt wurde
+Action=Popup
+Urgency=High

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Installed to the XDG autostart directory as org.sigmo.Sigmo.desktop. Users opt out from the settings, which write a
+# Hidden=true entry of the same name to ~/.config/autostart.
+[Desktop Entry]
+Type=Application
+Name=Sigmo
+Comment=Receives Signal messages in the background
+Comment[de]=Empfängt Signal-Nachrichten im Hintergrund
+Icon=org.sigmo.Sigmo
+Exec=sigmo --background
+TryExec=sigmo
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-phase=2

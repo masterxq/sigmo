@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# D-Bus activation (DBusActivatable=true in the desktop file): starts without a window; KDBusService then receives
+# Activate/Open and shows the window or the requested link.
+[D-BUS Service]
+Name=org.sigmo.Sigmo
+Exec=@KDE_INSTALL_FULL_BINDIR@/sigmo --background

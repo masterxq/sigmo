@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=Sigmo
+GenericName=Signal messenger
+GenericName[de]=Messenger für Signal
+Comment=Unofficial messenger for the Signal network
+Comment[de]=Inoffizieller Messenger für das Signal-Netz
+Icon=org.sigmo.Sigmo
+Exec=sigmo %u
+TryExec=sigmo
+DBusActivatable=true
+StartupNotify=true
+Terminal=false
+Categories=Network;InstantMessaging;Chat;Qt;KDE;
+Keywords=signal;chat;messenger;message;sms;
+Keywords[de]=signal;chat;messenger;nachricht;sms;
+MimeType=x-scheme-handler/sgnl;x-scheme-handler/signalcaptcha;
+SingleMainWindow=true
+X-KDE-FormFactor=handset;tablet;desktop;
+X-Purism-FormFactor=Workstation;Mobile;
