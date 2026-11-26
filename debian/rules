@@ -12,6 +12,11 @@ export CARGO_HOME = $(CURDIR)/debian/cargo-home
 # time. opt-level stays 3 (crypto, SQLCipher key derivation). Symbols are removed by dh_strip.
 export CARGO_PROFILE_RELEASE_LTO = fat
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS = 1
+# cargo starts one job per CPU by default, besides the jobs of ninja: follow parallel=N of DEB_BUILD_OPTIONS
+JOBS := $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+ifneq (,$(JOBS))
+export CARGO_BUILD_JOBS = $(JOBS)
+endif
 
 %:
 	dh $@ --buildsystem=cmake+ninja
