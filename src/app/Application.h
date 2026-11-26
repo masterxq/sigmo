@@ -30,6 +30,9 @@ public:
     ~Application() override;
 
     bool windowVisible() const;
+    // The main window while an engine exists, else nullptr.
+    QQuickWindow *window() const;
+    bool hasEngine() const;
 
     // Time the engine is kept after the window was closed, so reopening right away is instant.
     void setEngineGracePeriod(std::chrono::milliseconds period);

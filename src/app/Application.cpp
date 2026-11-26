@@ -31,6 +31,16 @@ bool Application::windowVisible() const
     return m_visible;
 }
 
+QQuickWindow *Application::window() const
+{
+    return m_window;
+}
+
+bool Application::hasEngine() const
+{
+    return bool(m_engine);
+}
+
 void Application::setEngineGracePeriod(std::chrono::milliseconds period)
 {
     m_releaseTimer.setInterval(period);

@@ -8,3 +8,14 @@ if(DBUS_RUN_SESSION AND GDBUS)
                      ${CMAKE_CURRENT_BINARY_DIR}/dbus-activation)
     set_tests_properties(app-dbus-activation PROPERTIES TIMEOUT 120)
 endif()
+
+# Window life cycle with the real QML on sample data.
+add_executable(test_application test_application.cpp)
+target_include_directories(test_application PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
+target_link_libraries(test_application PRIVATE
+    sigmo_app sigmo_models sigmo_mock sigmo_qmlplugin
+    Qt6::Test Qt6::Widgets Qt6::Quick KF6::I18n KF6::I18nQml)
+add_test(NAME app-application COMMAND test_application)
+set_tests_properties(app-application PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_MOBILE=1;QT_LOGGING_RULES=sigmo.*.debug=false"
+    TIMEOUT 120)

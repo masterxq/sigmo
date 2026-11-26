@@ -19,7 +19,14 @@ SigmoApi *initialize(CoreBackend *core, QObject *settings)
     if (!instance) {
         instance = new SigmoApi(core);
         constexpr const char *uri = "org.sigmo.models";
-        qmlRegisterSingletonInstance(uri, 1, 0, "Sigmo", instance);
+        // Not qmlRegisterSingletonInstance: that binds the instance to the first engine, and the app releases
+        // its engine in the background and builds a new one later. Every engine gets the same object; C++
+        // ownership keeps an engine from deleting it when it goes away.
+        qmlRegisterSingletonType<SigmoApi>(uri, 1, 0, "Sigmo", [](QQmlEngine *, QJSEngine *) -> QObject * {
+            SigmoApi *api = SigmoApi::instance();
+            QJSEngine::setObjectOwnership(api, QJSEngine::CppOwnership);
+            return api;
+        });
         qmlRegisterType<ThreadListModel>(uri, 1, 0, "ThreadListModel");
         qmlRegisterType<MessageModel>(uri, 1, 0, "MessageModel");
         qmlRegisterType<ContactModel>(uri, 1, 0, "ContactModel");
