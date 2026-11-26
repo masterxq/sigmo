@@ -108,9 +108,12 @@ Vorschläge unten sind nur Ausgangspunkte.
 
 | Lücke | Befund | Vorschlag |
 |---|---|---|
-| Tray in der Statusleiste | plasma-mobile `StatusBar.qml` importiert `org.kde.plasma.private.systemtray`, zeigt aber keine SNI-Einträge | Statusleiste zeigt SNI-Einträge mit Status `NeedsAttention` als kleines Symbol (allgemein, nicht nur Sigmo) |
+| Tray in der Statusleiste | plasma-mobile `StatusBar.qml` importiert `org.kde.plasma.private.systemtray`, zeigt aber keine SNI-Einträge; `StatusNotifierModel` ist für plasma-mobile exportiert | Statusleiste zeigt SNI-Einträge mit Status `NeedsAttention` als kleines Symbol (allgemein, nicht nur Sigmo) |
+| Launcher-Badge | Folio und Halcyon werten `com.canonical.Unity.LauncherEntry` nicht aus | Zähler am App-Symbol im Homescreen |
+| Inline-Antwort | Plasma Mobile 6.7.4 zeigt das Antwortfeld, verwirft die Antwort aber (kein Handler für `replied`); Popups mit Antwort-Aktion verbergen die übrigen Aktionen | Sigmo bietet zusätzlich "Antworten" als normale Aktion (öffnet den Chat); Inline-Antwort per Einstellung |
+| Sperrbildschirm | Benachrichtigungsinhalt wird immer vollständig gezeigt | Sigmo-Einstellung für die Vorschau; systemweite Datenschutzoption fehlt |
 | Push | kein Push-Dienst für Signal | UnifiedPush-Distributor (KUnifiedPush) + MollySocket als optionaler Dienst |
-| Geplantes Wecken | PowerDevil kann es, braucht `CAP_WAKE_ALARM` für `CLOCK_REALTIME_ALARM`, sonst fällt es still auf `CLOCK_REALTIME` zurück (weckt nicht) | am Gerät prüfen (`getcap` auf org_kde_powerdevil) |
+| Geplantes Wecken | PowerDevil kann es, braucht `CAP_WAKE_ALARM` für `CLOCK_REALTIME_ALARM`, sonst fällt es still auf `CLOCK_REALTIME` zurück (weckt nicht). Debian 4:6.7.4-2 setzt die Capability im postinst | am Gerät prüfen, ob sie nach dem Image-Bau erhalten ist (`getcap /usr/lib/aarch64-linux-gnu/libexec/org_kde_powerdevil`) |
 | Wieder einschlafen nach RTC-Wecken | unklar, ob Plasma Mobile nach einem Wecken ohne Bildschirm erneut schläft und wie schnell | am Gerät messen; Sigmo hält während des Abrufs einen Block-Inhibitor |
 | Badge im Launcher | Unterstützung in den Homescreens (Folio/Halcyon) ungeprüft | prüfen, sonst nachrüsten |
 
