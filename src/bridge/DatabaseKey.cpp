@@ -6,9 +6,14 @@
 #include <QFile>
 #include <QLoggingCategory>
 #include <QRandomGenerator>
+#include <QSaveFile>
 #include <QTimer>
 #include <qt6keychain/keychain.h>
 
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
 
 Q_LOGGING_CATEGORY(lcKey, "sigmo.key")
 
@@ -171,16 +176,42 @@ void DatabaseKey::fallbackToFile()
     }
     // Without any Secret Service the key goes into a file readable only by the user. This protects less than the
     // wallet (anyone with access to the user's files can read the databases) but keeps the client usable.
+    // The databases are created with this key right after, so it has to be on disk before ready() is emitted:
+    // written to a temporary file, synced, renamed, and the directory synced.
     QDir().mkpath(m_dataDir);
-    QFile file(keyFilePath());
-    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-        Q_EMIT failed(file.errorString());
+    const QString key = randomKey();
+    QSaveFile file(keyFilePath());
+    const auto fail = [this, &file](const QString &what) {
+        qCWarning(lcKey) << "could not write the database key file:" << what;
+        file.cancelWriting();
+        Q_EMIT failed(i18n("The key file %1 could not be written: %2", keyFilePath(), what));
+    };
+    if (!file.open(QIODevice::WriteOnly)) {
+        fail(file.errorString());
         return;
     }
-    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    const QString key = randomKey();
-    file.write(key.toLatin1());
-    file.close();
-    qCWarning(lcKey) << "database key stored in" << file.fileName();
+    if (!file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
+        fail(file.errorString());
+        return;
+    }
+    const QByteArray data = key.toLatin1();
+    if (file.write(data) != data.size() || !file.flush()) {
+        fail(file.errorString());
+        return;
+    }
+    if (::fsync(file.handle()) != 0) {
+        fail(QString::fromLocal8Bit(strerror(errno)));
+        return;
+    }
+    if (!file.commit()) {
+        Q_EMIT failed(i18n("The key file %1 could not be written: %2", keyFilePath(), file.errorString()));
+        return;
+    }
+    const int dir = ::open(QFile::encodeName(m_dataDir).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir >= 0) {
+        ::fsync(dir);
+        ::close(dir);
+    }
+    qCWarning(lcKey) << "database key stored in a file, no Secret Service";
     Q_EMIT ready(key);
 }

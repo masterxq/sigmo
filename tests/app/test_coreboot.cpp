@@ -10,6 +10,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <csignal>
+#include <sys/resource.h>
 #include <unistd.h>
 
 using namespace Qt::StringLiterals;
@@ -111,6 +113,31 @@ private Q_SLOTS:
         QVERIFY(core.keys.isEmpty());
         QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
         QCOMPARE(QDir(dir).entryList(QDir::Files), QStringList());
+    }
+
+    // Writing the key file fails half way (here: file size limit, on a phone: full disk). The core must not start
+    // with a key that is not on disk.
+    void keyFileWriteFails()
+    {
+        QTemporaryDir tmp;
+        const QString dir = tmp.filePath(u"sigmo"_s);
+        FakeCore core;
+        CoreBoot boot(dir, false, core.hooks());
+        QSignalSpy key(&boot, &CoreBoot::keyFailed);
+        QSignalSpy finished(&boot, &CoreBoot::attemptFinished);
+        struct rlimit old;
+        ::getrlimit(RLIMIT_FSIZE, &old);
+        struct rlimit small = old;
+        small.rlim_cur = 16;
+        const auto previous = ::signal(SIGXFSZ, SIG_IGN);
+        ::setrlimit(RLIMIT_FSIZE, &small);
+        boot.start();
+        ::setrlimit(RLIMIT_FSIZE, &old);
+        ::signal(SIGXFSZ, previous);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(key.count(), 1);
+        QVERIFY(core.keys.isEmpty());
+        QVERIFY(!QFile::exists(dir + u"/database.key"_s));
     }
 
     // A key that cannot be read is a key error; the databases are not touched and nothing offers a reset.
