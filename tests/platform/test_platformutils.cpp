@@ -11,6 +11,8 @@
 #include <KSharedConfig>
 #include <QSignalSpy>
 #include <QStandardItemModel>
+#include <QIcon>
+#include <QImage>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -110,6 +112,17 @@ private Q_SLOTS:
         c = Notifier::compose(u"Friends"_s, true, group, 2, Settings::Preview::Full);
         QCOMPARE(c.title, u"Friends (2)"_s);
         QCOMPARE(c.text, u"Alice: Hi\nBob: Yo"_s);
+    }
+
+    void bodyAndNameText()
+    {
+        QCOMPARE(Notifier::bodyText(u"image/jpeg"_s), u"📷 Photo"_s);
+        QCOMPARE(Notifier::bodyText(u"audio/aac"_s), u"🎤 Voice message"_s);
+        QCOMPARE(Notifier::bodyText(u"application/pdf"_s), u"📎 File"_s);
+        QCOMPARE(Notifier::bodyText(u"Hi there"_s), u"Hi there"_s);
+        QCOMPARE(Notifier::bodyText(u"and/or"_s), u"and/or"_s);
+        QCOMPARE(Notifier::nameText(u"7a10c001-5e1f-4a2b-9c3d-a1b2c3d41eef"_s), u"Unknown"_s);
+        QCOMPARE(Notifier::nameText(u"Alice"_s), u"Alice"_s);
     }
 
     void composeKeepsLastLines()
@@ -281,6 +294,27 @@ private Q_SLOTS:
         QCOMPARE(book.nameFor(u"+491603333333"_s), u"Bob"_s);
         QCOMPARE(book.photoFor(u"+491603333333"_s), QUrl(u"image://kpeople-avatar/Bob"_s));
         QVERIFY(book.nameFor(u"+4900000000"_s).isEmpty());
+
+        // Entries: one per number, sorted by name, then number.
+        const auto entries = book.entries();
+        QCOMPARE(entries.size(), 3);
+        QCOMPARE(entries.at(0).name, u"Alice"_s);
+        QCOMPARE(entries.at(0).number, u"+491511111111"_s);
+        QCOMPARE(entries.at(1).number, u"+49302222222"_s);
+        QCOMPARE(entries.at(2).name, u"Bob"_s);
+        QCOMPARE(entries.at(2).personUri, u"vcard:/Bob"_s);
+        QCOMPARE(book.entryList().size(), 3);
+        QCOMPARE(book.entryList().at(2).toMap().value(u"number"_s).toString(), u"+491603333333"_s);
+
+        // Photos: only real images count, not icons.
+        QVERIFY(!book.hasPhoto(u"+491603333333"_s));
+        QImage photo(8, 8, QImage::Format_RGB32);
+        photo.fill(Qt::red);
+        model.item(1)->setData(photo, Qt::DecorationRole);
+        model.item(0)->setData(QIcon::fromTheme(u"user"_s), Qt::DecorationRole);
+        QTRY_VERIFY(book.hasPhoto(u"+491603333333"_s));
+        QCOMPARE(book.photoImage(u"+491603333333"_s).pixel(0, 0), QColor(Qt::red).rgb());
+        QVERIFY(!book.hasPhoto(u"+491511111111"_s));
 
         model.item(1)->setText(u"Robert"_s);
         QTRY_COMPARE(book.nameFor(u"+491603333333"_s), u"Robert"_s);

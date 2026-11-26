@@ -7,6 +7,7 @@
 #include <KLocalizedString>
 #include <KStatusNotifierItem>
 #include <QAction>
+#include <QDateTime>
 #include <QJsonArray>
 #include <QMenu>
 
@@ -72,6 +73,11 @@ QString TrayIndicator::mostUnreadThread() const
     qint64 bestTs = 0;
     for (const QJsonValue &v : threads) {
         const QJsonObject t = v.toObject();
+        // Muted chats do not count towards the unread total either.
+        const qint64 muted = t.value("muted_until"_L1).toInteger();
+        if (muted < 0 || muted > QDateTime::currentMSecsSinceEpoch()) {
+            continue;
+        }
         const qint64 unread = t.value("unread"_L1).toInteger();
         const qint64 ts = t.value("last_ts"_L1).toInteger();
         if (unread > bestUnread || (unread == bestUnread && unread > 0 && ts > bestTs)) {

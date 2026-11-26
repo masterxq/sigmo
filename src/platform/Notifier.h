@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QPointer>
 
+class AddressBook;
 class CoreBackend;
 class KNotification;
 
@@ -53,6 +54,14 @@ public:
     bool inlineReply() const;
     // Component name for the notifyrc file (default "sigmo").
     void setComponentName(const QString &name);
+    // Phone book for contact names (it has precedence over Signal profile names, as in the chat list). Optional.
+    void setAddressBook(AddressBook *book);
+
+    // Readable text for a notification body: the core sends the MIME type of the first attachment when a message
+    // has no text ("image/jpeg" -> "📷 Photo"); other text is returned unchanged.
+    static QString bodyText(const QString &body);
+    // Display name as the core sent it, or "Unknown" when it is only the ACI (a UUID).
+    static QString nameText(const QString &name);
 
     // Chats with a notification on screen.
     QStringList activeThreads() const;
@@ -93,7 +102,10 @@ private:
     void markRead(const QString &key);
     QString keyFor(const QString &thread) const;
 
+    QString phoneBookName(const QString &aci) const;
+
     QPointer<CoreBackend> m_core;
+    QPointer<AddressBook> m_addressBook;
     Settings::Preview m_preview = Settings::Preview::NameOnly;
     bool m_inlineReply = false;
     QString m_activeThread;

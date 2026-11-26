@@ -26,6 +26,12 @@ public:
         QUrl photo; // image://kpeople-avatar/... (needs the KPeople image provider) or empty
         QString personUri;
     };
+    // One phone number of a person; a person with several numbers gives several entries.
+    struct Entry {
+        QString name;
+        QString number; // E.164
+        QString personUri;
+    };
 
     explicit AddressBook(QObject *parent = nullptr);
     ~AddressBook() override;
@@ -41,8 +47,15 @@ public:
     Q_INVOKABLE QString nameFor(const QString &e164) const;
     Q_INVOKABLE QUrl photoFor(const QString &e164) const;
     Contact lookup(const QString &e164) const;
-    QImage photoImage(const QString &e164) const;
+    // Picture of the person with this number; null without one (generic icons do not count). GUI thread only.
+    Q_INVOKABLE QImage photoImage(const QString &e164) const;
+    Q_INVOKABLE bool hasPhoto(const QString &e164) const;
     int size() const;
+
+    // All numbers, sorted by name (locale aware), then number.
+    QList<Entry> entries() const;
+    // Same as entries() for QML and loosely coupled users: [{name, number, uri}].
+    Q_INVOKABLE QVariantList entryList() const;
 
     // Uses the given model (PersonsModel roles) instead of creating a KPeople::PersonsModel; for tests.
     void setSourceModel(QAbstractItemModel *model);

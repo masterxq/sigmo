@@ -7,6 +7,9 @@
 #include <QLoggingCategory>
 #include <QPixmap>
 #include <QTimer>
+#include <QVariantMap>
+
+#include <algorithm>
 
 #if SIGMO_HAVE_KPEOPLE
 #include <KPeople/PersonsModel>
@@ -216,14 +219,45 @@ QImage AddressBook::photoImage(const QString &e164) const
     if (it == m_index.cend() || !m_model) {
         return {};
     }
+    // Only real pictures: KPeople answers with a theme icon for people without one.
     const QVariant v = m_model->index(*it, 0).data(PhotoRole);
-    if (v.canConvert<QImage>()) {
+    if (v.typeId() == QMetaType::QImage) {
         return v.value<QImage>();
     }
-    if (v.canConvert<QPixmap>()) {
+    if (v.typeId() == QMetaType::QPixmap) {
         return v.value<QPixmap>().toImage();
     }
     return {};
+}
+
+bool AddressBook::hasPhoto(const QString &e164) const
+{
+    return !photoImage(e164).isNull();
+}
+
+QList<AddressBook::Entry> AddressBook::entries() const
+{
+    QList<Entry> list;
+    list.reserve(m_contacts.size());
+    for (auto it = m_contacts.cbegin(); it != m_contacts.cend(); ++it) {
+        list.append({it->name, it.key(), it->personUri});
+    }
+    std::sort(list.begin(), list.end(), [](const Entry &a, const Entry &b) {
+        const int c = QString::localeAwareCompare(a.name, b.name);
+        return c != 0 ? c < 0 : a.number < b.number;
+    });
+    return list;
+}
+
+QVariantList AddressBook::entryList() const
+{
+    QVariantList out;
+    const auto list = entries();
+    out.reserve(list.size());
+    for (const Entry &e : list) {
+        out.append(QVariantMap{{u"name"_s, e.name}, {u"number"_s, e.number}, {u"uri"_s, e.personUri}});
+    }
+    return out;
 }
 
 int AddressBook::size() const
