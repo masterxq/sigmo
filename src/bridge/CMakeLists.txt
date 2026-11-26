@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Placeholder until the owning track adds sources; keep the target name.
-add_library(sigmo_bridge INTERFACE)
-target_link_libraries(sigmo_bridge INTERFACE sigmo_common)
+find_package(Qt6Keychain REQUIRED)
+
+add_library(sigmo_bridge STATIC
+    CoreBackend.h
+    DatabaseKey.cpp DatabaseKey.h
+)
+target_link_libraries(sigmo_bridge PUBLIC sigmo_common Qt6::Core PRIVATE qt6keychain)

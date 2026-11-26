@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "Application.h"
+
+#include <KWindowSystem>
+#include <QLoggingCategory>
+#include <QMetaObject>
+#include <QQmlApplicationEngine>
+#include <QQuickWindow>
+
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
+Q_LOGGING_CATEGORY(lcApp, "sigmo.app")
+
+using namespace std::chrono_literals;
+
+Application::Application(Ui ui, QObject *parent)
+    : QObject(parent)
+    , m_ui(std::move(ui))
+{
+    m_releaseTimer.setSingleShot(true);
+    m_releaseTimer.setInterval(2min);
+    connect(&m_releaseTimer, &QTimer::timeout, this, &Application::releaseEngine);
+}
+
+Application::~Application() = default;
+
+bool Application::windowVisible() const
+{
+    return m_visible;
+}
+
+void Application::setEngineGracePeriod(std::chrono::milliseconds period)
+{
+    m_releaseTimer.setInterval(period);
+}
+
+void Application::showWindow()
+{
+    m_releaseTimer.stop();
+    if (!m_window) {
+        createEngine();
+    }
+    if (!m_window) {
+        return;
+    }
+    m_window->show();
+    m_window->raise();
+    KWindowSystem::activateWindow(m_window);
+
+    if (!m_pendingThread.isEmpty()) {
+        const QString thread = std::exchange(m_pendingThread, {});
+        QMetaObject::invokeMethod(m_window, "openThread", Qt::QueuedConnection, Q_ARG(QVariant, thread));
+    }
+}
+
+void Application::openThread(const QString &thread)
+{
+    m_pendingThread = thread;
+    showWindow();
+}
+
+void Application::createEngine()
+{
+    m_engine = std::make_unique<QQmlApplicationEngine>();
+    if (m_ui.prepare) {
+        m_ui.prepare(*m_engine);
+    }
+    m_engine->loadFromModule(m_ui.module, m_ui.component);
+    const auto roots = m_engine->rootObjects();
+    m_window = roots.isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(roots.first());
+    if (!m_window) {
+        qCCritical(lcApp) << "main component did not create a window";
+        m_engine.reset();
+        return;
+    }
+    connect(m_window, &QWindow::visibleChanged, this, &Application::onVisibilityChanged);
+    Q_EMIT windowCreated(m_window);
+}
+
+void Application::onVisibilityChanged()
+{
+    const bool visible = m_window && m_window->isVisible();
+    if (visible == m_visible) {
+        return;
+    }
+    m_visible = visible;
+    Q_EMIT windowVisibleChanged(visible);
+    if (!visible) {
+        m_releaseTimer.start();
+    } else {
+        m_releaseTimer.stop();
+    }
+}
+
+void Application::releaseEngine()
+{
+    if (m_visible || !m_engine) {
+        return;
+    }
+    qCDebug(lcApp) << "releasing QML engine while in background";
+    m_window = nullptr;
+    m_engine.reset();
+    // Return freed heap pages of the engine to the system; QML and scene graph leave a large heap behind.
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
