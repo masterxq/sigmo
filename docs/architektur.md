@@ -1,0 +1,123 @@
+# Sigmo: Architektur
+
+Sigmo ist ein nativer Messenger für Signal auf Linux-Telefonen mit Plasma Mobile. Erstes Zielgerät ist das
+Motorola Moto G60s mit Mobian (Debian testing, aarch64). Sigmo ist kein offizielles Produkt von Signal.
+
+## Schichten
+
+```
++------------------------------------------------------------------+
+| QML / Kirigami (qml/)          Seiten, Delegates, Gesten          |
++------------------------------------------------------------------+
+| C++ / Qt 6 / KF6 (src/)                                           |
+|   app/        Application, Einzelinstanz, Fensterlebenszyklus     |
+|   models/     ChatListModel, MessageModel, ContactModel, ...      |
+|   platform/   Netz, Schlaf/Wecken, Inhibitor, Benachrichtigungen, |
+|               Tray/Badge, Adressbuch, UnifiedPush (später)        |
+|   sync/       SyncScheduler: wann verbunden, wann abgerufen wird  |
+|   bridge/     CoreBridge: Befehle an den Kern, Ereignisse zurück  |
++------------------------------- cxx ------------------------------+
+| Rust (core/)                                                      |
+|   sigmo-core  Kontozustand, Registrierung/Kopplung, Empfangs-     |
+|               schleife, Senden mit Warteschlange, Gruppen,        |
+|               Profile, Timeline-Datenbank, Anhänge                |
+|   sigmo-ffi   cxx-Brücke (staticlib), keine Logik                 |
+|   sigmo-cli   Kommandozeile zum Testen des Kerns ohne Oberfläche  |
++------------------------------------------------------------------+
+| presage, presage-store-sqlite (SQLCipher), libsignal-service-rs,  |
+| libsignal (Protokoll, zkgroup, net)                               |
++------------------------------------------------------------------+
+```
+
+Der Rust-Kern kennt Qt nicht. Alles, was die Plattform betrifft (Netz, Schlaf, Benachrichtigung, Tray, Adressbuch),
+liegt in C++ und steuert den Kern über wenige Befehle. Damit bleibt der Kern ohne Oberfläche testbar (`sigmo-cli`).
+
+## Prozessmodell
+
+- Ein Programm `sigmo`, eine Instanz je Sitzung (D-Bus-Name `org.sigmo.Sigmo`, KDBusService Unique).
+- Start bei der Anmeldung über XDG-Autostart mit `--background`: kein Fenster, Kern und Plattformdienste laufen.
+- Das Fenster entsteht erst beim Öffnen aus dem Launcher oder aus einer Benachrichtigung. Nach dem Schließen wird die
+  QML-Engine nach einer Karenzzeit freigegeben (Speicher, GPU-Puffer); der Prozess bleibt im Hintergrund.
+- Threads: Qt-Hauptthread (Oberfläche, D-Bus), ein Kern-Thread mit tokio current_thread + LocalSet (presage braucht
+  `spawn_local`). Lesezugriffe der Modelle laufen über eine eigene Leseverbindung zur Timeline-Datenbank (WAL).
+- Kern zu C++: Ereignisse werden in die Qt-Ereignisschleife gestellt (queued), nie direkt aus dem Kern-Thread in
+  QObjects geschrieben.
+
+## Daten
+
+- Protokollzustand (Identität, Sitzungen, Pre-Keys, Gruppen, Kontakte, Profilschlüssel) im presage-Store
+  (SQLCipher, `~/.local/share/sigmo/presage.db`).
+- Timeline (Threads, Nachrichten, Reaktionen, Bearbeitungsstände, Zitate, Löschmarken, Zustellstatus, Anhänge,
+  Entwürfe, Ungelesen-Zähler) in einer eigenen SQLCipher-Datenbank `sigmo.db`, zugeschnitten auf seitenweises Laden.
+- Schlüssel der Datenbanken: zufällig erzeugt, im Secret Service (ksecretd/KWallet) abgelegt. Fehlt der Dienst,
+  fragt Sigmo nach einem Kennwort (kein Klartext-Schlüssel auf der Platte).
+- Anhänge verschlüsselt im Cache, Vorschaubilder klein vorberechnet.
+
+## Funktionsumfang
+
+| Bereich | Inhalt | Grundlage |
+|---|---|---|
+| Konto | Hauptgerät (SMS, Anruf in derselben Sitzung nach SMS-Versuch, Captcha), Zweitgerät per QR-Code, PIN/SVR, Geräteliste, Abmelden | presage Registration/Linking, eigener Ablauf für Sitzungswiederverwendung |
+| Profil | Name, Info, Bild setzen und ändern, Benutzername | presage `update_profile`, AccountManager |
+| Chats | Text, Antworten (Zitat), Reaktionen, Bearbeiten, Löschen für mich/alle, Lesebestätigungen, Tippanzeige, verschwindende Nachrichten, Entwürfe, Suche, Stummschalten, Archiv | DataMessage, EditMessage, ReceiptMessage, TypingMessage |
+| Anhänge | Bilder, Dateien, Sprachnachrichten, Sticker anzeigen | AttachmentPointer, CDN |
+| Gruppen | Erstellen, Namen/Bild/Beschreibung ändern, Mitglieder einladen/entfernen, Rollen, Einladungslink, Verlassen, aus dem Verlauf löschen | libsignal-service GroupsManager (presage hat dafür keine API) |
+| Kontakte | neue Chats per Nummer (CDSI) oder Benutzername, optional Telefonbuch (KPeople) | presage `discover_contacts_by_phone_number`, `lookup_username` |
+| Sicherheit | Sicherheitsnummer prüfen, Identitätswechsel anzeigen, Blockieren | libsignal IdentityKeyStore |
+| Anrufe | Platzhalter: Knöpfe und Anrufliste vorhanden, eingehende Anrufe als Hinweis | später RingRTC |
+
+## Verbindung und Strom
+
+Signal bietet keinen offenen Push-Dienst; ohne FCM gibt es nur die eigene WebSocket-Verbindung. Der
+`SyncScheduler` entscheidet aus Plattformsignalen, wann die Verbindung steht. Jedes Signal ist optional, ohne
+Signale greift ein eigener, seltener Takt.
+
+| Zustand | Verhalten |
+|---|---|
+| Fenster sichtbar, Netz da | dauerhafte Verbindung |
+| Hintergrund, System wach, Netz da | dauerhafte Verbindung (Vorgabe) oder "sparsam": nur Abruf im Takt |
+| kein Netz | Verbindung zu, keine Wiederholversuche; warten auf Netzänderung |
+| vor dem Schlaf (logind `PrepareForSleep(true)`) | ausstehende Sendungen kurz abschließen (Delay-Inhibitor, höchstens 2 s), Verbindung schließen |
+| nach dem Aufwachen (`PrepareForSleep(false)`) | sofort verbinden, Warteschlange bis `QueueEmpty` abholen, ausstehende Nachrichten senden |
+| geplantes Wecken (PowerDevil `scheduleWakeup`) | Block-Inhibitor nehmen, abrufen bis `QueueEmpty` (höchstens 45 s), Benachrichtigungen zeigen, Inhibitor lösen, nächstes Wecken planen |
+| Fehler beim Verbinden | Backoff mit Zufallsanteil 5 s bis 15 min; bei Netzänderung sofort neu |
+| keine Plattformsignale | Netz: Prüfung alle 10 min (steigend bis 30 min); Schlaf: Sprung der Uhr erkennen (Monotonic gegen Boottime) |
+
+Quellen der Signale:
+- Netz: `QNetworkInformation` (Backend NetworkManager), Reachability und Transportmedium (WLAN/Mobilfunk, getaktet).
+- Schlaf: logind `PrepareForSleep`, Inhibitoren über `org.freedesktop.login1.Manager.Inhibit`.
+- Wecken: PowerDevil `org.kde.Solid.PowerManagement.scheduleWakeup` (timerfd `CLOCK_REALTIME_ALARM`), Rückruf
+  `org.kde.PowerManagement.wakeupCallback` auf unserem D-Bus-Objekt. Takt einstellbar (Vorgabe 15 min, aus, 5 bis
+  60 min), nachts und bei niedrigem Akku seltener.
+- Modem: eingehende Anrufe und SMS wecken das Telefon ohnehin; das ist für uns ein normales Aufwachen.
+- Später: UnifiedPush über KUnifiedPush mit einem MollySocket-Server, dann echtes Push ohne Takt.
+
+## Plasma-Mobile-Anbindung
+
+- Benachrichtigungen: KNotification je Chat (gruppiert, ersetzt statt gestapelt), Aktionen "Antworten" (Inline-Antwort),
+  "Gelesen", Klick öffnet den Chat. Nach dem Lesen auf einem anderen Gerät wird die Benachrichtigung zurückgezogen.
+- Ungelesen-Anzeige: StatusNotifierItem (Status `NeedsAttention` bei Ungelesenem, sonst `Passive`) und Launcher-Badge
+  (`com.canonical.Unity.LauncherEntry`, Zähler).
+- Adressbuch: optional über KPeople (plasma-phonebook), nur lesend, nur nach Zustimmung in den Einstellungen.
+
+## Plattformlücken (Stand 26.11.2026, für das OS-Projekt)
+
+| Lücke | Befund | Vorschlag |
+|---|---|---|
+| Tray in der Statusleiste | plasma-mobile `StatusBar.qml` importiert `org.kde.plasma.private.systemtray`, zeigt aber keine SNI-Einträge | Statusleiste zeigt SNI-Einträge mit Status `NeedsAttention` als kleines Symbol (allgemein, nicht nur Sigmo) |
+| Push | kein Push-Dienst für Signal | UnifiedPush-Distributor (KUnifiedPush) + MollySocket als optionaler Dienst |
+| Geplantes Wecken | PowerDevil kann es, braucht `CAP_WAKE_ALARM` für `CLOCK_REALTIME_ALARM`, sonst fällt es still auf `CLOCK_REALTIME` zurück (weckt nicht) | am Gerät prüfen (`getcap` auf org_kde_powerdevil) |
+| Wieder einschlafen nach RTC-Wecken | unklar, ob Plasma Mobile nach einem Wecken ohne Bildschirm erneut schläft und wie schnell | am Gerät messen; Sigmo hält während des Abrufs einen Block-Inhibitor |
+| Badge im Launcher | Unterstützung in den Homescreens (Folio/Halcyon) ungeprüft | prüfen, sonst nachrüsten |
+
+## Bau
+
+- CMake (C++/QML) mit Corrosion für den Rust-Teil; `cargo` lädt Abhängigkeiten, für das Debian-Paket werden sie
+  vendort.
+- Abhängigkeiten: Qt 6 (Quick, DBus, Network, Svg, Multimedia), KF6 (Kirigami, KirigamiAddons, Notifications,
+  StatusNotifierItem, I18n, CoreAddons, DBusAddons, Config, People optional), protobuf-compiler, Rust >= 1.94.
+
+## Lizenz
+
+AGPL-3.0-or-later, weil libsignal, libsignal-service-rs und presage unter AGPL-3.0 stehen. "Signal" ist eine Marke
+von Signal Messenger LLC; Sigmo verwendet den Namen nur beschreibend ("für Signal").
