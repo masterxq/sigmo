@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# sigmo-ui-preview: MockCore + the real QML, for screenshots (QT_QPA_PLATFORM=offscreen) and manual UI work.
+add_executable(sigmo-ui-preview preview.cpp)
+target_link_libraries(sigmo-ui-preview PRIVATE
+    sigmo_models sigmo_mock sigmo_qmlplugin
+    Qt6::Quick Qt6::QuickControls2 KF6::I18n KF6::I18nQml)
+target_compile_definitions(sigmo-ui-preview PRIVATE
+    SIGMO_PREVIEW_LOCALE_DIR="${CMAKE_CURRENT_BINARY_DIR}/locale")
+
+# Compile the German catalog for the preview (installed translations come from qml/po via ki18n_install).
+find_program(MSGFMT_EXECUTABLE msgfmt)
+if(MSGFMT_EXECUTABLE AND EXISTS ${CMAKE_SOURCE_DIR}/qml/po/de/sigmo.po)
+    set(_mo ${CMAKE_CURRENT_BINARY_DIR}/locale/de/LC_MESSAGES/sigmo.mo)
+    add_custom_command(OUTPUT ${_mo}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/locale/de/LC_MESSAGES
+        COMMAND ${MSGFMT_EXECUTABLE} -o ${_mo} ${CMAKE_SOURCE_DIR}/qml/po/de/sigmo.po
+        DEPENDS ${CMAKE_SOURCE_DIR}/qml/po/de/sigmo.po)
+    add_custom_target(sigmo-ui-preview-mo ALL DEPENDS ${_mo})
+    add_dependencies(sigmo-ui-preview sigmo-ui-preview-mo)
+endif()
+
+# Loads every page once offscreen and fails on QML warnings.
+add_test(NAME ui-smoke COMMAND sigmo-ui-preview --check)
+set_tests_properties(ui-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_MOBILE=1" TIMEOUT 120)
+
+add_executable(tst_models tst_models.cpp)
+target_link_libraries(tst_models PRIVATE sigmo_models sigmo_mock Qt6::Test Qt6::Gui)
+add_test(NAME ui-models COMMAND tst_models)
+set_tests_properties(ui-models PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

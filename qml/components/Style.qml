@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+pragma Singleton
+import QtQuick
+import org.kde.kirigami as Kirigami
+
+// Shared colors and sizes. Outgoing bubbles use a fixed blue so chats look the same in every color scheme;
+// everything else follows the Kirigami theme (light and dark).
+QtObject {
+    readonly property color accent: "#3a76f0"
+    readonly property color accentPressed: "#2c5fcc"
+    readonly property color textOnAccent: "white"
+    readonly property color outgoingBubble: accent
+    readonly property color outgoingText: "white"
+    readonly property color outgoingSubtle: Qt.rgba(1, 1, 1, 0.78)
+    readonly property real bubbleRadius: Kirigami.Units.gridUnit * 0.95
+    readonly property real bubbleJoinRadius: Kirigami.Units.gridUnit * 0.25
+    readonly property real touchTarget: Kirigami.Units.gridUnit * 2.5
+    readonly property var quickReactions: ["❤️", "👍", "👎", "😂", "😮", "😢"]
+
+    function incomingBubble(theme) {
+        return Kirigami.ColorUtils.linearInterpolation(theme.backgroundColor, theme.textColor, 0.075);
+    }
+    function subtle(theme) {
+        return Kirigami.ColorUtils.linearInterpolation(theme.backgroundColor, theme.textColor, 0.6);
+    }
+    // Escapes text for StyledText and turns URLs into links.
+    function linkify(text) {
+        let s = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        s = s.replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g, '<a href="$1">$1</a>');
+        return s.replace(/\n/g, "<br>");
+    }
+}

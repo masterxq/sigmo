@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import org.sigmo.models
+import org.sigmo.ui
+
+// One row of the chat list: picture, name, time, last message (or typing/draft), unread count, mute state.
+QQC2.ItemDelegate {
+    id: root
+
+    required property int index
+    required property string threadId
+    required property string kind
+    required property string title
+    required property string avatar
+    required property string lastSnippet
+    required property string lastAuthor
+    required property string timeText
+    required property int unread
+    required property bool muted
+    required property string draft
+    required property var typing
+    required property bool blocked
+    required property bool hasLeft
+
+    property bool current: false
+    readonly property string displayTitle: kind === "self" ? i18n("Note to Self") : title
+
+    signal longPressed()
+
+    width: ListView.view ? ListView.view.width : implicitWidth
+    implicitHeight: Math.round(Kirigami.Units.gridUnit * 4)
+    leftPadding: Kirigami.Units.largeSpacing
+    rightPadding: Kirigami.Units.largeSpacing
+    highlighted: current
+
+    background: Rectangle {
+        color: root.current ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.highlightColor, 0.18)
+             : root.pressed ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.08)
+             : root.hovered ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.04)
+             : "transparent"
+    }
+
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: root.longPressed()
+    }
+    onPressAndHold: longPressed()
+
+    contentItem: RowLayout {
+        spacing: Kirigami.Units.largeSpacing
+
+        ThreadAvatar {
+            key: root.threadId
+            path: root.avatar
+            name: root.displayTitle
+            Layout.preferredWidth: Math.round(Kirigami.Units.gridUnit * 2.8)
+            Layout.preferredHeight: Layout.preferredWidth
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Math.round(Kirigami.Units.smallSpacing / 2)
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: root.displayTitle
+                    font.weight: root.unread > 0 ? Font.Bold : Font.DemiBold
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                }
+                Kirigami.Icon {
+                    visible: root.muted
+                    source: "notifications-disabled"
+                    implicitWidth: Kirigami.Units.iconSizes.small
+                    implicitHeight: implicitWidth
+                    color: Kirigami.Theme.disabledTextColor
+                }
+                QQC2.Label {
+                    text: root.timeText
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    color: root.unread > 0 && !root.muted ? Style.accent : Kirigami.Theme.disabledTextColor
+                    font.weight: root.unread > 0 ? Font.DemiBold : Font.Normal
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                QQC2.Label {
+                    id: snippet
+                    Layout.fillWidth: true
+                    textFormat: Text.StyledText
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.95
+                    color: root.typing.length > 0 ? Style.accent : Kirigami.Theme.disabledTextColor
+                    font.italic: root.typing.length > 0
+                    text: {
+                        if (root.typing.length > 0)
+                            return root.kind === "group" ? i18nc("%1 is a name", "%1 is typing…", root.typing[0]) : i18n("typing…");
+                        if (root.blocked)
+                            return i18n("Blocked");
+                        if (root.draft.length > 0)
+                            return "<font color=\"" + Kirigami.Theme.negativeTextColor + "\">" + i18nc("chat list, unsent text", "Draft:") + "</font> "
+                                   + Style.linkify(root.draft).replace(/<[^>]*>/g, " ");
+                        const body = root.lastSnippet.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, " ");
+                        if (root.kind === "group" && root.lastAuthor.length > 0)
+                            return "<b>" + root.lastAuthor.replace(/</g, "&lt;") + ":</b> " + body;
+                        return body;
+                    }
+                }
+                UnreadBadge {
+                    count: root.unread
+                    muted: root.muted
+                }
+            }
+        }
+    }
+}

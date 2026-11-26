@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import org.sigmo.models
+import org.sigmo.ui
+
+// One conversation.
+Kirigami.Page {
+    id: page
+
+    property string threadId
+    property var thread: ({})
+    readonly property var win: applicationWindow()
+    readonly property bool isGroup: threadId.startsWith("g:")
+    readonly property bool isSelf: thread.kind === "self"
+    readonly property string displayTitle: isSelf ? i18n("Note to Self") : (thread.title || "")
+    readonly property bool canWrite: !thread.blocked && !thread.left
+    // Message the menu is open for (model row data).
+    property var menuMessage: null
+
+    title: displayTitle
+    padding: 0
+    Kirigami.ColumnView.fillWidth: true
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+
+    function reloadThread() {
+        thread = Sigmo.thread(threadId);
+    }
+
+    onThreadIdChanged: {
+        if (composer.threadId && composer.threadId !== threadId)
+            Sigmo.setDraft(composer.threadId, composer.text);
+        reloadThread();
+        composer.cancel();
+        composer.text = thread.draft || "";
+        composer.threadId = threadId;
+        markReadTimer.restart();
+    }
+    Component.onCompleted: {
+        reloadThread();
+        composer.text = thread.draft || "";
+        composer.threadId = threadId;
+    }
+    Component.onDestruction: {
+        if (composer.threadId)
+            Sigmo.setDraft(composer.threadId, composer.text);
+    }
+
+    Connections {
+        target: Sigmo
+        function onCoreEvent(type, payload) {
+            if ((type === "thread_updated" || type === "group_updated") && payload.thread
+                    && (payload.thread.id === page.threadId || payload.thread === page.threadId))
+                page.reloadThread();
+        }
+        function onWindowActiveChanged() {
+            markReadTimer.restart();
+        }
+    }
+
+    // Read receipts go out when the newest messages are on screen in an active window.
+    Timer {
+        id: markReadTimer
+        interval: 600
+        onTriggered: {
+            if (Sigmo.windowActive && page.visible && list.atYEnd)
+                messages.markRead();
+        }
+    }
+
+    function callHint() {
+        win.showPassiveNotification(i18n("Calls are not available yet. They will come in a later version."));
+    }
+
+    titleDelegate: RowLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+
+        QQC2.ToolButton {
+            visible: page.win.twoColumns
+            icon.name: page.win.listMode === "full" ? "sidebar-collapse-left" : "sidebar-expand-left"
+            display: QQC2.AbstractButton.IconOnly
+            text: page.win.listMode === "full" ? i18nc("@action:button", "Hide chat list") : i18nc("@action:button", "Show chat list")
+            QQC2.ToolTip.text: text
+            QQC2.ToolTip.visible: hovered
+            onClicked: page.win.toggleList()
+        }
+
+        QQC2.AbstractButton {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            onClicked: page.win.openDetails(page.threadId)
+            Accessible.name: i18nc("@action:button", "Chat details")
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.largeSpacing
+                ThreadAvatar {
+                    Layout.preferredWidth: Math.round(Kirigami.Units.gridUnit * 2)
+                    Layout.preferredHeight: Layout.preferredWidth
+                    key: page.threadId
+                    path: page.thread.avatar || ""
+                    name: page.displayTitle
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        text: page.displayTitle
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                    }
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        color: messages.typingNames.length > 0 ? Style.accent : Kirigami.Theme.disabledTextColor
+                        text: {
+                            const t = messages.typingNames;
+                            if (t.length === 1)
+                                return page.isGroup ? i18nc("%1 is a name", "%1 is typing…", t[0]) : i18n("typing…");
+                            if (t.length > 1)
+                                return i18n("%1 people are typing…", t.length);
+                            if (page.isGroup)
+                                return i18np("%1 member", "%1 members", page.thread.member_count || 0);
+                            const muted = Sigmo.formatMuteUntil(page.thread.muted_until || 0);
+                            return muted;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    actions: [
+        Kirigami.Action {
+            icon.name: "call-start"
+            text: i18nc("@action:button", "Voice call")
+            tooltip: i18n("Voice call (coming later)")
+            displayHint: Kirigami.DisplayHint.IconOnly
+            visible: !page.isSelf
+            onTriggered: page.callHint()
+        },
+        Kirigami.Action {
+            icon.name: "camera-video-symbolic"
+            text: i18nc("@action:button", "Video call")
+            tooltip: i18n("Video call (coming later)")
+            displayHint: Kirigami.DisplayHint.IconOnly
+            visible: !page.isSelf
+            onTriggered: page.callHint()
+        }
+    ]
+
+    MessageModel {
+        id: messages
+        thread: page.threadId
+        onMessageAdded: outgoing => {
+            if (outgoing || list.atYEnd)
+                list.positionViewAtBeginning();
+            markReadTimer.restart();
+        }
+    }
+
+    // ---- messages
+    ListView {
+        id: list
+        anchors.fill: parent
+        model: messages
+        verticalLayoutDirection: ListView.BottomToTop
+        clip: true
+        cacheBuffer: Kirigami.Units.gridUnit * 30
+        boundsBehavior: Flickable.StopAtBounds
+        bottomMargin: Kirigami.Units.smallSpacing
+        topMargin: Kirigami.Units.largeSpacing
+        QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+        onAtYEndChanged: if (atYEnd) markReadTimer.restart()
+
+        readonly property real bubbleMax: Math.min(width * (page.win.wide ? 0.66 : 0.8), Kirigami.Units.gridUnit * 30)
+
+        delegate: MessageDelegate {
+            isGroup: page.isGroup
+            maxBubbleWidth: list.bubbleMax
+            selected: page.menuMessage !== null && page.menuMessage.id === messageId && messageMenu.opened
+            onOpenMenu: item => page.openMenu(index)
+            onReply: composer.startReply(messages.get(index))
+            onQuoteClicked: (author, ts) => page.jumpTo(author, ts)
+            onImageClicked: path => page.win.openLayer("pages/ImageViewerPage.qml", { source: path })
+            onAttachmentClicked: i => {
+                const m = messages.get(index);
+                const a = m.attachments[i];
+                if (a.state === "ready" && a.file)
+                    Qt.openUrlExternally(Sigmo.fileUrl(a.file));
+                else if (a.state !== "loading")
+                    Sigmo.downloadAttachment(m.id, i);
+            }
+            onReactionClicked: (emoji, mine) => {
+                const m = messages.get(index);
+                Sigmo.react(page.threadId, m.author, m.ts, emoji, mine);
+            }
+        }
+
+        // Typing bubble sits below the newest message.
+        header: Item {
+            width: ListView.view.width
+            height: messages.typingNames.length > 0 ? typingBubble.height + Kirigami.Units.largeSpacing : 0
+            visible: height > 0
+            Rectangle {
+                id: typingBubble
+                anchors.left: parent.left
+                anchors.leftMargin: Kirigami.Units.largeSpacing
+                anchors.bottom: parent.bottom
+                width: dots.width + Kirigami.Units.largeSpacing * 3
+                height: Math.round(Kirigami.Units.gridUnit * 2)
+                radius: Style.bubbleRadius
+                color: Style.incomingBubble(Kirigami.Theme)
+                TypingDots {
+                    id: dots
+                    anchors.centerIn: parent
+                    running: parent.visible && messages.typingNames.length > 0
+                }
+            }
+        }
+
+        Kirigami.PlaceholderMessage {
+            anchors.centerIn: parent
+            width: parent.width - Kirigami.Units.gridUnit * 4
+            visible: list.count === 0
+            icon.name: page.isSelf ? "document-edit" : "dialog-messages"
+            text: page.isSelf ? i18n("Notes to yourself") : i18n("No messages yet")
+            explanation: page.isSelf ? i18n("Messages here are synced to your linked devices.") : i18n("Say hello!")
+        }
+    }
+
+    // jump to newest
+    QQC2.RoundButton {
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: Kirigami.Units.largeSpacing
+        visible: !list.atYEnd && list.count > 0
+        icon.name: "go-down"
+        implicitWidth: Style.touchTarget
+        implicitHeight: Style.touchTarget
+        text: i18nc("@action:button", "Jump to newest")
+        display: QQC2.AbstractButton.IconOnly
+        onClicked: list.positionViewAtBeginning()
+        UnreadBadge {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.top
+            anchors.bottomMargin: -Kirigami.Units.smallSpacing
+            count: page.thread.unread || 0
+        }
+    }
+
+    // Swipe in from the left edge to bring the list back (wide mode).
+    DragHandler {
+        id: edgeSwipe
+        enabled: page.win.twoColumns && page.win.listMode !== "full"
+        target: null
+        xAxis.enabled: true
+        yAxis.enabled: false
+        dragThreshold: Kirigami.Units.gridUnit
+        property bool fromEdge: false
+        onActiveChanged: {
+            if (active) {
+                fromEdge = centroid.pressPosition.x < Kirigami.Units.gridUnit * 1.5;
+                return;
+            }
+            if (fromEdge && activeTranslation.x > Kirigami.Units.gridUnit * 3)
+                page.win.listMode = page.win.listMode === "hidden" && activeTranslation.x < Kirigami.Units.gridUnit * 8 ? "rail" : "full";
+            fromEdge = false;
+        }
+    }
+
+    footer: ColumnLayout {
+        spacing: 0
+        Composer {
+            id: composer
+            Layout.fillWidth: true
+            visible: page.canWrite
+            onSent: list.positionViewAtBeginning()
+        }
+        QQC2.ToolBar {
+            Layout.fillWidth: true
+            visible: !page.canWrite
+            position: QQC2.ToolBar.Footer
+            contentItem: ColumnLayout {
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    Layout.margins: Kirigami.Units.largeSpacing
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: page.thread.left ? i18n("You are no longer a member of this group.")
+                                           : i18n("You blocked this chat. You will not receive messages until you unblock it.")
+                }
+                QQC2.Button {
+                    visible: !!page.thread.blocked
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.bottomMargin: Kirigami.Units.largeSpacing
+                    text: i18nc("@action:button", "Unblock")
+                    onClicked: Sigmo.setBlocked(page.threadId, false)
+                }
+            }
+        }
+    }
+
+    // ---- message menu
+    function openMenu(row) {
+        menuMessage = messages.get(row);
+        messageMenu.open();
+    }
+
+    function jumpTo(author, ts) {
+        const row = messages.findMessage(author, ts);
+        if (row < 0) {
+            win.showPassiveNotification(i18n("The original message is no longer available."));
+            return;
+        }
+        list.positionViewAtIndex(row, ListView.Center);
+        const item = list.itemAtIndex(row);
+        if (item)
+            item.flash();
+    }
+
+    function reactWith(emoji) {
+        const m = menuMessage;
+        if (!m)
+            return;
+        const mine = (m.reactions || []).find(r => r.mine);
+        Sigmo.react(threadId, m.author, m.ts, emoji, mine !== undefined && mine.emoji === emoji);
+        win.addRecentEmoji(emoji);
+    }
+
+    function previewMenu(withPicker) {
+        // Open the menu on the newest message with text that is not outgoing.
+        for (let i = 0; i < messages.count; ++i) {
+            const m = messages.get(i);
+            if (!m.outgoing && m.body && m.kind === "text" && !m.deleted) {
+                openMenu(i);
+                if (withPicker) {
+                    messageMenu.close();
+                    emojiPicker.open();
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    ActionSheet {
+        id: messageMenu
+        readonly property var m: page.menuMessage || ({})
+
+        header: [
+            RowLayout {
+                width: parent ? parent.width : 0
+                spacing: 0
+                Repeater {
+                    model: Style.quickReactions
+                    delegate: QQC2.AbstractButton {
+                        id: quick
+                        required property string modelData
+                        readonly property bool mine: (messageMenu.m.reactions || []).some(r => r.mine && r.emoji === modelData)
+                        Layout.fillWidth: true
+                        implicitHeight: Math.round(Kirigami.Units.gridUnit * 3.2)
+                        onClicked: {
+                            messageMenu.close();
+                            page.reactWith(modelData);
+                        }
+                        background: Rectangle {
+                            anchors.centerIn: parent
+                            width: Math.min(parent.width, parent.height) - Kirigami.Units.smallSpacing
+                            height: width
+                            radius: width / 2
+                            color: quick.mine ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Style.accent, 0.25)
+                                 : quick.pressed ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.1)
+                                 : "transparent"
+                        }
+                        contentItem: QQC2.Label {
+                            text: quick.modelData
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.7
+                        }
+                    }
+                }
+                QQC2.ToolButton {
+                    implicitWidth: Math.round(Kirigami.Units.gridUnit * 3)
+                    implicitHeight: implicitWidth
+                    icon.name: "list-add"
+                    display: QQC2.AbstractButton.IconOnly
+                    text: i18nc("@action:button", "More reactions")
+                    onClicked: {
+                        messageMenu.close();
+                        emojiPicker.open();
+                    }
+                }
+            },
+            Kirigami.Separator {
+                y: Math.round(Kirigami.Units.gridUnit * 3.4)
+                width: parent ? parent.width : 0
+            }
+        ]
+
+        actions: [
+            Kirigami.Action {
+                icon.name: "mail-reply-sender"
+                text: i18nc("@action", "Reply")
+                visible: page.canWrite
+                onTriggered: composer.startReply(page.menuMessage)
+            },
+            Kirigami.Action {
+                icon.name: "document-edit"
+                text: i18nc("@action", "Edit")
+                visible: {
+                    const m = messageMenu.m;
+                    return page.canWrite && !!m.outgoing && !m.deleted && m.kind === "text" && Sigmo.now() - (m.ts || 0) < 24 * 3600 * 1000
+                           && (m.body || "").length > 0;
+                }
+                onTriggered: composer.startEdit(page.menuMessage)
+            },
+            Kirigami.Action {
+                icon.name: "edit-copy"
+                text: i18nc("@action", "Copy text")
+                visible: (messageMenu.m.body || "").length > 0 && !messageMenu.m.deleted
+                onTriggered: {
+                    Sigmo.copyToClipboard(page.menuMessage.body);
+                    page.win.showPassiveNotification(i18n("Copied"));
+                }
+            },
+            Kirigami.Action {
+                icon.name: "edit-delete"
+                text: i18nc("@action", "Delete for me")
+                onTriggered: Sigmo.deleteMessage(page.threadId, page.menuMessage.author, page.menuMessage.ts, false)
+            },
+            Kirigami.Action {
+                icon.name: "edit-delete"
+                icon.color: Kirigami.Theme.negativeTextColor
+                text: i18nc("@action", "Delete for everyone")
+                visible: !!messageMenu.m.outgoing && !messageMenu.m.deleted && Sigmo.now() - (messageMenu.m.ts || 0) < 24 * 3600 * 1000
+                onTriggered: deleteEveryoneDialog.open()
+            },
+            Kirigami.Action {
+                icon.name: "documentinfo"
+                text: i18nc("@action", "Info")
+                onTriggered: infoDialog.open()
+            }
+        ]
+    }
+
+    EmojiPicker {
+        id: emojiPicker
+        recent: page.win.uiSettings.recentEmojis || []
+        onPicked: emoji => page.reactWith(emoji)
+    }
+
+    Kirigami.PromptDialog {
+        id: deleteEveryoneDialog
+        title: i18nc("@title:dialog", "Delete for everyone?")
+        subtitle: i18n("The message will be deleted for all recipients who use an up-to-date Signal app.")
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                text: i18nc("@action:button", "Delete")
+                icon.name: "edit-delete"
+                onTriggered: {
+                    Sigmo.deleteMessage(page.threadId, page.menuMessage.author, page.menuMessage.ts, true);
+                    deleteEveryoneDialog.close();
+                }
+            }
+        ]
+    }
+
+    Kirigami.Dialog {
+        id: infoDialog
+        readonly property var m: page.menuMessage || ({})
+        title: i18nc("@title:dialog", "Message details")
+        standardButtons: Kirigami.Dialog.Close
+        preferredWidth: Kirigami.Units.gridUnit * 20
+        padding: Kirigami.Units.largeSpacing
+        contentItem: Kirigami.FormLayout {
+            QQC2.Label {
+                Kirigami.FormData.label: infoDialog.m.outgoing ? i18n("Sent:") : i18n("From:")
+                text: infoDialog.m.outgoing ? Sigmo.formatDateTime(infoDialog.m.ts || 0) : (infoDialog.m.author_name || "")
+            }
+            QQC2.Label {
+                visible: !infoDialog.m.outgoing
+                Kirigami.FormData.label: i18n("Sent:")
+                text: Sigmo.formatDateTime(infoDialog.m.ts || 0)
+            }
+            QQC2.Label {
+                visible: !infoDialog.m.outgoing && (infoDialog.m.ts_server || 0) > 0
+                Kirigami.FormData.label: i18n("Received:")
+                text: Sigmo.formatDateTime(infoDialog.m.ts_server || 0)
+            }
+            QQC2.Label {
+                visible: !!infoDialog.m.outgoing
+                Kirigami.FormData.label: i18n("Status:")
+                text: ({ pending: i18n("Sending"), sent: i18n("Sent"), delivered: i18n("Delivered"), read: i18n("Read"),
+                         failed: i18n("Not sent") })[infoDialog.m.status] || ""
+            }
+            QQC2.Label {
+                visible: !!infoDialog.m.edited
+                Kirigami.FormData.label: i18n("Edited:")
+                text: i18n("Yes")
+            }
+        }
+    }
+}
