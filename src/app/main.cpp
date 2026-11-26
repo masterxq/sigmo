@@ -86,6 +86,10 @@ int main(int argc, char *argv[])
     about.setOrganizationDomain("sigmo.org");
     about.setDesktopFileName(u"org.sigmo.Sigmo"_s);
     KAboutData::setApplicationData(about);
+    // KDBusService builds its bus name from the reversed organization domain and the application name. D-Bus
+    // activation (DBusActivatable in the desktop file) expects the desktop file id, org.sigmo.Sigmo, and bus
+    // names are case sensitive. Paths that would follow the application name are set explicitly below.
+    QCoreApplication::setApplicationName(u"Sigmo"_s);
     QApplication::setWindowIcon(QIcon::fromTheme(u"org.sigmo.Sigmo"_s));
 
     QCommandLineParser parser;
@@ -129,6 +133,9 @@ int main(int argc, char *argv[])
     auto *services = new Services(core, app, &qapp);
     auto *settings = new UiSettings(services, &qapp);
     SigmoApi *api = SigmoModels::initialize(core, settings);
+    // UI state of the QML pages (Settings in Main.qml); fixed, as the default file would follow the application name.
+    api->setUiSettingsLocation(QUrl::fromLocalFile(
+        QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + u"/sigmo.org/sigmo.conf"_s));
     SigmoModels::setAddressBook(services->addressBook());
 
     // UI state that the platform needs: the chat on screen gets no notifications.
@@ -159,7 +166,14 @@ int main(int argc, char *argv[])
                              app->showWindow();
                          }
                      });
+    // The desktop file declares no actions; any action request brings up the window.
+    QObject::connect(&dbusService, &KDBusService::activateActionRequested, &qapp,
+                     [app](const QString &action, const QVariant &) {
+                         qCDebug(lcMain) << "action requested:" << action;
+                         app->showWindow();
+                     });
     QObject::connect(&dbusService, &KDBusService::openRequested, &qapp, [api, app](const QList<QUrl> &urls) {
+        qCDebug(lcMain) << "open requested with" << urls.size() << "link(s)";
         QStringList list;
         for (const QUrl &url : urls) {
             list << url.toString();
@@ -180,7 +194,8 @@ int main(int argc, char *argv[])
     if (rustCore) {
         QString dataDir = parser.value(u"data-dir"_s);
         if (dataDir.isEmpty()) {
-            dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+            // Not AppDataLocation: that follows the application name.
+            dataDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + u"/sigmo"_s;
         }
         const bool useKeychain = !parser.isSet(u"no-keychain"_s);
 

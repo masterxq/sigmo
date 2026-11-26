@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
+#include <QUrl>
 #include <QVariantMap>
 
 #include "bridge/CoreBackend.h"
@@ -54,6 +55,8 @@ class SigmoApi : public QObject
     // Last error opening the databases (errorOccurred with scope "database"); "" if none. Kept so a window
     // opened later can still offer to start over.
     Q_PROPERTY(QString databaseError READ databaseError NOTIFY databaseErrorChanged)
+    // File for the UI's own settings (QtCore Settings in Main.qml); empty means Qt's default location.
+    Q_PROPERTY(QUrl uiSettingsLocation READ uiSettingsLocation NOTIFY uiSettingsLocationChanged)
     // A phone book is attached and enabled (it has entries or is still loading).
     Q_PROPERTY(bool phoneBookActive READ phoneBookActive NOTIFY phoneBookChanged)
 
@@ -91,6 +94,8 @@ public:
     QString sendCaptchaToken() const { return m_sendCaptchaToken; }
     QString sendCaptchaUrl() const;
     QString databaseError() const { return m_databaseError; }
+    QUrl uiSettingsLocation() const { return m_uiSettingsLocation; }
+    void setUiSettingsLocation(const QUrl &location);
 
     // Phone book (platform AddressBook, used through its invokables nameFor/hasPhoto/photoImage/entryList, its
     // "enabled" property and its changed() signal). Ownership stays with the caller.
@@ -233,6 +238,7 @@ Q_SIGNALS:
     void optionsChanged();
     void sendCaptchaChanged();
     void databaseErrorChanged();
+    void uiSettingsLocationChanged();
     // The user asked to start over after a database error.
     void dataResetRequested();
     // A send challenge was solved (ok) or rejected (error); the dialog closes or shows the error.
@@ -286,6 +292,7 @@ private:
     QString m_sendCaptchaToken;
     qint64 m_captchaCommand = -1;
     QString m_databaseError;
+    QUrl m_uiSettingsLocation;
     QString m_activeThread;
     bool m_windowActive = false;
     QHash<QString, QVariantMap> m_contacts;

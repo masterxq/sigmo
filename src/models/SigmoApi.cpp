@@ -354,6 +354,14 @@ qint64 SigmoApi::submitCaptcha(const QString &captcha)
     return m_captchaCommand;
 }
 
+void SigmoApi::setUiSettingsLocation(const QUrl &location)
+{
+    if (location == m_uiSettingsLocation)
+        return;
+    m_uiSettingsLocation = location;
+    Q_EMIT uiSettingsLocationChanged();
+}
+
 void SigmoApi::requestDataReset()
 {
     if (!m_databaseError.isEmpty()) {

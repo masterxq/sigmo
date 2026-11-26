@@ -63,6 +63,7 @@ void Application::openThread(const QString &thread)
 
 void Application::createEngine()
 {
+    qCDebug(lcApp) << "creating QML engine";
     m_engine = std::make_unique<QQmlApplicationEngine>();
     if (m_ui.prepare) {
         m_ui.prepare(*m_engine);
@@ -86,6 +87,7 @@ void Application::onVisibilityChanged()
         return;
     }
     m_visible = visible;
+    qCDebug(lcApp) << "window visible:" << visible;
     Q_EMIT windowVisibleChanged(visible);
     if (!visible) {
         m_releaseTimer.start();

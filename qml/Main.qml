@@ -28,6 +28,7 @@ Kirigami.ApplicationWindow {
 
     Core.Settings {
         id: uiSettings
+        location: Sigmo.uiSettingsLocation
         category: "ui"
         // Where the list goes when a chat is opened in wide mode: "rail", "hidden" or "full" (stay open).
         property string collapseTo: "rail"
