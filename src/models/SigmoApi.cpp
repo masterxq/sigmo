@@ -37,6 +37,13 @@ SigmoApi::SigmoApi(CoreBackend *core, QObject *parent)
     connect(m_typingTimer, &QTimer::timeout, this, &SigmoApi::expireTyping);
     if (m_core)
         connect(m_core, &CoreBackend::event, this, &SigmoApi::onEvent);
+    // The app reports start-up failures of the databases through errorOccurred("database", ...).
+    connect(this, &SigmoApi::errorOccurred, this, [this](const QString &scope, const QString &message) {
+        if (scope == QLatin1String("database") && message != m_databaseError) {
+            m_databaseError = message.isEmpty() ? QStringLiteral("?") : message;
+            Q_EMIT databaseErrorChanged();
+        }
+    });
     refresh();
 }
 
@@ -58,6 +65,11 @@ void SigmoApi::refresh()
     applyAccount(ask(QStringLiteral("account")).toObject());
     if (registered()) {
         applyProfile(ask(QStringLiteral("profile")).toObject());
+        const QJsonValue opts = ask(QStringLiteral("options"));
+        if (opts.isObject() && !opts.toObject().contains(QStringLiteral("error"))) {
+            m_options = opts.toObject().toVariantMap();
+            Q_EMIT optionsChanged();
+        }
         loadContacts();
         // The core counts unmuted threads, archived ones included; the event unread_total keeps it current.
         const QJsonValue v = ask(QStringLiteral("unread_total"));
@@ -88,6 +100,16 @@ QJsonValue SigmoApi::ask(const QString &q, QJsonObject fields) const
 void SigmoApi::onEvent(const QString &type, const QJsonObject &p)
 {
     if (type == QLatin1String("result")) {
+        const qint64 id = p.value(QStringLiteral("id")).toInteger();
+        if (id == m_captchaCommand) {
+            m_captchaCommand = -1;
+            const bool ok = p.value(QStringLiteral("ok")).toBool();
+            if (ok && !m_sendCaptchaToken.isEmpty()) {
+                m_sendCaptchaToken.clear();
+                Q_EMIT sendCaptchaChanged();
+            }
+            Q_EMIT captchaSubmitted(ok, p.value(QStringLiteral("error")).toString());
+        }
         Q_EMIT commandFinished(p.value(QStringLiteral("id")).toInteger(), p.value(QStringLiteral("ok")).toBool(),
                                p.value(QStringLiteral("error")).toString(),
                                p.value(QStringLiteral("data")).toObject().toVariantMap());
@@ -147,6 +169,19 @@ void SigmoApi::onEvent(const QString &type, const QJsonObject &p)
         }
         if (!author.isEmpty() && !m_contacts.contains(author) && author != m_aci)
             loadContacts();
+    } else if (type == QLatin1String("options")) {
+        QVariantMap o = p.toVariantMap();
+        o.remove(QStringLiteral("ev"));
+        m_options = o;
+        Q_EMIT optionsChanged();
+    } else if (type == QLatin1String("captcha_required")) {
+        // Only the send challenge comes as an event; registration uses the "registration" step.
+        if (p.value(QStringLiteral("scope")).toString() == QLatin1String("send")) {
+            m_sendCaptchaToken = p.value(QStringLiteral("token")).toString();
+            if (m_sendCaptchaToken.isEmpty())
+                m_sendCaptchaToken = QStringLiteral("-");
+            Q_EMIT sendCaptchaChanged();
+        }
     } else if (type == QLatin1String("identity_changed")) {
         Q_EMIT identityChanged(p.value(QStringLiteral("aci")).toString());
     } else if (type == QLatin1String("call_incoming")) {
@@ -281,7 +316,51 @@ void SigmoApi::handleCaptchaUrl(const QString &url)
         token = token.mid(scheme.size());
     while (token.endsWith(QLatin1Char('/')))
         token.chop(1);
+    if (registered() && !m_sendCaptchaToken.isEmpty()) {
+        submitCaptcha(token);
+        return;
+    }
     setCaptchaToken(token);
+}
+
+QString SigmoApi::sendCaptchaUrl() const
+{
+    return QStringLiteral("https://signalcaptchas.org/challenge/generate.html");
+}
+
+qint64 SigmoApi::setOptions(const QVariantMap &changes)
+{
+    QJsonObject f;
+    for (const char *key : {"read_receipts", "typing_indicators", "link_previews"}) {
+        const QString k = QString::fromLatin1(key);
+        if (changes.contains(k))
+            f.insert(k, changes.value(k).toBool());
+    }
+    return run(QStringLiteral("set_options"), f);
+}
+
+qint64 SigmoApi::submitCaptcha(const QString &captcha)
+{
+    QString value = captcha.trimmed();
+    const QString scheme = QStringLiteral("signalcaptcha://");
+    if (value.startsWith(scheme, Qt::CaseInsensitive))
+        value = value.mid(scheme.size());
+    while (value.endsWith(QLatin1Char('/')))
+        value.chop(1);
+    QJsonObject f{{QStringLiteral("captcha"), value}};
+    if (!m_sendCaptchaToken.isEmpty() && m_sendCaptchaToken != QLatin1String("-"))
+        f.insert(QStringLiteral("token"), m_sendCaptchaToken);
+    m_captchaCommand = run(QStringLiteral("submit_captcha"), f);
+    return m_captchaCommand;
+}
+
+void SigmoApi::requestDataReset()
+{
+    if (!m_databaseError.isEmpty()) {
+        m_databaseError.clear();
+        Q_EMIT databaseErrorChanged();
+    }
+    Q_EMIT dataResetRequested();
 }
 
 // ---- commands

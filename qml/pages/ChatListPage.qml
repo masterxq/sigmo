@@ -247,6 +247,21 @@ Kirigami.Page {
             }
         }
 
+        // Sending is held until a captcha is solved.
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: !page.rail && Sigmo.sendCaptchaToken.length > 0
+            position: Kirigami.InlineMessage.Position.Header
+            type: Kirigami.MessageType.Warning
+            text: i18n("Signal wants a verification before your messages can be sent.")
+            actions: [
+                Kirigami.Action {
+                    text: i18nc("@action:button", "Verify")
+                    onTriggered: applicationWindow().openCaptchaDialog()
+                }
+            ]
+        }
+
         // ---- full list
         QQC2.ScrollView {
             Layout.fillWidth: true

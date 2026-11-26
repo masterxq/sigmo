@@ -46,6 +46,14 @@ class SigmoApi : public QObject
     Q_PROPERTY(QString activeThread READ activeThread WRITE setActiveThread NOTIFY activeThreadChanged)
     // Whether the main window is visible and active. Written by the app.
     Q_PROPERTY(bool windowActive READ windowActive WRITE setWindowActive NOTIFY windowActiveChanged)
+    // Account options {read_receipts, typing_indicators, link_previews} (query "options", event "options").
+    Q_PROPERTY(QVariantMap options READ options NOTIFY optionsChanged)
+    // Token of an open captcha challenge for sending ("" if none); messages stay pending until it is solved.
+    Q_PROPERTY(QString sendCaptchaToken READ sendCaptchaToken NOTIFY sendCaptchaChanged)
+    Q_PROPERTY(QString sendCaptchaUrl READ sendCaptchaUrl CONSTANT)
+    // Last error opening the databases (errorOccurred with scope "database"); "" if none. Kept so a window
+    // opened later can still offer to start over.
+    Q_PROPERTY(QString databaseError READ databaseError NOTIFY databaseErrorChanged)
     // A phone book is attached and enabled (it has entries or is still loading).
     Q_PROPERTY(bool phoneBookActive READ phoneBookActive NOTIFY phoneBookChanged)
 
@@ -79,6 +87,10 @@ public:
     void setActiveThread(const QString &thread);
     bool windowActive() const { return m_windowActive; }
     void setWindowActive(bool active);
+    QVariantMap options() const { return m_options; }
+    QString sendCaptchaToken() const { return m_sendCaptchaToken; }
+    QString sendCaptchaUrl() const;
+    QString databaseError() const { return m_databaseError; }
 
     // Phone book (platform AddressBook, used through its invokables nameFor/hasPhoto/photoImage/entryList, its
     // "enabled" property and its changed() signal). Ownership stays with the caller.
@@ -133,6 +145,13 @@ public:
     // phone number (E.164, digits) or username; the result data carries {aci, name}
     Q_INVOKABLE qint64 lookupContact(const QString &phoneOrUsername);
     Q_INVOKABLE qint64 setVerified(const QString &aci, bool verified);
+    // changes: any of read_receipts, typing_indicators, link_previews (bool)
+    Q_INVOKABLE qint64 setOptions(const QVariantMap &changes);
+    // Solves the open send challenge with a "signalcaptcha://…" link or a bare token.
+    Q_INVOKABLE qint64 submitCaptcha(const QString &captcha);
+    // Start over after a database error: emits dataResetRequested() (the app keeps the old data aside and
+    // restarts the core) and clears databaseError.
+    Q_INVOKABLE void requestDataReset();
 
     // Queries
     Q_INVOKABLE QVariantMap thread(const QString &thread) const;
@@ -185,7 +204,8 @@ public Q_SLOTS:
     // Opens the thread (if needed) and puts the cursor into its message field, e.g. for "Reply" in a
     // notification.
     void focusComposer(const QString &thread);
-    // Accepts "signalcaptcha://<token>" (from a URL handler) or a bare token.
+    // Accepts "signalcaptcha://<token>" (from a URL handler) or a bare token. With an open send challenge on a
+    // registered account it is submitted there (submit_captcha), otherwise it fills the registration captcha.
     void handleCaptchaUrl(const QString &url);
     // Reloads account state and profile from the core.
     void refresh();
@@ -201,6 +221,13 @@ Q_SIGNALS:
     void settingsChanged();
     void activeThreadChanged();
     void windowActiveChanged();
+    void optionsChanged();
+    void sendCaptchaChanged();
+    void databaseErrorChanged();
+    // The user asked to start over after a database error.
+    void dataResetRequested();
+    // A send challenge was solved (ok) or rejected (error); the dialog closes or shows the error.
+    void captchaSubmitted(bool ok, const QString &error);
 
     void commandFinished(qint64 id, bool ok, const QString &error, const QVariantMap &data);
     void openThreadRequested(const QString &thread);
@@ -246,6 +273,10 @@ private:
     QString m_connectionError;
     int m_unreadTotal = 0;
     QVariantMap m_profile;
+    QVariantMap m_options;
+    QString m_sendCaptchaToken;
+    qint64 m_captchaCommand = -1;
+    QString m_databaseError;
     QString m_activeThread;
     bool m_windowActive = false;
     QHash<QString, QVariantMap> m_contacts;

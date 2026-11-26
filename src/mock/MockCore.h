@@ -38,6 +38,8 @@ public:
     // Emits typing started for the thread by its first other member (until a message or timeout).
     void simulateTyping(const QString &thread);
     QString selfAci() const { return m_selfAci; }
+    // Holds sending behind a captcha challenge (captcha_required scope "send") until submit_captcha.
+    void simulateSendCaptcha();
 
 private:
     struct Contact {
@@ -102,6 +104,9 @@ private:
     };
     QHash<QString, Group> m_groups;
     QJsonArray m_devices;
+    QJsonObject m_options{{QStringLiteral("read_receipts"), true}, {QStringLiteral("typing_indicators"), true},
+                          {QStringLiteral("link_previews"), false}};
+    QString m_captchaToken;
 
     qint64 m_nextId = 1;
     qint64 m_nextCommand = 1;

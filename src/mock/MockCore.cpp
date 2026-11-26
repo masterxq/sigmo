@@ -610,6 +610,13 @@ void MockCore::simulateTyping(const QString &thread)
         emitNow(u"typing"_s, {{u"thread"_s, thread}, {u"author"_s, author}, {u"started"_s, true}});
 }
 
+void MockCore::simulateSendCaptcha()
+{
+    m_captchaToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    emitNow(u"captcha_required"_s, {{u"scope"_s, u"send"_s}, {u"token"_s, m_captchaToken},
+                                    {u"options"_s, QJsonArray{u"recaptcha"_s, u"pushChallenge"_s}}});
+}
+
 void MockCore::simulateIncomingCall(const QString &thread, bool video)
 {
     emitNow(u"call_incoming"_s, {{u"thread"_s, thread}, {u"video"_s, video}});
@@ -1038,6 +1045,28 @@ qint64 MockCore::command(const QJsonObject &c)
             }
         }
         finish(id, true);
+    } else if (cmd == u"set_options"_s) {
+        bool changed = false;
+        for (const auto &key : {u"read_receipts"_s, u"typing_indicators"_s, u"link_previews"_s}) {
+            if (c.contains(key) && c.value(key) != m_options.value(key)) {
+                m_options.insert(key, c.value(key).toBool());
+                changed = true;
+            }
+        }
+        if (changed)
+            emitLater(50, u"options"_s, m_options);
+        finish(id, true, {}, m_options);
+    } else if (cmd == u"submit_captcha"_s) {
+        // Any non-empty answer is accepted, except one containing "bad".
+        const QString captcha = c.value(u"captcha"_s).toString();
+        if (m_captchaToken.isEmpty())
+            finish(id, false, u"no_challenge"_s);
+        else if (captcha.isEmpty() || captcha.contains(u"bad"_s))
+            finish(id, false, u"captcha rejected: invalid"_s);
+        else {
+            m_captchaToken.clear();
+            finish(id, true);
+        }
     } else if (cmd == u"verify_identity"_s) {
         const QString aci = c.value(u"aci"_s).toString();
         if (m_contacts.contains(aci))
@@ -1114,6 +1143,8 @@ QJsonValue MockCore::query(const QJsonObject &q)
     }
     if (name == u"profile"_s)
         return profileJson();
+    if (name == u"options"_s)
+        return m_options;
     if (name == u"group"_s) {
         const QString g = q.value(u"group"_s).toString();
         return m_groups.contains(g) ? QJsonValue(groupJson(g)) : QJsonValue(QJsonValue::Null);

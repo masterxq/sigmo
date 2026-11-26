@@ -172,7 +172,8 @@ int main(int argc, char **argv)
             : QStringList{QStringLiteral("chatlist"), QStringLiteral("chat:Mia"), QStringLiteral("menu:Wander"), QStringLiteral("reactions:Mia"),
                           QStringLiteral("details:Wander"), QStringLiteral("details:Mia"), QStringLiteral("profile"), QStringLiteral("settings"),
                           QStringLiteral("newchat"), QStringLiteral("newgroup"), QStringLiteral("devices"), QStringLiteral("calls"),
-                          QStringLiteral("archive"), QStringLiteral("safety:Mia")};
+                          QStringLiteral("archive"), QStringLiteral("safety:Mia"), QStringLiteral("captcha"),
+                          QStringLiteral("newchat:end"), QStringLiteral("dberror")};
         sizes = {QStringLiteral("415x920"), QStringLiteral("1280x800")};
     }
     const QString outDir = p.value(QStringLiteral("out"));
@@ -213,6 +214,10 @@ int main(int argc, char **argv)
             if (!arg.isEmpty() && !arg.startsWith(QLatin1String("c:")) && !arg.startsWith(QLatin1String("g:")) && name != QLatin1String("register")
                 && name != QLatin1String("newchat"))
                 arg = threadByTitle(arg);
+            if (name == QLatin1String("captcha"))
+                core.simulateSendCaptcha();
+            if (name == QLatin1String("dberror"))
+                Q_EMIT SigmoModels::api()->errorOccurred(QStringLiteral("database"), QStringLiteral("file is not a database"));
             if (name == QLatin1String("typing")) {
                 core.simulateTyping(arg);
                 QMetaObject::invokeMethod(window, "preview", Q_ARG(QVariant, QStringLiteral("chat")), Q_ARG(QVariant, arg));

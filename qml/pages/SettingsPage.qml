@@ -154,6 +154,33 @@ FormCard.FormCardPage {
         }
     }
 
+    // ---- privacy (account options of the core; synced with the other devices)
+    FormCard.FormHeader {
+        title: i18nc("@title:group", "Privacy")
+    }
+    FormCard.FormCard {
+        FormCard.FormSwitchDelegate {
+            text: i18nc("@option:check", "Read receipts")
+            description: i18n("If turned off, you will not see read receipts from others either.")
+            checked: Sigmo.options.read_receipts !== undefined ? Sigmo.options.read_receipts : true
+            onToggled: Sigmo.setOptions({ read_receipts: checked })
+        }
+        FormCard.FormDelegateSeparator {}
+        FormCard.FormSwitchDelegate {
+            text: i18nc("@option:check", "Typing indicators")
+            description: i18n("If turned off, you will not see when others are typing either.")
+            checked: Sigmo.options.typing_indicators !== undefined ? Sigmo.options.typing_indicators : true
+            onToggled: Sigmo.setOptions({ typing_indicators: checked })
+        }
+        FormCard.FormDelegateSeparator {}
+        FormCard.FormSwitchDelegate {
+            text: i18nc("@option:check", "Generate link previews")
+            description: i18n("Load previews for links you send.")
+            checked: Sigmo.options.link_previews !== undefined ? Sigmo.options.link_previews : false
+            onToggled: Sigmo.setOptions({ link_previews: checked })
+        }
+    }
+
     // ---- contacts
     FormCard.FormHeader {
         title: i18nc("@title:group", "Contacts")

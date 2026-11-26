@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Layouts
 import QtCore as Core
 import org.kde.kirigami as Kirigami
 import org.sigmo.models
@@ -45,7 +46,6 @@ Kirigami.ApplicationWindow {
 
     onWideChanged: if (!wide && Sigmo.registered && pageStack.depth > 1) pageStack.currentIndex = pageStack.depth - 1
 
-    Component.onCompleted: resetStack()
     onActiveChanged: Sigmo.windowActive = active && visible
     onVisibleChanged: Sigmo.windowActive = active && visible
 
@@ -70,7 +70,109 @@ Kirigami.ApplicationWindow {
             callDialog.open();
         }
         function onErrorOccurred(scope, message) {
-            root.showPassiveNotification(message, "long");
+            // Database errors get their own dialog (Sigmo.databaseError).
+            if (scope !== "database")
+                root.showPassiveNotification(message, "long");
+        }
+        function onDatabaseErrorChanged() {
+            if (Sigmo.databaseError.length > 0)
+                databaseDialog.open();
+            else
+                databaseDialog.close();
+        }
+        function onSendCaptchaChanged() {
+            if (Sigmo.sendCaptchaToken.length > 0)
+                root.openCaptchaDialog();
+            else
+                captchaDialog.close();
+        }
+        function onCaptchaSubmitted(ok, error) {
+            captchaDialog.busy = false;
+            if (!ok)
+                captchaDialog.error = error.startsWith("captcha rejected") ? i18n("The verification was not accepted. Please try again.")
+                                                                           : error;
+        }
+    }
+    Component.onCompleted: {
+        resetStack();
+        if (Sigmo.databaseError.length > 0)
+            databaseDialog.open();
+        if (Sigmo.sendCaptchaToken.length > 0)
+            openCaptchaDialog();
+    }
+
+    function openCaptchaDialog() {
+        captchaDialog.error = "";
+        captchaDialog.busy = false;
+        captchaField.text = "";
+        captchaDialog.open();
+    }
+
+    // The message database could not be opened; offer to start over (old data is kept by the app).
+    Kirigami.PromptDialog {
+        id: databaseDialog
+        title: i18nc("@title:dialog", "Messages cannot be opened")
+        subtitle: i18n("Sigmo could not open its data: %1\n\nYou can start over. The old data is kept as a backup and is not deleted. Afterwards this device has to be linked or registered again.",
+                       Sigmo.databaseError)
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                text: i18nc("@action:button", "Start over")
+                icon.name: "edit-reset"
+                onTriggered: {
+                    databaseDialog.close();
+                    Sigmo.requestDataReset();
+                }
+            }
+        ]
+    }
+
+    // Signal asks for a captcha before it accepts more messages.
+    Kirigami.Dialog {
+        id: captchaDialog
+        property string error
+        property bool busy: false
+        title: i18nc("@title:dialog", "Verification needed")
+        padding: Kirigami.Units.largeSpacing
+        preferredWidth: Math.min(root.width - Kirigami.Units.gridUnit * 2, Kirigami.Units.gridUnit * 24)
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                text: i18nc("@action:button", "Send")
+                icon.name: "dialog-ok"
+                enabled: captchaField.text.trim().length > 0 && !captchaDialog.busy
+                onTriggered: {
+                    captchaDialog.error = "";
+                    captchaDialog.busy = true;
+                    Sigmo.submitCaptcha(captchaField.text);
+                }
+            }
+        ]
+        ColumnLayout {
+            spacing: Kirigami.Units.largeSpacing
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: i18n("Signal holds your messages until you solve a short check. Open the check in the browser; when it is done, the browser opens Sigmo or shows a link starting with \"signalcaptcha://\". Paste that link here if Sigmo did not continue by itself.")
+            }
+            QQC2.Button {
+                Layout.alignment: Qt.AlignHCenter
+                icon.name: "internet-web-browser"
+                text: i18nc("@action:button", "Open check in browser")
+                onClicked: Qt.openUrlExternally(Sigmo.sendCaptchaUrl)
+            }
+            QQC2.TextField {
+                id: captchaField
+                Layout.fillWidth: true
+                placeholderText: "signalcaptcha://…"
+                inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhUrlCharactersOnly
+            }
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: captchaDialog.error.length > 0
+                type: Kirigami.MessageType.Error
+                text: captchaDialog.error
+            }
         }
     }
 
@@ -200,6 +302,8 @@ Kirigami.ApplicationWindow {
         if (chatPage)
             chatPage.closePopups();
         callDialog.close();
+        captchaDialog.close();
+        databaseDialog.close();
         pageStack.layers.clear();
         if (!Sigmo.registered)
             resetStack();
@@ -256,6 +360,12 @@ Kirigami.ApplicationWindow {
             return true;
         case "safety":
             openLayer("pages/SafetyNumberPage.qml", { aci: Sigmo.aciOfThread(arg) });
+            return true;
+        case "captcha":
+            openCaptchaDialog();
+            return true;
+        case "dberror":
+            databaseDialog.open();
             return true;
         case "incoming-call":
             callDialog.thread = arg;
