@@ -62,9 +62,10 @@ MockCore::MockCore(StartState start, QObject *parent)
 
 MockCore::~MockCore() = default;
 
-void MockCore::shutdown()
+bool MockCore::shutdown()
 {
     m_simTimer->stop();
+    return true;
 }
 
 void MockCore::setSimulation(bool enabled)

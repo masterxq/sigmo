@@ -22,8 +22,10 @@ public:
     // Synchronous read-only query {"q": ...}; answers from the local database without network access.
     virtual QJsonValue query(const QJsonObject &q) = 0;
 
-    // Stops the core; pending outgoing messages stay queued in the database.
-    virtual void shutdown() = 0;
+    // Stops the core; pending outgoing messages stay queued in the database. No events follow. Returns true when
+    // the core has ended and nothing writes into its data any more; false when it did not end in time (calling
+    // again waits once more).
+    virtual bool shutdown() = 0;
 
 Q_SIGNALS:
     // type is the "ev" field, payload the full event object.

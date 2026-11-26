@@ -76,8 +76,11 @@ RustCore::~RustCore()
 
 QString RustCore::start(const QString &dataDir, const QString &dbKey)
 {
-    if (m_handle) {
+    if (m_handle && !m_stopping) {
         return {};
+    }
+    if (m_handle && !shutdown()) {
+        return u"core_running: the previous core has not ended yet"_s;
     }
     const QByteArray dir = dataDir.toUtf8();
     const QByteArray key = dbKey.toUtf8();
@@ -95,12 +98,12 @@ QString RustCore::start(const QString &dataDir, const QString &dbKey)
 
 bool RustCore::isRunning() const
 {
-    return bool(m_handle);
+    return m_handle && !m_stopping;
 }
 
 qint64 RustCore::command(const QJsonObject &cmd)
 {
-    if (!m_handle) {
+    if (!isRunning()) {
         // Every command gets its result, also without a core (key or database error, during a restart). The ids
         // are far above the core's own, so they cannot be mistaken for one of its results.
         const qint64 id = m_localId++;
@@ -124,7 +127,7 @@ qint64 RustCore::command(const QJsonObject &cmd)
 
 QJsonValue RustCore::query(const QJsonObject &q)
 {
-    if (!m_handle) {
+    if (!isRunning()) {
         return {};
     }
     const QByteArray json = toJson(q);
@@ -152,12 +155,19 @@ QJsonValue RustCore::query(const QJsonObject &q)
     return value;
 }
 
-void RustCore::shutdown()
+bool RustCore::shutdown()
 {
-    if (m_handle) {
-        m_handle->core->shutdown();
-        m_handle.reset();
+    if (!m_handle) {
+        return true;
     }
+    if (!m_handle->core->shutdown()) {
+        qCWarning(lcCore) << "core did not stop in time";
+        m_stopping = true;
+        return false;
+    }
+    m_handle.reset();
+    m_stopping = false;
+    return true;
 }
 
 void RustCore::handleEvent(const QByteArray &json)

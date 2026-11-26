@@ -41,8 +41,9 @@ public:
     void start();
     // Reads the key again after keyFailed(). No-op in any other state.
     void retryKey();
-    // Starts over after databaseFailed(): stops the core, moves the data directory aside (never deletes it) and
-    // starts with an empty one.
+    // Starts over after databaseFailed(): stops the core, moves the data directory aside (never deletes it, the
+    // name is "<dataDir>.backup-<time>[-n]") and starts with an empty one. When the core does not stop or the
+    // directory cannot be moved, nothing else happens and databaseFailed() tells why.
     void resetData();
 
 Q_SIGNALS:
@@ -58,6 +59,7 @@ private:
     void onKey(const QString &key);
     void onKeyFailed(const QString &message);
     void setState(State state);
+    QString backupPath() const;
 
     QString m_dataDir;
     bool m_useKeychain;

@@ -138,8 +138,9 @@ public:
         queries.append(q);
         return queryReply;
     }
-    void shutdown() override
+    bool shutdown() override
     {
+        return true;
     }
     void emitEvent(const QString &type, QJsonObject payload = {})
     {

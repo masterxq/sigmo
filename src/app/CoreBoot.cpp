@@ -3,9 +3,16 @@
 
 #include "bridge/DatabaseKey.h"
 
+#include <KLocalizedString>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QLoggingCategory>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
 
 Q_LOGGING_CATEGORY(lcBoot, "sigmo.boot")
 
@@ -102,18 +109,38 @@ void CoreBoot::onKeyFailed(const QString &message)
     Q_EMIT attemptFinished();
 }
 
+QString CoreBoot::backupPath() const
+{
+    const QString base = m_dataDir + u".backup-"_s + QDateTime::currentDateTime().toString(u"yyyyMMdd-HHmmss"_s);
+    QString path = base;
+    for (int n = 2; QFileInfo::exists(path); ++n) {
+        path = base + u'-' + QString::number(n);
+    }
+    return path;
+}
+
 void CoreBoot::resetData()
 {
     if (m_state != State::DatabaseFailed) {
         return;
     }
-    if (m_core.shutdown) {
-        m_core.shutdown();
+    const auto refuse = [this](const QString &message) {
+        qCWarning(lcBoot) << "data reset refused:" << message;
+        Q_EMIT databaseFailed(message);
+        Q_EMIT attemptFinished();
+    };
+    // Nothing may write into the directory while it is moved, and nothing may come up in the old one afterwards.
+    if (m_core.shutdown && !m_core.shutdown()) {
+        refuse(i18n("Sigmo is still closing the old data. Please try again in a moment."));
+        return;
     }
-    const QString backup = m_dataDir + u".backup-"_s + QDateTime::currentDateTime().toString(u"yyyyMMdd-HHmmss"_s);
-    if (QDir(m_dataDir).exists() && !QDir().rename(m_dataDir, backup)) {
-        qCWarning(lcBoot) << "could not move" << m_dataDir << "aside";
-    } else {
+    if (QFileInfo::exists(m_dataDir)) {
+        const QString backup = backupPath();
+        if (::rename(QFile::encodeName(m_dataDir).constData(), QFile::encodeName(backup).constData()) != 0) {
+            const QString reason = QString::fromLocal8Bit(strerror(errno));
+            refuse(i18n("The old data could not be moved aside to %1: %2", backup, reason));
+            return;
+        }
         qCInfo(lcBoot) << "data reset, old data kept in" << backup;
     }
     loadKey();

@@ -219,6 +219,90 @@ private Q_SLOTS:
         boot.retryKey();
         QCOMPARE(core.keys.size(), 1);
     }
+
+    // Starting over twice within a second keeps both old directories, each under its own name.
+    void resetKeepsEveryBackup()
+    {
+        QTemporaryDir tmp;
+        const QString dir = tmp.filePath(u"sigmo"_s);
+        FakeCore core;
+        core.error = u"file is not a database"_s;
+        CoreBoot boot(dir, false, core.hooks());
+        QSignalSpy db(&boot, &CoreBoot::databaseFailed);
+        boot.start();
+        QTRY_COMPARE(db.count(), 1);
+        writeFile(dir + u"/sigmo.db"_s, "first");
+
+        boot.resetData();
+        QTRY_COMPARE(db.count(), 2);
+        QCOMPARE(core.shutdowns, 1);
+        QCOMPARE(core.keys.size(), 2);
+        writeFile(dir + u"/sigmo.db"_s, "second");
+        boot.resetData();
+        QTRY_COMPARE(db.count(), 3);
+        QCOMPARE(core.keys.size(), 3);
+
+        const QStringList backups = QDir(tmp.path()).entryList({u"sigmo.backup-*"_s}, QDir::Dirs);
+        QCOMPARE(backups.size(), 2);
+        QStringList contents;
+        for (const QString &b : backups) {
+            QFile f(tmp.filePath(b + u"/sigmo.db"_s));
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            contents << QString::fromLatin1(f.readAll());
+        }
+        contents.sort();
+        QCOMPARE(contents, (QStringList{u"first"_s, u"second"_s}));
+        // The fresh directory got a fresh key, not one of the old ones.
+        QVERIFY(QFile::exists(dir + u"/database.key"_s));
+    }
+
+    // The directory cannot be moved: no silent start in the old one, the error says why.
+    void resetMoveFails()
+    {
+        if (::geteuid() == 0)
+            QSKIP("root ignores directory permissions");
+        QTemporaryDir tmp;
+        const QString parent = tmp.filePath(u"home"_s);
+        const QString dir = parent + u"/sigmo"_s;
+        FakeCore core;
+        core.error = u"file is not a database"_s;
+        CoreBoot boot(dir, false, core.hooks());
+        QSignalSpy db(&boot, &CoreBoot::databaseFailed);
+        boot.start();
+        QTRY_COMPARE(db.count(), 1);
+        QFile::setPermissions(parent, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        boot.resetData();
+        QFile::setPermissions(parent, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        QTRY_COMPARE(db.count(), 2);
+        QVERIFY2(db.last().first().toString().contains(u"moved aside"_s), qPrintable(db.last().first().toString()));
+        QCOMPARE(core.keys.size(), 1);
+        QCOMPARE(boot.state(), CoreBoot::State::DatabaseFailed);
+        QVERIFY(QFile::exists(dir + u"/database.key"_s));
+    }
+
+    // The core does not end in time: the directory stays where it is.
+    void resetWhileCoreRuns()
+    {
+        QTemporaryDir tmp;
+        const QString dir = tmp.filePath(u"sigmo"_s);
+        FakeCore core;
+        core.error = u"file is not a database"_s;
+        core.stops = false;
+        CoreBoot boot(dir, false, core.hooks());
+        QSignalSpy db(&boot, &CoreBoot::databaseFailed);
+        boot.start();
+        QTRY_COMPARE(db.count(), 1);
+        boot.resetData();
+        QTRY_COMPARE(db.count(), 2);
+        QCOMPARE(core.shutdowns, 1);
+        QCOMPARE(core.keys.size(), 1);
+        QVERIFY(QDir(tmp.path()).entryList({u"sigmo.backup-*"_s}, QDir::Dirs).isEmpty());
+        // Once it has ended, starting over works.
+        core.stops = true;
+        boot.resetData();
+        QTRY_COMPARE(core.keys.size(), 2);
+        QCOMPARE(QDir(tmp.path()).entryList({u"sigmo.backup-*"_s}, QDir::Dirs).size(), 1);
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCoreBoot)

@@ -246,8 +246,7 @@ int main(int argc, char *argv[])
                                        return rustCore->start(dir, key);
                                    },
                                    [rustCore] {
-                                       rustCore->shutdown();
-                                       return true;
+                                       return rustCore->shutdown();
                                    }},
                                   &qapp);
         // Errors are queued so that a window opened by the first attempt is loaded before the dialog is asked for.

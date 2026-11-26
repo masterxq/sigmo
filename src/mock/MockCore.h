@@ -28,7 +28,7 @@ public:
 
     qint64 command(const QJsonObject &cmd) override;
     QJsonValue query(const QJsonObject &q) override;
-    void shutdown() override;
+    bool shutdown() override;
 
     // Incoming messages and typing every few seconds (off by default for stable screenshots).
     void setSimulation(bool enabled);
