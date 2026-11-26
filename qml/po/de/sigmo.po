@@ -1,0 +1,1498 @@
+# German translation of Sigmo.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: sigmo\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-11-26 11:05+0100\n"
+"PO-Revision-Date: 2026-11-26 12:00+0100\n"
+"Last-Translator: Sigmo contributors\n"
+"Language-Team: German\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, kde-format
+msgctxt "@title:window"
+msgid "Attach files"
+msgstr "Dateien anhängen"
+
+#, kde-format
+msgctxt "@info"
+msgid "Edit message"
+msgstr "Nachricht bearbeiten"
+
+#, kde-format
+msgctxt "reply to yourself"
+msgid "yourself"
+msgstr "dich selbst"
+
+#, kde-format
+msgctxt "@info %1 is a name"
+msgid "Reply to %1"
+msgstr "Antwort an %1"
+
+#, kde-format
+msgid "Attachment"
+msgstr "Anhang"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Cancel"
+msgstr "Abbrechen"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Attach"
+msgstr "Anhängen"
+
+#, kde-format
+msgctxt "@info:placeholder"
+msgid "Message"
+msgstr "Nachricht"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Save"
+msgstr "Speichern"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Send"
+msgstr "Senden"
+
+#, kde-format
+msgctxt "someone changed something"
+msgid "Someone"
+msgstr "Jemand"
+
+#, kde-format
+msgid "%1 created the group."
+msgstr "%1 hat die Gruppe erstellt."
+
+#, kde-format
+msgid "%1 updated the group."
+msgstr "%1 hat die Gruppe aktualisiert."
+
+#, kde-format
+msgid "%1 changed the group name to \"%2\"."
+msgstr "%1 hat den Gruppennamen in „%2“ geändert."
+
+#, kde-format
+msgid "%1 changed the group name."
+msgstr "%1 hat den Gruppennamen geändert."
+
+#, kde-format
+msgid "%1 changed the group description."
+msgstr "%1 hat die Gruppenbeschreibung geändert."
+
+#, kde-format
+msgid "%1 changed the group picture."
+msgstr "%1 hat das Gruppenbild geändert."
+
+#, kde-format
+msgid "%1 added %2."
+msgstr "%1 hat %2 hinzugefügt."
+
+#, kde-format
+msgid "%1 removed %2."
+msgstr "%1 hat %2 entfernt."
+
+#, kde-format
+msgid "%1 joined the group."
+msgstr "%1 ist der Gruppe beigetreten."
+
+#, kde-format
+msgid "%1 left the group."
+msgstr "%1 hat die Gruppe verlassen."
+
+#, kde-format
+msgid "%1 turned off disappearing messages."
+msgstr "%1 hat verschwindende Nachrichten ausgeschaltet."
+
+#, kde-format
+msgid "%1 day"
+msgid_plural "%1 days"
+msgstr[0] "%1 Tag"
+msgstr[1] "%1 Tage"
+
+#, kde-format
+msgid "%1 hour"
+msgid_plural "%1 hours"
+msgstr[0] "%1 Stunde"
+msgstr[1] "%1 Stunden"
+
+#, kde-format
+msgid "%1 minute"
+msgid_plural "%1 minutes"
+msgstr[0] "%1 Minute"
+msgstr[1] "%1 Minuten"
+
+#, kde-format
+msgid "%1 second"
+msgid_plural "%1 seconds"
+msgstr[0] "%1 Sekunde"
+msgstr[1] "%1 Sekunden"
+
+#, kde-format
+msgid "%1 set disappearing messages to %2."
+msgstr "%1 hat verschwindende Nachrichten auf %2 gestellt."
+
+#, kde-format
+msgid "The safety number with %1 has changed."
+msgstr "Die Sicherheitsnummer mit %1 hat sich geändert."
+
+#, kde-format
+msgid "%1 changed their profile."
+msgstr "%1 hat das Profil geändert."
+
+#, kde-format
+msgid "Chat settings were changed."
+msgstr "Die Chat-Einstellungen wurden geändert."
+
+#, kde-format
+msgctxt "subject of a group change"
+msgid "You"
+msgstr "Du"
+
+#, kde-format
+msgctxt "quote author"
+msgid "You"
+msgstr "Du"
+
+#, kde-format
+msgid "File"
+msgstr "Datei"
+
+#, kde-format
+msgid "You deleted this message."
+msgstr "Du hast diese Nachricht gelöscht."
+
+#, kde-format
+msgid "This message was deleted."
+msgstr "Diese Nachricht wurde gelöscht."
+
+#, kde-format
+msgctxt "message was edited"
+msgid "edited"
+msgstr "bearbeitet"
+
+#, kde-format
+msgid "Note to Self"
+msgstr "Notiz an mich"
+
+#, kde-format
+msgctxt "%1 is a name"
+msgid "%1 is typing…"
+msgstr "%1 schreibt…"
+
+#, kde-format
+msgid "typing…"
+msgstr "schreibt…"
+
+#, kde-format
+msgid "Blocked"
+msgstr "Blockiert"
+
+#, kde-format
+msgctxt "chat list, unsent text"
+msgid "Draft:"
+msgstr "Entwurf:"
+
+#, kde-format
+msgctxt "@title:window"
+msgid "Sigmo"
+msgstr "Sigmo"
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Incoming video call"
+msgstr "Eingehender Videoanruf"
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Incoming call"
+msgstr "Eingehender Anruf"
+
+#, kde-format
+msgid "%1 is calling. Calls are not supported in Sigmo yet, they will come in a later version. Please answer on another device."
+msgstr "%1 ruft an. Anrufe werden in Sigmo noch nicht unterstützt, sie kommen in einer späteren Version. Bitte nimm den Anruf auf einem anderen Gerät an."
+
+#, kde-format
+msgctxt "@title"
+msgid "Group details"
+msgstr "Gruppendetails"
+
+#, kde-format
+msgctxt "@title"
+msgid "Chat details"
+msgstr "Chatdetails"
+
+#, kde-format
+msgid "Calls are not available yet. They will come in a later version."
+msgstr "Anrufe sind noch nicht verfügbar. Sie kommen in einer späteren Version."
+
+#, kde-format
+msgctxt "@title:window"
+msgid "Choose group picture"
+msgstr "Gruppenbild wählen"
+
+#, kde-format
+msgid "Images (*.png *.jpg *.jpeg *.webp)"
+msgstr "Bilder (*.png *.jpg *.jpeg *.webp)"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Change picture"
+msgstr "Bild ändern"
+
+#, kde-format
+msgid "Group with %1 member"
+msgid_plural "Group with %1 members"
+msgstr[0] "Gruppe mit %1 Mitglied"
+msgstr[1] "Gruppe mit %1 Mitgliedern"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Call"
+msgstr "Anruf"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Video"
+msgstr "Video"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Unmute"
+msgstr "Stummschaltung aufheben"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Mute"
+msgstr "Stummschalten"
+
+#, kde-format
+msgid "Calls are coming later"
+msgstr "Anrufe kommen später"
+
+#, kde-format
+msgctxt "@title:group"
+msgid "Group"
+msgstr "Gruppe"
+
+#, kde-format
+msgctxt "@action"
+msgid "Edit name and description"
+msgstr "Name und Beschreibung bearbeiten"
+
+#, kde-format
+msgctxt "@action"
+msgid "Invite link"
+msgstr "Einladungslink"
+
+#, kde-format
+msgid "Tap to copy. Anyone with the link can ask to join."
+msgstr "Tippen zum Kopieren. Wer den Link hat, kann den Beitritt anfragen."
+
+#, kde-format
+msgid "No invite link"
+msgstr "Kein Einladungslink"
+
+#, kde-format
+msgid "Invite link copied"
+msgstr "Einladungslink kopiert"
+
+#, kde-format
+msgctxt "@title:group"
+msgid "%1 member"
+msgid_plural "%1 members"
+msgstr[0] "%1 Mitglied"
+msgstr[1] "%1 Mitglieder"
+
+#, kde-format
+msgctxt "@action"
+msgid "Add members"
+msgstr "Mitglieder hinzufügen"
+
+#, kde-format
+msgctxt "group role"
+msgid "Admin"
+msgstr "Admin"
+
+#, kde-format
+msgctxt "@title:group"
+msgid "Security"
+msgstr "Sicherheit"
+
+#, kde-format
+msgctxt "@action"
+msgid "View safety number"
+msgstr "Sicherheitsnummer anzeigen"
+
+#, kde-format
+msgctxt "@title:group"
+msgid "Chat"
+msgstr "Chat"
+
+#, kde-format
+msgctxt "@action"
+msgid "Unarchive chat"
+msgstr "Chat aus dem Archiv holen"
+
+#, kde-format
+msgctxt "@action"
+msgid "Archive chat"
+msgstr "Chat archivieren"
+
+#, kde-format
+msgctxt "@action"
+msgid "Unblock"
+msgstr "Blockierung aufheben"
+
+#, kde-format
+msgctxt "@action"
+msgid "Block group"
+msgstr "Gruppe blockieren"
+
+#, kde-format
+msgctxt "@action"
+msgid "Block contact"
+msgstr "Kontakt blockieren"
+
+#, kde-format
+msgctxt "@action"
+msgid "Leave group"
+msgstr "Gruppe verlassen"
+
+#, kde-format
+msgctxt "@action"
+msgid "Delete chat history"
+msgstr "Chatverlauf löschen"
+
+#, kde-format
+msgctxt "@action"
+msgid "Choose picture…"
+msgstr "Bild wählen…"
+
+#, kde-format
+msgctxt "@action"
+msgid "Remove picture"
+msgstr "Bild entfernen"
+
+#, kde-format
+msgctxt "@title"
+msgid "Mute notifications"
+msgstr "Benachrichtigungen stummschalten"
+
+#, kde-format
+msgctxt "@action"
+msgid "Unmute"
+msgstr "Stummschaltung aufheben"
+
+#, kde-format
+msgctxt "@action"
+msgid "For 1 hour"
+msgstr "Für 1 Stunde"
+
+#, kde-format
+msgctxt "@action"
+msgid "For 8 hours"
+msgstr "Für 8 Stunden"
+
+#, kde-format
+msgctxt "@action"
+msgid "For 1 day"
+msgstr "Für 1 Tag"
+
+#, kde-format
+msgctxt "@action"
+msgid "For 1 week"
+msgstr "Für 1 Woche"
+
+#, kde-format
+msgctxt "@action"
+msgid "Always"
+msgstr "Immer"
+
+#, kde-format
+msgctxt "@action"
+msgid "Send message"
+msgstr "Nachricht senden"
+
+#, kde-format
+msgctxt "@action"
+msgid "Revoke invitation"
+msgstr "Einladung zurückziehen"
+
+#, kde-format
+msgctxt "@action"
+msgid "Remove from group"
+msgstr "Aus der Gruppe entfernen"
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Edit group"
+msgstr "Gruppe bearbeiten"
+
+#, kde-format
+msgctxt "@info:placeholder"
+msgid "Group name"
+msgstr "Gruppenname"
+
+#, kde-format
+msgctxt "@info:placeholder"
+msgid "Description (optional)"
+msgstr "Beschreibung (optional)"
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Leave group?"
+msgstr "Gruppe verlassen?"
+
+#, kde-format
+msgid "You will no longer receive messages from this group."
+msgstr "Du erhältst keine Nachrichten mehr aus dieser Gruppe."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Leave"
+msgstr "Verlassen"
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Block group?"
+msgstr "Gruppe blockieren?"
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Block %1?"
+msgstr "%1 blockieren?"
+
+#, kde-format
+msgid "You will leave the group and no longer receive its messages or invitations."
+msgstr "Du verlässt die Gruppe und erhältst keine Nachrichten oder Einladungen mehr von ihr."
+
+#, kde-format
+msgid "Blocked people cannot call you or send you messages."
+msgstr "Blockierte Personen können dich nicht anrufen und dir keine Nachrichten senden."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Block"
+msgstr "Blockieren"
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Delete chat history?"
+msgstr "Chatverlauf löschen?"
+
+#, kde-format
+msgid "All messages of this chat will be deleted from this device."
+msgstr "Alle Nachrichten dieses Chats werden von diesem Gerät gelöscht."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Delete"
+msgstr "Löschen"
+
+#, kde-format
+msgctxt "@title"
+msgid "Archived chats"
+msgstr "Archivierte Chats"
+
+#, kde-format
+msgctxt "@title"
+msgid "Chats"
+msgstr "Chats"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Back"
+msgstr "Zurück"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Profile"
+msgstr "Profil"
+
+#, kde-format
+msgctxt "@title"
+msgid "Calls"
+msgstr "Anrufe"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Close search"
+msgstr "Suche schließen"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Search"
+msgstr "Suchen"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Collapse list"
+msgstr "Liste einklappen"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "More"
+msgstr "Mehr"
+
+#, kde-format
+msgctxt "@action"
+msgid "New group"
+msgstr "Neue Gruppe"
+
+#, kde-format
+msgctxt "@action"
+msgid "Back to chats"
+msgstr "Zurück zu den Chats"
+
+#, kde-format
+msgctxt "@action"
+msgid "Archived chats (%1)"
+msgstr "Archivierte Chats (%1)"
+
+#, kde-format
+msgctxt "@action"
+msgid "Linked devices"
+msgstr "Gekoppelte Geräte"
+
+#, kde-format
+msgctxt "@action"
+msgid "Settings"
+msgstr "Einstellungen"
+
+#, kde-format
+msgctxt "@action"
+msgid "Mark as read"
+msgstr "Als gelesen markieren"
+
+#, kde-format
+msgctxt "@action"
+msgid "Mute"
+msgstr "Stummschalten"
+
+#, kde-format
+msgctxt "@action"
+msgid "Unarchive"
+msgstr "Aus dem Archiv holen"
+
+#, kde-format
+msgctxt "@action"
+msgid "Archive"
+msgstr "Archivieren"
+
+#, kde-format
+msgctxt "@action"
+msgid "Delete chat…"
+msgstr "Chat löschen…"
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Delete chat?"
+msgstr "Chat löschen?"
+
+#, kde-format
+msgid "The history of this chat will be deleted from this device. Other devices are not affected."
+msgstr "Der Verlauf dieses Chats wird von diesem Gerät gelöscht. Andere Geräte sind nicht betroffen."
+
+#, kde-format
+msgid "Connecting…"
+msgstr "Verbinde…"
+
+#, kde-format
+msgid "Fetching messages…"
+msgstr "Nachrichten werden abgerufen…"
+
+#, kde-format
+msgid "Offline: %1"
+msgstr "Offline: %1"
+
+#, kde-format
+msgid "Offline. Messages will be sent when the connection is back."
+msgstr "Offline. Nachrichten werden gesendet, sobald die Verbindung wieder steht."
+
+#, kde-format
+msgid "No matches"
+msgstr "Keine Treffer"
+
+#, kde-format
+msgid "No archived chats"
+msgstr "Keine archivierten Chats"
+
+#, kde-format
+msgid "No chats yet"
+msgstr "Noch keine Chats"
+
+#, kde-format
+msgid "Start a conversation with the pencil button."
+msgstr "Starte eine Unterhaltung mit dem Stift-Knopf."
+
+#, kde-format
+msgid "Voice and video calls are not supported yet. Missed calls appear in the chat, and you can answer calls on your phone."
+msgstr "Sprach- und Videoanrufe werden noch nicht unterstützt. Verpasste Anrufe erscheinen im Chat, annehmen kannst du sie auf deinem Telefon."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Show chat list"
+msgstr "Chatliste zeigen"
+
+#, kde-format
+msgctxt "@action:intoolbar"
+msgid "Chats"
+msgstr "Chats"
+
+#, kde-format
+msgctxt "@action:intoolbar"
+msgid "Calls"
+msgstr "Anrufe"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "New chat"
+msgstr "Neuer Chat"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Hide chat list"
+msgstr "Chatliste ausblenden"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Chat details"
+msgstr "Chatdetails"
+
+#, kde-format
+msgid "%1 people are typing…"
+msgstr "%1 Personen schreiben…"
+
+#, kde-format
+msgid "%1 member"
+msgid_plural "%1 members"
+msgstr[0] "%1 Mitglied"
+msgstr[1] "%1 Mitglieder"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Voice call (coming later)"
+msgstr "Sprachanruf (kommt später)"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Video call (coming later)"
+msgstr "Videoanruf (kommt später)"
+
+#, kde-format
+msgid "Notes to yourself"
+msgstr "Notizen an dich selbst"
+
+#, kde-format
+msgid "No messages yet"
+msgstr "Noch keine Nachrichten"
+
+#, kde-format
+msgid "Messages here are synced to your linked devices."
+msgstr "Nachrichten hier werden mit deinen gekoppelten Geräten abgeglichen."
+
+#, kde-format
+msgid "Say hello!"
+msgstr "Sag Hallo!"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Jump to newest"
+msgstr "Zur neuesten Nachricht"
+
+#, kde-format
+msgid "You are no longer a member of this group."
+msgstr "Du bist kein Mitglied dieser Gruppe mehr."
+
+#, kde-format
+msgid "You blocked this chat. You will not receive messages until you unblock it."
+msgstr "Du hast diesen Chat blockiert. Du erhältst keine Nachrichten, bis du die Blockierung aufhebst."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Unblock"
+msgstr "Blockierung aufheben"
+
+#, kde-format
+msgid "The original message is no longer available."
+msgstr "Die ursprüngliche Nachricht ist nicht mehr verfügbar."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "More reactions"
+msgstr "Weitere Reaktionen"
+
+#, kde-format
+msgctxt "@action"
+msgid "Reply"
+msgstr "Antworten"
+
+#, kde-format
+msgctxt "@action"
+msgid "Edit"
+msgstr "Bearbeiten"
+
+#, kde-format
+msgctxt "@action"
+msgid "Copy text"
+msgstr "Text kopieren"
+
+#, kde-format
+msgid "Copied"
+msgstr "Kopiert"
+
+#, kde-format
+msgctxt "@action"
+msgid "Delete for me"
+msgstr "Für mich löschen"
+
+#, kde-format
+msgctxt "@action"
+msgid "Delete for everyone"
+msgstr "Für alle löschen"
+
+#, kde-format
+msgctxt "@action"
+msgid "Info"
+msgstr "Info"
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Delete for everyone?"
+msgstr "Für alle löschen?"
+
+#, kde-format
+msgid "The message will be deleted for all recipients who use an up-to-date Signal app."
+msgstr "Die Nachricht wird für alle Empfänger gelöscht, die eine aktuelle Signal-App verwenden."
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Message details"
+msgstr "Nachrichtendetails"
+
+#, kde-format
+msgid "Sent:"
+msgstr "Gesendet:"
+
+#, kde-format
+msgid "From:"
+msgstr "Von:"
+
+#, kde-format
+msgid "Received:"
+msgstr "Empfangen:"
+
+#, kde-format
+msgid "Status:"
+msgstr "Status:"
+
+#, kde-format
+msgid "Sending"
+msgstr "Wird gesendet"
+
+#, kde-format
+msgid "Sent"
+msgstr "Gesendet"
+
+#, kde-format
+msgid "Delivered"
+msgstr "Zugestellt"
+
+#, kde-format
+msgid "Read"
+msgstr "Gelesen"
+
+#, kde-format
+msgid "Not sent"
+msgstr "Nicht gesendet"
+
+#, kde-format
+msgid "Edited:"
+msgstr "Bearbeitet:"
+
+#, kde-format
+msgid "Yes"
+msgstr "Ja"
+
+#, kde-format
+msgctxt "@title"
+msgid "Image"
+msgstr "Bild"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Open with…"
+msgstr "Öffnen mit…"
+
+#, kde-format
+msgctxt "@title"
+msgid "Link to your phone"
+msgstr "Mit deinem Telefon koppeln"
+
+#, kde-format
+msgid "Give this device a name. It is shown in the list of linked devices on your phone."
+msgstr "Gib diesem Gerät einen Namen. Er erscheint auf deinem Telefon in der Liste der gekoppelten Geräte."
+
+#, kde-format
+msgctxt "default device name"
+msgid "Sigmo on Linux phone"
+msgstr "Sigmo auf Linux-Telefon"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Show QR code"
+msgstr "QR-Code anzeigen"
+
+#, kde-format
+msgid "Scan this code with Signal on your phone"
+msgstr "Scanne diesen Code mit Signal auf deinem Telefon"
+
+#, kde-format
+msgid "On your phone, open Signal, tap your profile picture, then <b>Linked devices</b> and <b>Link a new device</b>. Your messages will appear here after linking."
+msgstr "Öffne Signal auf deinem Telefon, tippe auf dein Profilbild, dann auf <b>Gekoppelte Geräte</b> und <b>Neues Gerät koppeln</b>. Nach dem Koppeln erscheinen deine Nachrichten hier."
+
+#, kde-format
+msgid "Waiting for your phone…"
+msgstr "Warte auf dein Telefon…"
+
+#, kde-format
+msgid "Preparing…"
+msgstr "Wird vorbereitet…"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "New code"
+msgstr "Neuer Code"
+
+#, kde-format
+msgctxt "@title"
+msgid "Linked devices"
+msgstr "Gekoppelte Geräte"
+
+#, kde-format
+msgid "Devices that can read and send messages with your account."
+msgstr "Geräte, die mit deinem Konto Nachrichten lesen und senden können."
+
+#, kde-format
+msgid "This device is linked to your phone. Manage devices on your phone."
+msgstr "Dieses Gerät ist mit deinem Telefon gekoppelt. Geräte verwaltest du auf dem Telefon."
+
+#, kde-format
+msgid "Device %1"
+msgstr "Gerät %1"
+
+#, kde-format
+msgctxt "this device"
+msgid "(this device)"
+msgstr "(dieses Gerät)"
+
+#, kde-format
+msgid "Linked %1 · last active %2"
+msgstr "Gekoppelt %1 · zuletzt aktiv %2"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Unlink"
+msgstr "Entkoppeln"
+
+#, kde-format
+msgid "Loading…"
+msgstr "Wird geladen…"
+
+#, kde-format
+msgid "No devices"
+msgstr "Keine Geräte"
+
+#, kde-format
+msgctxt "@action"
+msgid "Link a new device"
+msgstr "Neues Gerät koppeln"
+
+#, kde-format
+msgid "Scanning QR codes comes in a later version."
+msgstr "QR-Codes scannen kommt in einer späteren Version."
+
+#, kde-format
+msgctxt "@title"
+msgid "New chat"
+msgstr "Neuer Chat"
+
+#, kde-format
+msgctxt "@info:placeholder"
+msgid "Name, phone number or username"
+msgstr "Name, Telefonnummer oder Benutzername"
+
+#, kde-format
+msgid "%1 is not on Signal."
+msgstr "%1 ist nicht bei Signal."
+
+#, kde-format
+msgid "No user named %1 found."
+msgstr "Kein Benutzer namens %1 gefunden."
+
+#, kde-format
+msgctxt "@action"
+msgid "Message %1"
+msgstr "%1 schreiben"
+
+#, kde-format
+msgctxt "@action"
+msgid "Message @%1"
+msgstr "@%1 schreiben"
+
+#, kde-format
+msgid "Enter a phone number with country code or a username like name.42."
+msgstr "Gib eine Telefonnummer mit Ländervorwahl oder einen Benutzernamen wie name.42 ein."
+
+#, kde-format
+msgid "Tip: turn on \"Use phone book\" in the settings to see which of your contacts use Signal."
+msgstr "Tipp: Schalte in den Einstellungen „Telefonbuch verwenden“ ein, um zu sehen, welche deiner Kontakte Signal nutzen."
+
+#, kde-format
+msgctxt "@title"
+msgid "Add members"
+msgstr "Mitglieder hinzufügen"
+
+#, kde-format
+msgctxt "@title"
+msgid "New group"
+msgstr "Neue Gruppe"
+
+#, kde-format
+msgctxt "@title"
+msgid "Name the group"
+msgstr "Gruppe benennen"
+
+#, kde-format
+msgid "The group could not be created: %1"
+msgstr "Die Gruppe konnte nicht erstellt werden: %1"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Add (%1)"
+msgstr "Hinzufügen (%1)"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Next"
+msgstr "Weiter"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Create"
+msgstr "Erstellen"
+
+#, kde-format
+msgctxt "@info:placeholder"
+msgid "Search contacts"
+msgstr "Kontakte suchen"
+
+#, kde-format
+msgid "No contacts"
+msgstr "Keine Kontakte"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Choose group picture"
+msgstr "Gruppenbild wählen"
+
+#, kde-format
+msgctxt "@info:placeholder"
+msgid "Group name (required)"
+msgstr "Gruppenname (erforderlich)"
+
+#, kde-format
+msgid "With %2"
+msgid_plural "With %1 members: %2"
+msgstr[0] "Mit %2"
+msgstr[1] "Mit %1 Mitgliedern: %2"
+
+#, kde-format
+msgid "No members yet. You can add people later."
+msgstr "Noch keine Mitglieder. Du kannst später Leute hinzufügen."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Back to members"
+msgstr "Zurück zu den Mitgliedern"
+
+#, kde-format
+msgctxt "@title"
+msgid "Profile"
+msgstr "Profil"
+
+#, kde-format
+msgid "Profile saved"
+msgstr "Profil gespeichert"
+
+#, kde-format
+msgctxt "@title:window"
+msgid "Choose profile picture"
+msgstr "Profilbild wählen"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Change profile picture"
+msgstr "Profilbild ändern"
+
+#, kde-format
+msgctxt "@title:group"
+msgid "Name"
+msgstr "Name"
+
+#, kde-format
+msgctxt "@label:textbox"
+msgid "First name (required)"
+msgstr "Vorname (erforderlich)"
+
+#, kde-format
+msgctxt "@label:textbox"
+msgid "Last name (optional)"
+msgstr "Nachname (optional)"
+
+#, kde-format
+msgctxt "@label:textbox"
+msgid "About"
+msgstr "Über"
+
+#, kde-format
+msgctxt "@info:placeholder"
+msgid "A few words about you"
+msgstr "Ein paar Worte über dich"
+
+#, kde-format
+msgctxt "@title:group"
+msgid "Account"
+msgstr "Konto"
+
+#, kde-format
+msgctxt "@label"
+msgid "Phone number"
+msgstr "Telefonnummer"
+
+#, kde-format
+msgctxt "@label"
+msgid "Username"
+msgstr "Benutzername"
+
+#, kde-format
+msgid "Not set"
+msgstr "Nicht festgelegt"
+
+#, kde-format
+msgid "Your profile is end-to-end encrypted and visible to your contacts and to people you message."
+msgstr "Dein Profil ist Ende-zu-Ende-verschlüsselt und für deine Kontakte und Personen sichtbar, denen du schreibst."
+
+#, kde-format
+msgctxt "@action"
+msgid "Change picture…"
+msgstr "Bild ändern…"
+
+#, kde-format
+msgctxt "@title"
+msgid "Register"
+msgstr "Registrieren"
+
+#, kde-format
+msgid "Registration failed. Please try again."
+msgstr "Die Registrierung ist fehlgeschlagen. Bitte versuche es erneut."
+
+#, kde-format
+msgid "Your phone number"
+msgstr "Deine Telefonnummer"
+
+#, kde-format
+msgid "Signal sends a verification code to this number."
+msgstr "Signal sendet einen Bestätigungscode an diese Nummer."
+
+#, kde-format
+msgctxt "@info:placeholder"
+msgid "Phone number"
+msgstr "Telefonnummer"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Continue"
+msgstr "Weiter"
+
+#, kde-format
+msgid "Confirm you are human"
+msgstr "Bestätige, dass du ein Mensch bist"
+
+#, kde-format
+msgid "Signal asks for a captcha. Solve it in the browser. If Sigmo does not pick it up by itself, long-press <b>Open Signal</b> on the result page, copy the link and paste it below."
+msgstr "Signal verlangt ein Captcha. Löse es im Browser. Falls Sigmo es nicht selbst übernimmt, halte auf der Ergebnisseite <b>Open Signal</b> gedrückt, kopiere den Link und füge ihn unten ein."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Open captcha in browser"
+msgstr "Captcha im Browser öffnen"
+
+#, kde-format
+msgid "Enter the code"
+msgstr "Code eingeben"
+
+#, kde-format
+msgid "We sent a code by SMS to %1."
+msgstr "Wir haben einen Code per SMS an %1 gesendet."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Verify"
+msgstr "Bestätigen"
+
+#, kde-format
+msgid "Call me instead (%1)"
+msgstr "Stattdessen anrufen (%1)"
+
+#, kde-format
+msgid "Call me instead"
+msgstr "Stattdessen anrufen"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Wrong number?"
+msgstr "Falsche Nummer?"
+
+#, kde-format
+msgid "Enter your Signal PIN"
+msgstr "Gib deine Signal-PIN ein"
+
+#, kde-format
+msgid "This number has registration lock turned on. Enter the PIN you created in Signal."
+msgstr "Für diese Nummer ist die Registrierungssperre aktiv. Gib die PIN ein, die du in Signal festgelegt hast."
+
+#, kde-format
+msgctxt "@title"
+msgid "Safety number"
+msgstr "Sicherheitsnummer"
+
+#, kde-format
+msgid "Compare these numbers with the ones on %1's device to make sure your conversation is end-to-end encrypted with the right person."
+msgstr "Vergleiche diese Zahlen mit denen auf dem Gerät von %1, um sicherzugehen, dass eure Unterhaltung mit der richtigen Person Ende-zu-Ende-verschlüsselt ist."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Clear verification"
+msgstr "Verifizierung aufheben"
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Mark as verified"
+msgstr "Als verifiziert markieren"
+
+#, kde-format
+msgid "Verified"
+msgstr "Verifiziert"
+
+#, kde-format
+msgctxt "@title"
+msgid "Settings"
+msgstr "Einstellungen"
+
+#, kde-format
+msgid "Set up your profile"
+msgstr "Richte dein Profil ein"
+
+#, kde-format
+msgctxt "@title:group"
+msgid "Connection"
+msgstr "Verbindung"
+
+#, kde-format
+msgctxt "@option:radio"
+msgid "Always connected"
+msgstr "Immer verbunden"
+
+#, kde-format
+msgid "Messages arrive immediately while the phone is awake. Uses more battery."
+msgstr "Nachrichten kommen sofort an, solange das Telefon wach ist. Braucht mehr Akku."
+
+#, kde-format
+msgctxt "@option:radio"
+msgid "Save battery"
+msgstr "Akku sparen"
+
+#, kde-format
+msgid "Sigmo only checks for messages at intervals and when you open it."
+msgstr "Sigmo sieht nur in Abständen und beim Öffnen nach neuen Nachrichten."
+
+#, kde-format
+msgctxt "@label:listbox"
+msgid "Check while asleep"
+msgstr "Im Ruhezustand abrufen"
+
+#, kde-format
+msgid "Wakes the phone briefly to fetch messages."
+msgstr "Weckt das Telefon kurz, um Nachrichten abzurufen."
+
+#, kde-format
+msgctxt "wakeup interval"
+msgid "Never"
+msgstr "Nie"
+
+#, kde-format
+msgid "Every minute"
+msgid_plural "Every %1 minutes"
+msgstr[0] "Jede Minute"
+msgstr[1] "Alle %1 Minuten"
+
+#, kde-format
+msgid "Every hour"
+msgstr "Jede Stunde"
+
+#, kde-format
+msgctxt "@option:check"
+msgid "Run in background"
+msgstr "Im Hintergrund laufen"
+
+#, kde-format
+msgid "Start with the session and receive messages without the window open."
+msgstr "Mit der Sitzung starten und Nachrichten auch ohne offenes Fenster empfangen."
+
+#, kde-format
+msgctxt "@label"
+msgid "Status"
+msgstr "Status"
+
+#, kde-format
+msgid "Connected"
+msgstr "Verbunden"
+
+#, kde-format
+msgid "Offline"
+msgstr "Offline"
+
+#, kde-format
+msgid "%1, last fetched %2"
+msgstr "%1, zuletzt abgerufen %2"
+
+#, kde-format
+msgid "Next check: %1"
+msgstr "Nächster Abruf: %1"
+
+#, kde-format
+msgctxt "@title:group"
+msgid "Notifications"
+msgstr "Benachrichtigungen"
+
+#, kde-format
+msgctxt "@option:check"
+msgid "Show notifications"
+msgstr "Benachrichtigungen anzeigen"
+
+#, kde-format
+msgctxt "@label:listbox"
+msgid "Notification content"
+msgstr "Inhalt der Benachrichtigung"
+
+#, kde-format
+msgid "Name and message"
+msgstr "Name und Nachricht"
+
+#, kde-format
+msgid "Name only"
+msgstr "Nur Name"
+
+#, kde-format
+msgid "No name or message"
+msgstr "Weder Name noch Nachricht"
+
+#, kde-format
+msgctxt "@option:check"
+msgid "Reply from notifications"
+msgstr "Aus Benachrichtigungen antworten"
+
+#, kde-format
+msgid "Not yet supported by Plasma Mobile 6.7; works on the desktop."
+msgstr "Von Plasma Mobile 6.7 noch nicht unterstützt; funktioniert auf dem Desktop."
+
+#, kde-format
+msgctxt "@title:group"
+msgid "Contacts"
+msgstr "Kontakte"
+
+#, kde-format
+msgctxt "@option:check"
+msgid "Use phone book"
+msgstr "Telefonbuch verwenden"
+
+#, kde-format
+msgid "Find which of your contacts use Signal. Phone numbers are checked through Signal's private contact discovery."
+msgstr "Zeigt, welche deiner Kontakte Signal nutzen. Die Nummern werden über die private Kontaktsuche von Signal geprüft."
+
+#, kde-format
+msgid "No address book is available on this system."
+msgstr "Auf diesem System ist kein Adressbuch verfügbar."
+
+#, kde-format
+msgctxt "@title:group"
+msgid "Appearance"
+msgstr "Darstellung"
+
+#, kde-format
+msgctxt "@option:check"
+msgid "Collapse the chat list when a chat opens"
+msgstr "Chatliste beim Öffnen eines Chats einklappen"
+
+#, kde-format
+msgid "On wide screens. Swipe in from the left edge to bring it back."
+msgstr "Auf breiten Bildschirmen. Vom linken Rand hereinwischen holt sie zurück."
+
+#, kde-format
+msgctxt "@label:listbox"
+msgid "Collapse to"
+msgstr "Einklappen auf"
+
+#, kde-format
+msgid "A column of pictures"
+msgstr "Eine Spalte mit Bildern"
+
+#, kde-format
+msgid "Nothing (hide the list)"
+msgstr "Nichts (Liste ausblenden)"
+
+#, kde-format
+msgid "This device is linked to your phone."
+msgstr "Dieses Gerät ist mit deinem Telefon gekoppelt."
+
+#, kde-format
+msgctxt "@action"
+msgid "Change Signal PIN"
+msgstr "Signal-PIN ändern"
+
+#, kde-format
+msgctxt "@action"
+msgid "Log out"
+msgstr "Abmelden"
+
+#, kde-format
+msgctxt "@action"
+msgid "Unlink this device"
+msgstr "Dieses Gerät entkoppeln"
+
+#, kde-format
+msgctxt "@title:group"
+msgid "About"
+msgstr "Über"
+
+#, kde-format
+msgctxt "@title"
+msgid "Sigmo"
+msgstr "Sigmo"
+
+#, kde-format
+msgid "Messenger for Signal on Linux phones. Free software under the GNU AGPL 3.0 or later."
+msgstr "Messenger für Signal auf Linux-Telefonen. Freie Software unter der GNU AGPL 3.0 oder neuer."
+
+#, kde-format
+msgid "Not an official Signal app"
+msgstr "Keine offizielle Signal-App"
+
+#, kde-format
+msgid "Sigmo is not affiliated with Signal Messenger LLC. \"Signal\" is a trademark of Signal Messenger LLC."
+msgstr "Sigmo steht in keiner Verbindung zu Signal Messenger LLC. „Signal“ ist eine Marke von Signal Messenger LLC."
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Log out?"
+msgstr "Abmelden?"
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Unlink this device?"
+msgstr "Dieses Gerät entkoppeln?"
+
+#, kde-format
+msgid "Messages and keys are removed from this device. Your chats stay on your other devices."
+msgstr "Nachrichten und Schlüssel werden von diesem Gerät entfernt. Deine Chats bleiben auf deinen anderen Geräten."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Log out"
+msgstr "Abmelden"
+
+#, kde-format
+msgctxt "@title:dialog"
+msgid "Change Signal PIN"
+msgstr "Signal-PIN ändern"
+
+#, kde-format
+msgid "The PIN protects your account and restores your profile and contacts when you register again. At least 4 digits."
+msgstr "Die PIN schützt dein Konto und stellt Profil und Kontakte bei einer neuen Registrierung wieder her. Mindestens 4 Ziffern."
+
+#, kde-format
+msgctxt "@title"
+msgid "Welcome"
+msgstr "Willkommen"
+
+#, kde-format
+msgid "Private messaging with Signal, made for Linux phones."
+msgstr "Private Nachrichten mit Signal, gemacht für Linux-Telefone."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Link to my phone"
+msgstr "Mit meinem Telefon koppeln"
+
+#, kde-format
+msgid "Recommended if you already use Signal on another phone. Sigmo becomes a linked device."
+msgstr "Empfohlen, wenn du Signal schon auf einem anderen Telefon nutzt. Sigmo wird ein gekoppeltes Gerät."
+
+#, kde-format
+msgctxt "@action:button"
+msgid "Register a phone number"
+msgstr "Telefonnummer registrieren"
+
+#, kde-format
+msgid "Use Sigmo as your main Signal device. A Signal app registered with this number elsewhere will be signed out."
+msgstr "Sigmo als Hauptgerät für Signal nutzen. Eine anderswo mit dieser Nummer registrierte Signal-App wird abgemeldet."
+
+#, kde-format
+msgid "Sigmo is an independent app and not affiliated with Signal Messenger LLC."
+msgstr "Sigmo ist eine unabhängige App und steht in keiner Verbindung zu Signal Messenger LLC."
+
+#, kde-format
+msgctxt "the user themself in a member list"
+msgid "You"
+msgstr "Du"
+
+#, kde-format
+msgid "Invited"
+msgstr "Eingeladen"
+
+#, kde-format
+msgctxt "the user themself"
+msgid "You"
+msgstr "Du"
+
+#, kde-format
+msgid "Unknown"
+msgstr "Unbekannt"
+
+#, kde-format
+msgid "Yesterday"
+msgstr "Gestern"
+
+#, kde-format
+msgid "Today"
+msgstr "Heute"
+
+#, kde-format
+msgid "Muted"
+msgstr "Stumm"
+
+#, kde-format
+msgctxt "@info muted until <time>"
+msgid "Muted until %1"
+msgstr "Stumm bis %1"
