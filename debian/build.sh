@@ -123,6 +123,19 @@ mkdir .cargo
 	cat /tmp/vendor.toml
 } > .cargo/config.toml
 echo "$(find vendor -mindepth 1 -maxdepth 1 -type d | wc -l) crates in vendor/ ($(du -sm vendor | cut -f1) MB)"
+# libsqlite3-sys of whisperfish/rusqlite (branch sqlcipher-custom-crypto) returns *const i8 from three callbacks
+# whose bindgen types use c_char, which is u8 on aarch64: it does not build there. The vendored copy gets c_char
+# (no change on amd64) and its checksum entry is renewed; a no-op once the source has the fix.
+for f in vendor/libsqlite3-sys*/src/sqlcipher_custom_crypto.rs; do
+	[ -f "$f" ] && grep -q -- '-> \*const i8 {' "$f" || continue
+	sed -i 's/-> \*const i8 {/-> *const ::core::ffi::c_char {/' "$f"
+	h=$(sha256sum "$f" | cut -d' ' -f1)
+	sed -i "s|\"src/sqlcipher_custom_crypto.rs\":\"[0-9a-f]*\"|\"src/sqlcipher_custom_crypto.rs\":\"$h\"|" \
+		"${f%/src/*}/.cargo-checksum.json"
+	grep -q "\"src/sqlcipher_custom_crypto.rs\":\"$h\"" "${f%/src/*}/.cargo-checksum.json" \
+		|| { echo "checksum of $f not renewed"; exit 1; }
+	echo "$f: callbacks return c_char"
+done
 # keep only what a later vendoring needs again: downloaded crates and git databases
 rm -rf /cargo/registry/src /cargo/git/checkouts
 unset CARGO_HOME
