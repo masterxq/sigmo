@@ -40,6 +40,8 @@ public:
     QString selfAci() const { return m_selfAci; }
     // Holds sending behind a captcha challenge (captcha_required scope "send") until submit_captcha.
     void simulateSendCaptcha();
+    // Answer the "search" query like the core (default) or with null like cores without search.
+    void setSearchAvailable(bool available) { m_searchAvailable = available; }
 
 private:
     struct Contact {
@@ -69,6 +71,7 @@ private:
     void emitUnreadTotal();
     int unreadTotal() const;
     int expireTimerOf(const QString &thread) const;
+    QJsonArray search(const QJsonObject &q) const;
     void emitLater(int ms, const QString &type, const QJsonObject &payload);
     void emitNow(const QString &type, QJsonObject payload);
     void finish(qint64 id, bool ok, const QString &error = {}, const QJsonObject &data = {});
@@ -114,4 +117,5 @@ private:
     int m_linkDelayMs = 8000;
     int m_simStep = 0;
     QTimer *m_simTimer = nullptr;
+    bool m_searchAvailable = true;
 };

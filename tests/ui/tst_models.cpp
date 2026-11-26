@@ -196,14 +196,24 @@ private Q_SLOTS:
         MessageModel model;
         model.setProperty("pageSize", 10);
         model.setThread(hike);
-        // Fallback without a core search: older pages are loaded and searched.
-        const auto hits = model.search(QStringLiteral("treffpunkt"));
+        // Search in the core (the mock answers like it): newest first, case-insensitive.
+        const auto hits = model.search(QStringLiteral("TREFFPUNKT"));
         QVERIFY(hits.size() >= 2);
         QVERIFY(hits.first().toMap().value(QStringLiteral("ts")).toLongLong() > hits.last().toMap().value(QStringLiteral("ts")).toLongLong());
         QVERIFY(model.search(QStringLiteral("gibt es nicht")).isEmpty());
+        // Fallback for cores without search: older pages are loaded and searched, with the same hits.
+        auto *mock = qobject_cast<MockCore *>(api->core());
+        QVERIFY(mock);
+        mock->setSearchAvailable(false);
+        MessageModel local;
+        local.setProperty("pageSize", 10);
+        local.setThread(hike);
+        QCOMPARE(local.search(QStringLiteral("treffpunkt")), hits);
+        mock->setSearchAvailable(true);
 
-        // Timer derived from the system line, then set through the (mock) command.
+        // Timer from the thread (expire_timer, as the core sends it), then set through the (mock) command.
         const QString lena = threadByTitle(QStringLiteral("Lena"));
+        QVERIFY(api->thread(lena).contains(QStringLiteral("expire_timer")));
         QCOMPARE(api->expireTimer(lena), 604800);
         QCOMPARE(api->expireTimer(mia), 0);
         QSignalSpy finished(api, &SigmoApi::commandFinished);
@@ -211,6 +221,18 @@ private Q_SLOTS:
         QTRY_VERIFY(std::any_of(finished.cbegin(), finished.cend(), [id](const auto &args) { return args.at(0).toLongLong() == id && args.at(1).toBool(); }));
         QCOMPARE(api->expireTimer(mia), 3600);
         QCOMPARE(api->formatExpiry(3600), QStringLiteral("1 hour"));
+        // Voice notes on the device carry their length, as from the core.
+        bool sawVoice = false;
+        for (const auto &v : api->core()->query({{QStringLiteral("q"), QStringLiteral("messages")}, {QStringLiteral("thread"), mia}, {QStringLiteral("limit"), 500}}).toArray()) {
+            for (const auto &a : v.toObject().value(QStringLiteral("attachments")).toArray()) {
+                const auto o = a.toObject();
+                if (o.value(QStringLiteral("voice_note")).toBool() && o.value(QStringLiteral("state")).toString() == QLatin1String("ready")) {
+                    QVERIFY(o.value(QStringLiteral("duration_ms")).toInt() > 0);
+                    sawVoice = true;
+                }
+            }
+        }
+        QVERIFY(sawVoice);
         QCOMPARE(api->formatExpiry(0), QStringLiteral("Off"));
         api->setExpiry(mia, 0);
     }

@@ -242,7 +242,8 @@ void MockCore::populate()
                                                               {u"thumb"_s, QString()}, {u"width"_s, 0}, {u"height"_s, 0},
                                                               {u"size"_s, QFileInfo(v1).size()}, {u"name"_s, QString()},
                                                               {u"caption"_s, QString()}, {u"sticker"_s, false},
-                                                              {u"voice_note"_s, true}, {u"state"_s, u"ready"_s}}});
+                                                              {u"voice_note"_s, true}, {u"duration_ms"_s, 7400},
+                                                              {u"state"_s, u"ready"_s}}});
         const QString v2 = dir + u"/voice-2.aac"_s;
         MockImages::voice(v2, 3100, 2);
         auto &voice2 = addMessage(t, me, ago(90), QString());
@@ -250,7 +251,8 @@ void MockCore::populate()
                                                                {u"thumb"_s, QString()}, {u"width"_s, 0}, {u"height"_s, 0},
                                                                {u"size"_s, QFileInfo(v2).size()}, {u"name"_s, QString()},
                                                                {u"caption"_s, QString()}, {u"sticker"_s, false},
-                                                               {u"voice_note"_s, true}, {u"state"_s, u"ready"_s}}});
+                                                               {u"voice_note"_s, true}, {u"duration_ms"_s, 3100},
+                                                               {u"state"_s, u"ready"_s}}});
         const QString st = MockImages::sticker(dir + u"/sticker-1"_s, QColor(0xff, 0xc8, 0x3d));
         auto &sticker = addMessage(t, mia, ago(89), QString());
         sticker.insert(u"attachments"_s, QJsonArray{QJsonObject{{u"index"_s, 0}, {u"mime"_s, st.endsWith(u".webp"_s) ? u"image/webp"_s : u"image/png"_s},
@@ -511,6 +513,9 @@ void MockCore::refreshThread(const QString &thread, bool emitEvent)
         t.insert(u"member_count"_s, m_groups[thread].members.size());
     if (thread.startsWith(u"c:"_s))
         t.insert(u"blocked"_s, m_contacts.value(thread.mid(2)).blocked);
+    // The core always sends the timer (0 = off); sample threads take it from their last timer line.
+    if (!t.contains(u"expire_timer"_s))
+        t.insert(u"expire_timer"_s, expireTimerOf(thread));
     if (emitEvent)
         emitThread(thread);
 }
@@ -518,6 +523,44 @@ void MockCore::refreshThread(const QString &thread, bool emitEvent)
 void MockCore::emitThread(const QString &thread)
 {
     emitNow(u"thread_updated"_s, {{u"thread"_s, m_threads.value(thread)}});
+}
+
+QJsonArray MockCore::search(const QJsonObject &q) const
+{
+    // Like the core: trimmed text as a case-insensitive substring of the current text, captions and file names;
+    // never deleted or system messages; one thread or all; newest first; limit 50 by default, at most 500.
+    const QString text = q.value(u"text"_s).toString().trimmed();
+    const QString only = q.value(u"thread"_s).toString();
+    const int limit = std::clamp(q.value(u"limit"_s).toInt(50), 1, 500);
+    if (text.isEmpty())
+        return {};
+    QList<QJsonObject> hits;
+    for (auto it = m_messages.cbegin(); it != m_messages.cend(); ++it) {
+        if (!only.isEmpty() && it.key() != only)
+            continue;
+        for (const auto &m : it.value()) {
+            if (m.value(u"deleted"_s).toBool() || m.value(u"kind"_s).toString() != u"text"_s)
+                continue;
+            bool found = m.value(u"body"_s).toString().contains(text, Qt::CaseInsensitive);
+            for (const auto &a : m.value(u"attachments"_s).toArray()) {
+                const auto o = a.toObject();
+                found = found || o.value(u"caption"_s).toString().contains(text, Qt::CaseInsensitive)
+                    || o.value(u"name"_s).toString().contains(text, Qt::CaseInsensitive);
+            }
+            if (found)
+                hits << m;
+        }
+    }
+    std::sort(hits.begin(), hits.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        return a.value(u"ts"_s).toInteger() > b.value(u"ts"_s).toInteger();
+    });
+    QJsonArray out;
+    for (const auto &m : hits) {
+        if (out.size() >= limit)
+            break;
+        out.append(m);
+    }
+    return out;
 }
 
 int MockCore::expireTimerOf(const QString &thread) const
@@ -796,12 +839,15 @@ qint64 MockCore::command(const QJsonObject &c)
         QJsonArray atts;
         int index = 0;
         for (const auto &p : c.value(u"attachments"_s).toArray()) {
-            const QString path = p.toString();
+            // A path, or {path, voice_note} for a voice message.
+            const QString path = p.isObject() ? p.toObject().value(u"path"_s).toString() : p.toString();
+            const bool voiceNote = p.toObject().value(u"voice_note"_s).toBool();
             const QImage img(path);
+            const QString mime = voiceNote ? u"audio/aac"_s : img.isNull() ? u"application/octet-stream"_s : u"image/jpeg"_s;
             QJsonObject a{{u"index"_s, index++}, {u"file"_s, path}, {u"thumb"_s, img.isNull() ? QString() : path},
                           {u"width"_s, img.width()}, {u"height"_s, img.height()}, {u"size"_s, QFileInfo(path).size()},
-                          {u"name"_s, QFileInfo(path).fileName()}, {u"state"_s, u"ready"_s},
-                          {u"mime"_s, img.isNull() ? u"application/octet-stream"_s : u"image/jpeg"_s}};
+                          {u"name"_s, voiceNote ? QString() : QFileInfo(path).fileName()}, {u"state"_s, u"ready"_s},
+                          {u"mime"_s, mime}, {u"voice_note"_s, voiceNote}, {u"sticker"_s, false}, {u"caption"_s, QString()}};
             atts.append(a);
         }
         m.insert(u"attachments"_s, atts);
@@ -1191,6 +1237,8 @@ QJsonValue MockCore::query(const QJsonObject &q)
             out.append(list.at(i));
         return out;
     }
+    if (name == u"search"_s)
+        return m_searchAvailable ? QJsonValue(search(q)) : QJsonValue(QJsonValue::Null);
     if (name == u"message"_s) {
         if (auto *m = findMessageById(q.value(u"id"_s).toInteger()))
             return *m;

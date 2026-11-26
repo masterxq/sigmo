@@ -22,7 +22,8 @@ QQC2.Control {
                                       : attachment.mime === "audio/aac" || (attachment.name || "").length === 0
     readonly property var player: loader.item
     readonly property bool playing: !!player && player.playbackState === MediaPlayer.PlayingState
-    readonly property real duration: player ? player.duration : 0
+    // The core reads the length from the file (duration_ms); the player knows it only after loading.
+    readonly property real duration: player && player.duration > 0 ? player.duration : (attachment.duration_ms || 0)
     readonly property real position: player ? player.position : 0
     readonly property color fg: outgoing ? Style.outgoingText : Kirigami.Theme.textColor
     readonly property color subtle: outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
