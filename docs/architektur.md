@@ -102,6 +102,10 @@ Quellen der Signale:
 
 ## Plattformlücken (Stand 26.11.2026, für das OS-Projekt)
 
+Sigmo bindet sich nur über Standardschnittstellen an (StatusNotifierItem, `com.canonical.Unity.LauncherEntry`,
+KNotification mit Inline-Antwort). Wie die Shell diese darstellt, ist ein eigenes Konzept des OS-Projekts; die
+Vorschläge unten sind nur Ausgangspunkte.
+
 | Lücke | Befund | Vorschlag |
 |---|---|---|
 | Tray in der Statusleiste | plasma-mobile `StatusBar.qml` importiert `org.kde.plasma.private.systemtray`, zeigt aber keine SNI-Einträge | Statusleiste zeigt SNI-Einträge mit Status `NeedsAttention` als kleines Symbol (allgemein, nicht nur Sigmo) |
