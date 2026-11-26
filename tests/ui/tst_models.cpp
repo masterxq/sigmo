@@ -190,6 +190,31 @@ private Q_SLOTS:
         QVERIFY(core->query({{QStringLiteral("q"), QStringLiteral("thread")}, {QStringLiteral("thread"), QStringLiteral("c:none")}}).isNull());
     }
 
+    void searchAndExpiry()
+    {
+        auto *api = SigmoModels::api();
+        MessageModel model;
+        model.setProperty("pageSize", 10);
+        model.setThread(hike);
+        // Fallback without a core search: older pages are loaded and searched.
+        const auto hits = model.search(QStringLiteral("treffpunkt"));
+        QVERIFY(hits.size() >= 2);
+        QVERIFY(hits.first().toMap().value(QStringLiteral("ts")).toLongLong() > hits.last().toMap().value(QStringLiteral("ts")).toLongLong());
+        QVERIFY(model.search(QStringLiteral("gibt es nicht")).isEmpty());
+
+        // Timer derived from the system line, then set through the (mock) command.
+        const QString lena = threadByTitle(QStringLiteral("Lena"));
+        QCOMPARE(api->expireTimer(lena), 604800);
+        QCOMPARE(api->expireTimer(mia), 0);
+        QSignalSpy finished(api, &SigmoApi::commandFinished);
+        const qint64 id = api->setExpiry(mia, 3600);
+        QTRY_VERIFY(std::any_of(finished.cbegin(), finished.cend(), [id](const auto &args) { return args.at(0).toLongLong() == id && args.at(1).toBool(); }));
+        QCOMPARE(api->expireTimer(mia), 3600);
+        QCOMPARE(api->formatExpiry(3600), QStringLiteral("1 hour"));
+        QCOMPARE(api->formatExpiry(0), QStringLiteral("Off"));
+        api->setExpiry(mia, 0);
+    }
+
     void phoneBook()
     {
         auto *api = SigmoModels::api();

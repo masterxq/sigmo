@@ -68,6 +68,7 @@ private:
     void emitThread(const QString &thread);
     void emitUnreadTotal();
     int unreadTotal() const;
+    int expireTimerOf(const QString &thread) const;
     void emitLater(int ms, const QString &type, const QJsonObject &payload);
     void emitNow(const QString &type, QJsonObject payload);
     void finish(qint64 id, bool ok, const QString &error = {}, const QJsonObject &data = {});

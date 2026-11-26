@@ -25,6 +25,7 @@ Item {
     required property var quote
     required property var reactions
     required property var attachments
+    required property var expiresIn
     required property bool firstOfGroup
     required property bool lastOfGroup
     required property bool showDay
@@ -36,6 +37,8 @@ Item {
     property real maxBubbleWidth: Kirigami.Units.gridUnit * 20
     property bool highlighted: false
     property bool selected: false
+    // Search text to mark in the body ("" for none).
+    property string highlightText: ""
 
     signal openMenu(var item)
     signal reply()
@@ -63,34 +66,44 @@ Item {
     implicitHeight: column.implicitHeight
 
     // System messages carry a machine-readable body ("code" or "code:arg"); plain text is shown as is.
-    function systemText(body, who) {
+    // Own changes get sentences of their own ("You changed …"), so languages can conjugate for "you".
+    function systemText(body, self, who) {
         const m = /^([a-z_]+)(?::(.*))?$/.exec(body);
         if (!m)
             return body;
         const code = m[1], arg = m[2] || "";
         const actor = who || i18nc("someone changed something", "Someone");
         switch (code) {
-        case "group_created": return i18n("%1 created the group.", actor);
-        case "group_update": return i18n("%1 updated the group.", actor);
-        case "group_title": return arg ? i18n("%1 changed the group name to \"%2\".", actor, arg) : i18n("%1 changed the group name.", actor);
-        case "group_description": return i18n("%1 changed the group description.", actor);
-        case "group_avatar": return i18n("%1 changed the group picture.", actor);
-        case "member_added": return i18n("%1 added %2.", actor, arg);
-        case "member_removed": return i18n("%1 removed %2.", actor, arg);
-        case "member_joined": return i18n("%1 joined the group.", arg || actor);
-        case "member_left": return i18n("%1 left the group.", arg || actor);
+        case "group_created":
+            return self ? i18n("You created the group.") : i18n("%1 created the group.", actor);
+        case "group_update":
+            return self ? i18n("You updated the group.") : i18n("%1 updated the group.", actor);
+        case "group_title":
+            if (self)
+                return arg ? i18n("You changed the group name to \"%1\".", arg) : i18n("You changed the group name.");
+            return arg ? i18n("%1 changed the group name to \"%2\".", actor, arg) : i18n("%1 changed the group name.", actor);
+        case "group_description":
+            return self ? i18n("You changed the group description.") : i18n("%1 changed the group description.", actor);
+        case "group_avatar":
+            return self ? i18n("You changed the group picture.") : i18n("%1 changed the group picture.", actor);
+        case "member_added":
+            return self ? i18n("You added %1.", arg) : i18n("%1 added %2.", actor, arg);
+        case "member_removed":
+            return self ? i18n("You removed %1.", arg) : i18n("%1 removed %2.", actor, arg);
+        case "member_joined":
+            return self && !arg ? i18n("You joined the group.") : i18n("%1 joined the group.", arg || actor);
+        case "member_left":
+            return self && !arg ? i18n("You left the group.") : i18n("%1 left the group.", arg || actor);
         case "expire_timer": {
             const secs = parseInt(arg) || 0;
             if (secs === 0)
-                return i18n("%1 turned off disappearing messages.", actor);
-            const text = secs >= 86400 ? i18np("%1 day", "%1 days", Math.round(secs / 86400))
-                       : secs >= 3600 ? i18np("%1 hour", "%1 hours", Math.round(secs / 3600))
-                       : secs >= 60 ? i18np("%1 minute", "%1 minutes", Math.round(secs / 60))
-                       : i18np("%1 second", "%1 seconds", secs);
-            return i18n("%1 set disappearing messages to %2.", actor, text);
+                return self ? i18n("You turned off disappearing messages.") : i18n("%1 turned off disappearing messages.", actor);
+            const text = Sigmo.formatExpiry(secs);
+            return self ? i18n("You set disappearing messages to %1.", text) : i18n("%1 set disappearing messages to %2.", actor, text);
         }
         case "identity_changed": return i18n("The safety number with %1 has changed.", arg || actor);
-        case "profile_changed": return i18n("%1 changed their profile.", actor);
+        case "profile_changed":
+            return self ? i18n("You changed your profile.") : i18n("%1 changed their profile.", actor);
         }
         return i18n("Chat settings were changed.");
     }
@@ -153,7 +166,7 @@ Item {
             Layout.bottomMargin: Kirigami.Units.smallSpacing
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: root.system ? root.systemText(root.body, root.outgoing ? i18nc("subject of a group change", "You") : root.authorName) : ""
+            text: root.system ? root.systemText(root.body, root.outgoing, root.authorName) : ""
             font.pointSize: Style.smallPt
             color: Style.subtle(Kirigami.Theme)
         }
@@ -480,7 +493,9 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.maximumWidth: root.maxBubbleWidth - bubble.pad * 2
                                 text: root.deleted ? (root.outgoing ? i18n("You deleted this message.") : i18n("This message was deleted."))
-                                                   : Style.linkify(root.body)
+                                    : root.highlightText.length > 0 && root.body.toLowerCase().includes(root.highlightText.toLowerCase())
+                                      ? Style.highlight(root.body, root.highlightText, root.outgoing ? "#ffe680" : Style.accent)
+                                      : Style.linkify(root.body)
                                 textFormat: root.deleted ? Text.PlainText : Text.StyledText
                                 wrapMode: Text.Wrap
                                 font.italic: root.deleted
@@ -498,6 +513,15 @@ Item {
                                 visible: !root.bare
                                 Layout.alignment: Qt.AlignRight
                                 spacing: Kirigami.Units.smallSpacing
+                                Kirigami.Icon {
+                                    visible: (root.expiresIn || 0) > 0 && !root.deleted
+                                    source: "chronometer"
+                                    implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                                    implicitHeight: implicitWidth
+                                    color: root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
+                                    isMask: true
+                                    Accessible.name: i18n("Disappears %1 after it was seen", Sigmo.formatExpiry(root.expiresIn || 0))
+                                }
                                 QQC2.Label {
                                     visible: root.edited && !root.deleted
                                     text: i18nc("message was edited", "edited")

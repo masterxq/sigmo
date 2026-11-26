@@ -308,7 +308,7 @@ Kirigami.ApplicationWindow {
         if (!Sigmo.registered)
             resetStack();
         if (Sigmo.registered) {
-            if (pageStack.depth > 1 && state !== "chat" && state !== "menu" && state !== "details" && state !== "reactions")
+            if (pageStack.depth > 1 && state !== "chat" && state !== "menu" && state !== "details" && state !== "reactions" && state !== "search")
                 closeThread();
         }
         switch (state) {
@@ -361,6 +361,9 @@ Kirigami.ApplicationWindow {
         case "safety":
             openLayer("pages/SafetyNumberPage.qml", { aci: Sigmo.aciOfThread(arg) });
             return true;
+        case "search":
+            openThread(arg);
+            return chatPage ? chatPage.previewSearch("Treffpunkt") : false;
         case "captcha":
             openCaptchaDialog();
             return true;

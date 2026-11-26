@@ -130,6 +130,11 @@ public:
     // until: 0 = unmute, -1 = always, otherwise ms since epoch
     Q_INVOKABLE qint64 muteThread(const QString &thread, qint64 until);
     Q_INVOKABLE qint64 setBlocked(const QString &thread, bool blocked);
+    // Disappearing messages: seconds, 0 = off (command thread_set_expiry).
+    Q_INVOKABLE qint64 setExpiry(const QString &thread, int seconds);
+    // Current timer of a thread in seconds: thread.expire_timer if the core sends it, otherwise derived from the
+    // newest messages (last expire_timer system message, or expires_in of the newest message).
+    Q_INVOKABLE int expireTimer(const QString &thread) const;
 
     // Groups
     Q_INVOKABLE qint64 createGroup(const QString &title, const QStringList &members, const QString &avatar = {});
@@ -187,6 +192,10 @@ public:
     Q_INVOKABLE QString formatDateTime(qint64 ms) const;
     Q_INVOKABLE QString formatSize(qint64 bytes) const;
     Q_INVOKABLE QString formatMuteUntil(qint64 until) const;
+    // "1 week", "8 hours", ...; "Off" for 0.
+    Q_INVOKABLE QString formatExpiry(int seconds) const;
+    // Choices for the timer [{seconds, text}], as in Signal.
+    Q_INVOKABLE QVariantList expiryChoices() const;
     Q_INVOKABLE QString formatPhone(const QString &e164) const;
     // [{name, code ("+49"), iso ("DE")}], sorted by name; the entry for the system locale comes first.
     Q_INVOKABLE QVariantList countryCodes() const;

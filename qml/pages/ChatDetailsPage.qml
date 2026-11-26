@@ -20,6 +20,9 @@ FormCard.FormCardPage {
     readonly property var contact: Sigmo.contact(aci)
     readonly property bool admin: isGroup && members.iAmAdmin && !thread.left
     readonly property bool muted: (thread.muted_until || 0) < 0 || (thread.muted_until || 0) > Sigmo.now()
+    // Disappearing messages timer in seconds (0 = off).
+    property int expireTimer: Sigmo.expireTimer(threadId)
+    property double pendingExpiry: -1
 
     title: isGroup ? i18nc("@title", "Group details") : i18nc("@title", "Chat details")
 
@@ -31,8 +34,21 @@ FormCard.FormCardPage {
     Connections {
         target: Sigmo
         function onCoreEvent(type, payload) {
-            if (type === "thread_updated" || type === "group_updated")
+            if (type === "thread_updated" || type === "group_updated") {
                 page.thread = Sigmo.thread(page.threadId);
+                page.expireTimer = Sigmo.expireTimer(page.threadId);
+            }
+        }
+        function onCommandFinished(id, ok, error, data) {
+            if (id !== page.pendingExpiry)
+                return;
+            page.pendingExpiry = -1;
+            if (ok)
+                page.expireTimer = data.seconds !== undefined ? data.seconds : Sigmo.expireTimer(page.threadId);
+            else if (error.startsWith("unknown_command"))
+                applicationWindow().showPassiveNotification(i18n("Changing disappearing messages is not supported yet."));
+            else
+                applicationWindow().showPassiveNotification(i18n("Could not change disappearing messages: %1", error));
         }
     }
 
@@ -250,6 +266,23 @@ FormCard.FormCardPage {
         }
     }
 
+    // ---- disappearing messages
+    FormCard.FormHeader {
+        visible: !page.isSelf
+        title: i18nc("@title:group", "Disappearing messages")
+    }
+    FormCard.FormCard {
+        visible: !page.isSelf
+        FormCard.FormButtonDelegate {
+            icon.name: "chronometer"
+            enabled: page.pendingExpiry < 0 && !page.thread.left && !page.thread.blocked
+            text: i18nc("@action", "Timer")
+            description: page.expireTimer > 0 ? i18n("New messages disappear %1 after they were seen.", Sigmo.formatExpiry(page.expireTimer))
+                                              : i18nc("disappearing messages", "Off")
+            onClicked: expiryMenu.open()
+        }
+    }
+
     // ---- danger zone
     FormCard.FormHeader {
         title: i18nc("@title:group", "Chat")
@@ -313,6 +346,25 @@ FormCard.FormCardPage {
             Kirigami.Action { text: i18nc("@action", "For 1 day"); onTriggered: Sigmo.muteThread(page.threadId, Sigmo.now() + 24 * 3600000) },
             Kirigami.Action { text: i18nc("@action", "For 1 week"); onTriggered: Sigmo.muteThread(page.threadId, Sigmo.now() + 7 * 24 * 3600000) },
             Kirigami.Action { text: i18nc("@action", "Always"); onTriggered: Sigmo.muteThread(page.threadId, -1) }
+        ]
+    }
+
+    ActionSheet {
+        id: expiryMenu
+        title: i18nc("@title", "Disappearing messages")
+        function choose(seconds) {
+            if (seconds !== page.expireTimer)
+                page.pendingExpiry = Sigmo.setExpiry(page.threadId, seconds);
+        }
+        actions: [
+            Kirigami.Action { text: Sigmo.formatExpiry(0); icon.name: page.expireTimer === 0 ? "checkmark" : ""; onTriggered: expiryMenu.choose(0) },
+            Kirigami.Action { text: Sigmo.formatExpiry(30); icon.name: page.expireTimer === 30 ? "checkmark" : ""; onTriggered: expiryMenu.choose(30) },
+            Kirigami.Action { text: Sigmo.formatExpiry(300); icon.name: page.expireTimer === 300 ? "checkmark" : ""; onTriggered: expiryMenu.choose(300) },
+            Kirigami.Action { text: Sigmo.formatExpiry(3600); icon.name: page.expireTimer === 3600 ? "checkmark" : ""; onTriggered: expiryMenu.choose(3600) },
+            Kirigami.Action { text: Sigmo.formatExpiry(28800); icon.name: page.expireTimer === 28800 ? "checkmark" : ""; onTriggered: expiryMenu.choose(28800) },
+            Kirigami.Action { text: Sigmo.formatExpiry(86400); icon.name: page.expireTimer === 86400 ? "checkmark" : ""; onTriggered: expiryMenu.choose(86400) },
+            Kirigami.Action { text: Sigmo.formatExpiry(604800); icon.name: page.expireTimer === 604800 ? "checkmark" : ""; onTriggered: expiryMenu.choose(604800) },
+            Kirigami.Action { text: Sigmo.formatExpiry(2419200); icon.name: page.expireTimer === 2419200 ? "checkmark" : ""; onTriggered: expiryMenu.choose(2419200) }
         ]
     }
 

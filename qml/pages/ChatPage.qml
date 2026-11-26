@@ -19,6 +19,115 @@ Kirigami.Page {
     readonly property bool canWrite: !thread.blocked && !thread.left
     // Message the menu is open for (model row data).
     property var menuMessage: null
+    // Disappearing messages timer (seconds, 0 = off).
+    property int expireTimer: 0
+    // Search in the chat: hits [{id, author, ts}] newest first, current hit index.
+    property bool searching: false
+    property string searchQuery: ""
+    property var searchHits: []
+    property int searchIndex: -1
+
+    function openSearch() {
+        searching = true;
+        Qt.callLater(() => searchField.forceActiveFocus());
+    }
+    function closeSearch() {
+        searching = false;
+        searchQuery = "";
+        searchHits = [];
+        searchIndex = -1;
+        if (typeof searchField !== "undefined" && searchField)
+            searchField.text = "";
+    }
+
+    // Preview tool: search for text.
+    function previewSearch(text) {
+        openSearch();
+        searchField.text = text;
+        runSearch(text);
+        return true;
+    }
+    function runSearch(text) {
+        searchQuery = text.trim();
+        searchHits = searchQuery.length > 0 ? messages.search(searchQuery) : [];
+        searchIndex = searchHits.length > 0 ? 0 : -1;
+        showHit();
+    }
+    function showHit() {
+        if (searchIndex < 0 || searchIndex >= searchHits.length)
+            return;
+        const h = searchHits[searchIndex];
+        settleTimer.stop();
+        // after pending layout work (a freshly opened chat scrolls to the newest message first)
+        Qt.callLater(() => {
+            settleTimer.stop();
+            page.jumpTo(h.author, h.ts, true);
+        });
+    }
+    // older = up in the chat
+    function nextHit(older) {
+        if (searchHits.length === 0)
+            return;
+        searchIndex = older ? Math.min(searchHits.length - 1, searchIndex + 1) : Math.max(0, searchIndex - 1);
+        showHit();
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Find]
+        enabled: page.visible
+        onActivated: page.openSearch()
+    }
+
+    header: QQC2.ToolBar {
+        visible: page.searching
+        height: visible ? implicitHeight : 0
+        contentItem: RowLayout {
+            spacing: Kirigami.Units.smallSpacing
+            Kirigami.SearchField {
+                id: searchField
+                Layout.fillWidth: true
+                placeholderText: i18nc("@info:placeholder", "Search in this chat")
+                delaySearch: true
+                onAccepted: page.runSearch(text)
+                Keys.onEscapePressed: page.closeSearch()
+                Keys.onUpPressed: page.nextHit(true)
+                Keys.onDownPressed: page.nextHit(false)
+            }
+            QQC2.Label {
+                visible: page.searchQuery.length > 0
+                font.pointSize: Style.smallPt
+                color: Kirigami.Theme.disabledTextColor
+                text: page.searchHits.length === 0 ? i18nc("search in chat", "No results")
+                                                   : i18nc("search hit %1 of %2", "%1/%2", page.searchIndex + 1, page.searchHits.length)
+            }
+            QQC2.ToolButton {
+                implicitWidth: Style.touchTarget
+                implicitHeight: Style.touchTarget
+                icon.name: "go-up"
+                display: QQC2.AbstractButton.IconOnly
+                text: i18nc("@action:button", "Older result")
+                enabled: page.searchIndex >= 0 && page.searchIndex < page.searchHits.length - 1
+                onClicked: page.nextHit(true)
+            }
+            QQC2.ToolButton {
+                implicitWidth: Style.touchTarget
+                implicitHeight: Style.touchTarget
+                icon.name: "go-down"
+                display: QQC2.AbstractButton.IconOnly
+                text: i18nc("@action:button", "Newer result")
+                enabled: page.searchIndex > 0
+                onClicked: page.nextHit(false)
+            }
+            QQC2.ToolButton {
+                implicitWidth: Style.touchTarget
+                implicitHeight: Style.touchTarget
+                icon.name: "dialog-close"
+                display: QQC2.AbstractButton.IconOnly
+                text: i18nc("@action:button", "Close search")
+                onClicked: page.closeSearch()
+            }
+        }
+    }
 
     title: displayTitle
     padding: 0
@@ -28,9 +137,11 @@ Kirigami.Page {
 
     function reloadThread() {
         thread = Sigmo.thread(threadId);
+        expireTimer = Sigmo.expireTimer(threadId);
     }
 
     onThreadIdChanged: {
+        closeSearch();
         if (composer.threadId && composer.threadId !== threadId)
             Sigmo.setDraft(composer.threadId, composer.text);
         reloadThread();
@@ -56,6 +167,9 @@ Kirigami.Page {
             if ((type === "thread_updated" || type === "group_updated") && payload.thread
                     && (payload.thread.id === page.threadId || payload.thread === page.threadId))
                 page.reloadThread();
+            else if (type === "message_new" && payload.message && payload.message.thread === page.threadId
+                     && (payload.message.body || "").startsWith("expire_timer:"))
+                page.expireTimer = Sigmo.expireTimer(page.threadId);
         }
         function onWindowActiveChanged() {
             markReadTimer.restart();
@@ -131,14 +245,27 @@ Kirigami.Page {
                                 return page.isGroup ? i18nc("%1 is a name", "%1 is typing…", t[0]) : i18n("typing…");
                             if (t.length > 1)
                                 return i18n("%1 people are typing…", t.length);
+                            const parts = [];
                             if (page.isGroup)
-                                return i18np("%1 member", "%1 members", page.thread.member_count || 0);
-                            const muted = Sigmo.formatMuteUntil(page.thread.muted_until || 0);
-                            return muted;
+                                parts.push(i18np("%1 member", "%1 members", page.thread.member_count || 0));
+                            else
+                                parts.push(Sigmo.formatMuteUntil(page.thread.muted_until || 0));
+                            if (page.expireTimer > 0)
+                                parts.push("⏱ " + Sigmo.formatExpiry(page.expireTimer));
+                            return parts.filter(p => p.length > 0).join(" · ");
                         }
                     }
                 }
             }
+        }
+
+        QQC2.ToolButton {
+            icon.name: "search"
+            display: QQC2.AbstractButton.IconOnly
+            text: i18nc("@action:button", "Search in chat")
+            QQC2.ToolTip.text: text
+            QQC2.ToolTip.visible: hovered
+            onClicked: page.searching ? page.closeSearch() : page.openSearch()
         }
 
         // Calls are not implemented yet; the buttons explain that.
@@ -222,7 +349,9 @@ Kirigami.Page {
         delegate: MessageDelegate {
             isGroup: page.isGroup
             maxBubbleWidth: list.bubbleMax
-            selected: page.menuMessage !== null && page.menuMessage.id === messageId && messageMenu.opened
+            selected: (page.menuMessage !== null && page.menuMessage.id === messageId && messageMenu.opened)
+                      || (page.searchIndex >= 0 && page.searchIndex < page.searchHits.length && page.searchHits[page.searchIndex].id === messageId)
+            highlightText: page.searchQuery
             onOpenMenu: item => page.openMenu(index)
             onReply: composer.startReply(messages.get(index))
             onQuoteClicked: (author, ts) => page.jumpTo(author, ts)
@@ -351,10 +480,11 @@ Kirigami.Page {
         messageMenu.open();
     }
 
-    function jumpTo(author, ts) {
+    function jumpTo(author, ts, silent) {
         const row = messages.findMessage(author, ts);
         if (row < 0) {
-            win.showPassiveNotification(i18n("The original message is no longer available."));
+            if (!silent)
+                win.showPassiveNotification(i18n("The original message is no longer available."));
             return;
         }
         list.positionViewAtIndex(row, ListView.Center);

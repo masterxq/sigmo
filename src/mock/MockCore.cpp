@@ -353,6 +353,10 @@ void MockCore::populate()
         addMessage(t, me, at(5, 17, 10), u"Gerne, war ja trocken 😄"_s);
         auto &call = addMessage(t, lena, at(4, 19, 45), u"Verpasster Sprachanruf"_s);
         call.insert(u"kind"_s, u"call"_s);
+        // Lena turned on disappearing messages (one week); later messages carry the timer.
+        addSystem(t, at(4, 20, 0), u"expire_timer:604800"_s, lena);
+        addMessage(t, lena, at(4, 20, 1), u"Hab mal verschwindende Nachrichten angemacht"_s).insert(u"expires_in"_s, 604800);
+        addMessage(t, me, at(4, 20, 3), u"Gute Idee 👍"_s).insert(u"expires_in"_s, 604800);
     }
 
     // --- Finn: found by username, draft
@@ -513,6 +517,20 @@ void MockCore::refreshThread(const QString &thread, bool emitEvent)
 void MockCore::emitThread(const QString &thread)
 {
     emitNow(u"thread_updated"_s, {{u"thread"_s, m_threads.value(thread)}});
+}
+
+int MockCore::expireTimerOf(const QString &thread) const
+{
+    const auto t = m_threads.value(thread);
+    if (t.contains(u"expire_timer"_s))
+        return t.value(u"expire_timer"_s).toInt();
+    const auto &list = m_messages.value(thread);
+    for (auto it = list.crbegin(); it != list.crend(); ++it) {
+        const QString body = it->value(u"body"_s).toString();
+        if (it->value(u"kind"_s).toString() == u"system"_s && body.startsWith(u"expire_timer:"_s))
+            return body.mid(13).toInt();
+    }
+    return 0;
 }
 
 int MockCore::unreadTotal() const
@@ -768,6 +786,7 @@ qint64 MockCore::command(const QJsonObject &c)
         }
         auto &m = addMessage(thread, m_selfAci, nowMs(), c.value(u"body"_s).toString());
         m.insert(u"status"_s, u"pending"_s);
+        m.insert(u"expires_in"_s, expireTimerOf(thread));
         const auto q = c.value(u"quote"_s).toObject();
         if (!q.isEmpty()) {
             if (auto *target = findMessage(thread, q.value(u"author"_s).toString(), q.value(u"ts"_s).toInteger()))
@@ -1080,6 +1099,17 @@ qint64 MockCore::command(const QJsonObject &c)
             }
         }
         finish(id, true);
+    } else if (cmd == u"thread_set_expiry"_s) {
+        if (!m_threads.contains(thread)) {
+            finish(id, false, u"not_found"_s);
+            return id;
+        }
+        const int seconds = std::max(0, c.value(u"seconds"_s).toInt());
+        m_threads[thread].insert(u"expire_timer"_s, seconds);
+        auto &m = addSystem(thread, nowMs(), u"expire_timer:%1"_s.arg(seconds), m_selfAci);
+        emitNow(u"message_new"_s, {{u"message"_s, m}});
+        refreshThread(thread);
+        finish(id, true, {}, {{u"thread"_s, thread}, {u"seconds"_s, seconds}});
     } else if (cmd == u"set_options"_s) {
         bool changed = false;
         for (const auto &key : {u"read_receipts"_s, u"typing_indicators"_s, u"link_previews"_s}) {

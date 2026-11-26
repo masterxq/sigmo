@@ -68,6 +68,9 @@ public:
     Q_INVOKABLE int indexOfId(qint64 id) const;
     // Finds the message (author, ts), loading older pages if needed (bounded). Returns the row or -1.
     Q_INVOKABLE int findMessage(const QString &author, qint64 ts);
+    // Messages whose text contains `text` (case-insensitive), newest first, as [{id, author, ts}]. Uses the core's
+    // query "search" when it has one; otherwise loads up to maxPages older pages and searches what is loaded.
+    Q_INVOKABLE QVariantList search(const QString &text, int maxPages = 10);
     // Marks everything up to the newest incoming message as read.
     Q_INVOKABLE void markRead();
 

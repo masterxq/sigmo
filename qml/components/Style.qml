@@ -29,6 +29,20 @@ QtObject {
     function subtle(theme) {
         return Kirigami.ColorUtils.linearInterpolation(theme.backgroundColor, theme.textColor, 0.6);
     }
+    // Escapes text for StyledText and marks every occurrence of query (case-insensitive) in bold with the
+    // given color; no links (search results).
+    function highlight(text, query, color) {
+        const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        if (!query)
+            return esc(text).replace(/\n/g, "<br>");
+        const lower = text.toLowerCase(), q = query.toLowerCase();
+        let out = "", pos = 0;
+        for (let i = lower.indexOf(q); i >= 0; i = lower.indexOf(q, pos)) {
+            out += esc(text.substring(pos, i)) + "<b><u><font color=\"" + color + "\">" + esc(text.substring(i, i + q.length)) + "</font></u></b>";
+            pos = i + q.length;
+        }
+        return (out + esc(text.substring(pos))).replace(/\n/g, "<br>");
+    }
     // Escapes text for StyledText and turns URLs into links.
     function linkify(text) {
         let s = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

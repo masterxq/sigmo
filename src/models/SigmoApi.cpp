@@ -499,6 +499,32 @@ qint64 SigmoApi::setBlocked(const QString &thread, bool blocked)
     return run(QStringLiteral("block"), f);
 }
 
+qint64 SigmoApi::setExpiry(const QString &thread, int seconds)
+{
+    return run(QStringLiteral("thread_set_expiry"), {{QStringLiteral("thread"), thread}, {QStringLiteral("seconds"), seconds}});
+}
+
+int SigmoApi::expireTimer(const QString &thread) const
+{
+    const QJsonObject t = ask(QStringLiteral("thread"), {{QStringLiteral("thread"), thread}}).toObject();
+    if (t.contains(QStringLiteral("expire_timer")))
+        return t.value(QStringLiteral("expire_timer")).toInt();
+    const QJsonArray list = ask(QStringLiteral("messages"), {{QStringLiteral("thread"), thread}, {QStringLiteral("limit"), 100}}).toArray();
+    static const QRegularExpression code(QStringLiteral("^expire_timer:(\\d+)$"));
+    for (qsizetype i = list.size() - 1; i >= 0; --i) {
+        const QJsonObject m = list.at(i).toObject();
+        if (m.value(QStringLiteral("kind")).toString() == QLatin1String("system")) {
+            const auto match = code.match(m.value(QStringLiteral("body")).toString());
+            if (match.hasMatch())
+                return match.captured(1).toInt();
+            continue;
+        }
+        if (m.value(QStringLiteral("kind")).toString() == QLatin1String("text") && !m.value(QStringLiteral("deleted")).toBool())
+            return m.value(QStringLiteral("expires_in")).toInt();
+    }
+    return 0;
+}
+
 qint64 SigmoApi::createGroup(const QString &title, const QStringList &members, const QString &avatar)
 {
     QJsonObject f{{QStringLiteral("title"), title}, {QStringLiteral("members"), toArray(members)}};
@@ -825,6 +851,29 @@ QString SigmoApi::formatMuteUntil(qint64 until) const
     if (until < QDateTime::currentMSecsSinceEpoch())
         return {};
     return i18nc("@info muted until <time>", "Muted until %1", formatDateTime(until));
+}
+
+QString SigmoApi::formatExpiry(int seconds) const
+{
+    if (seconds <= 0)
+        return i18nc("disappearing messages", "Off");
+    if (seconds % (7 * 86400) == 0)
+        return i18np("%1 week", "%1 weeks", seconds / (7 * 86400));
+    if (seconds % 86400 == 0)
+        return i18np("%1 day", "%1 days", seconds / 86400);
+    if (seconds % 3600 == 0)
+        return i18np("%1 hour", "%1 hours", seconds / 3600);
+    if (seconds % 60 == 0)
+        return i18np("%1 minute", "%1 minutes", seconds / 60);
+    return i18np("%1 second", "%1 seconds", seconds);
+}
+
+QVariantList SigmoApi::expiryChoices() const
+{
+    QVariantList out;
+    for (int s : {0, 30, 300, 3600, 8 * 3600, 86400, 7 * 86400, 28 * 86400})
+        out.append(QVariantMap{{QStringLiteral("seconds"), s}, {QStringLiteral("text"), formatExpiry(s)}});
+    return out;
 }
 
 QString SigmoApi::toE164(const QString &countryCode, const QString &number) const

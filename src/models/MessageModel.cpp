@@ -275,6 +275,46 @@ int MessageModel::findMessage(const QString &author, qint64 ts)
     return -1;
 }
 
+QVariantList MessageModel::search(const QString &text, int maxPages)
+{
+    QVariantList hits;
+    const QString needle = text.trimmed();
+    auto *api = SigmoApi::instance();
+    if (needle.isEmpty() || m_thread.isEmpty() || !api || !api->core())
+        return hits;
+    auto hit = [](const QVariantMap &m) {
+        return QVariantMap{{QStringLiteral("id"), m.value(QStringLiteral("id"))},
+                           {QStringLiteral("author"), m.value(QStringLiteral("author"))},
+                           {QStringLiteral("ts"), m.value(QStringLiteral("ts"))}};
+    };
+    const QJsonValue answer = api->core()->query({{QStringLiteral("q"), QStringLiteral("search")},
+                                                  {QStringLiteral("thread"), m_thread},
+                                                  {QStringLiteral("text"), needle},
+                                                  {QStringLiteral("limit"), 200}});
+    if (answer.isArray()) {
+        for (const auto &v : answer.toArray())
+            hits.append(hit(v.toObject().toVariantMap()));
+        return hits;
+    }
+    // No search in the core: search the loaded pages, loading older ones first.
+    for (int page = 0; page < maxPages && m_hasOlder; ++page)
+        loadOlder();
+    for (const auto &m : std::as_const(m_rows)) {
+        if (m.value(QStringLiteral("deleted")).toBool() || m.value(QStringLiteral("kind"), QStringLiteral("text")).toString() != QLatin1String("text"))
+            continue;
+        bool found = m.value(QStringLiteral("body")).toString().contains(needle, Qt::CaseInsensitive);
+        // file names and captions count as well
+        for (const auto &a : m.value(QStringLiteral("attachments")).toList()) {
+            const auto am = a.toMap();
+            found = found || am.value(QStringLiteral("name")).toString().contains(needle, Qt::CaseInsensitive)
+                || am.value(QStringLiteral("caption")).toString().contains(needle, Qt::CaseInsensitive);
+        }
+        if (found)
+            hits.append(hit(m));
+    }
+    return hits;
+}
+
 QStringList MessageModel::typingNames() const
 {
     auto *api = SigmoApi::instance();
