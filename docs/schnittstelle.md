@@ -26,42 +26,52 @@ Hauptthread weiterreichen.
 - Nachricht: Signal kennt eine Nachricht über (Autor-ACI, Sendezeitstempel ms). Lokal zusätzlich `id` (int64, Zeilen-ID).
 - Zeiten: Millisekunden seit Epoche (int64).
 - Dateien: absolute Pfade.
+- Gruppen-ID: die 32 Byte `GroupIdentifier` (aus dem Master-Key abgeleitet), wie in `TypingMessage.group_id`.
 
 ## Befehle (`command`)
 
-Jeder Befehl ist ein Objekt mit `"cmd"`. Der Kern antwortet mit `{"ev":"result","id":<id>,"ok":true|false,"error":"...","data":{...}}`.
+Jeder Befehl ist ein Objekt mit `"cmd"`. Der Kern antwortet mit `{"ev":"result","id":<id>,"ok":true|false,"cmd":"<cmd>","error":"...","data":{...}}`.
+`data` gibt es nur bei `ok:true` (immer ein Objekt, oft `{}`), `error` nur bei `ok:false`. Ein Befehl ohne `cmd` oder
+kein JSON liefert sofort `result {ok:false, error:"invalid_command"}` (ohne `cmd`). Befehle laufen nebenläufig; die
+Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge der Befehle.
 
 | cmd | Felder | Wirkung / Folgeereignisse |
 |---|---|---|
-| `link_secondary` | `device_name` | `provisioning_url {url}` (als QR anzeigen), dann `account_state` |
+| `link_secondary` | `device_name` | `provisioning_url {url}` (als QR anzeigen), dann `account_state`; `result` erst nach dem Koppeln (oder Fehler `linking failed: …`, `cancelled`) |
 | `register_primary` | `phone` (E.164), `captcha` (optional), `transport` `sms`/`voice` | `registration {step, ...}`; Sitzung bleibt erhalten, `voice` danach in derselben Sitzung |
 | `confirm_code` | `code`, `pin` (optional) | `account_state` |
-| `set_pin` | `pin` | Signal-PIN (SVR) setzen |
+| `set_pin` | `pin` | Signal-PIN (SVR) setzen; derzeit immer Fehler `not_supported: …` |
 | `logout` | | Konto lokal entfernen |
-| `devices` | | `result.data.devices [{id, name, created, last_seen}]` |
+| `devices` | | `result.data.devices [{id, name, created, last_seen, this_device}]` |
 | `unlink_device` | `device_id` | |
-| `connect` | `mode` `persistent`/`drain` | `connection`; bei `drain` nach `queue_empty` selbst trennen |
+| `connect` | `mode` `persistent`/`drain` | `connection`; bei `drain` nach `queue_empty` selbst trennen (siehe Verbindung) |
 | `disconnect` | | `connection {state:"offline"}` |
-| `send` | `thread`, `body`, `quote` `{author, ts}` (optional), `attachments` `[path]`, `local_id` | `message_new` sofort (Status `pending`), später `message_updated` |
-| `react` | `thread`, `target_author`, `target_ts`, `emoji`, `remove` | `message_updated` |
-| `edit` | `thread`, `target_ts`, `body` | `message_updated` (nur eigene, Signal-Grenze 24 h) |
-| `delete` | `thread`, `target_author`, `target_ts`, `scope` `me`/`everyone` | `message_updated` bzw. `message_removed` |
-| `mark_read` | `thread`, `up_to_ts` | Lesebestätigungen senden, `thread_updated`, `unread_total` |
-| `typing` | `thread`, `started` | |
+| `send` | `thread`, `body`, `quote` `{author, ts}` (optional), `attachments` `[path]`, `local_id` | `message_new` sofort (Status `pending`), später `message_updated`; `result.data {message_id, ts}`; leert den Entwurf des Threads |
+| `react` | `thread`, `target_author`, `target_ts`, `emoji`, `remove` | `message_updated`; `data {message_id}` |
+| `edit` | `thread`, `target_ts`, `body` | `message_updated` (nur eigene, Signal-Grenze 24 h, sonst `edit_window_expired`); `data {message_id}` |
+| `delete` | `thread`, `target_author`, `target_ts`, `scope` `me`/`everyone` | `message_updated` bzw. `message_removed`; `data {message_id}` |
+| `mark_read` | `thread`, `up_to_ts` | Lesebestätigungen senden, `thread_updated`, `unread_total`; `data {count}` |
+| `typing` | `thread`, `started` | nur wenn online; `data {sent}` |
 | `set_draft` | `thread`, `text` | |
 | `thread_delete` | `thread` | Verlauf lokal löschen, `thread_removed` |
 | `thread_archive` | `thread`, `archived` | |
 | `thread_mute` | `thread`, `until` (0 = aus, -1 = immer) | |
 | `group_create` | `title`, `members` `[aci]`, `avatar` (Pfad, optional) | `thread_updated`, `result.data.thread` |
-| `group_update` | `group`, `title`/`description`/`avatar` (je optional; `avatar:""` entfernt) | `group_updated` |
-| `group_add_members` | `group`, `members` `[aci]` | |
-| `group_remove_member` | `group`, `member` | |
-| `group_leave` | `group` | |
-| `profile_set` | `given_name`, `family_name`, `about`, `avatar` (Pfad, `""` entfernt, fehlt = unverändert) | `profile_updated` |
+| `group_update` | `group`, `title`/`description`/`avatar` (je optional; `avatar:""` entfernt) | `group_updated`; `data {thread}` |
+| `group_add_members` | `group`, `members` `[aci]` | `data {thread, added, invited}` |
+| `group_remove_member` | `group`, `member` (Mitglied oder Einladung) | `data {thread}` |
+| `group_leave` | `group`, `new_admin` (ACI, optional) | `data {thread}`; als letzter Admin einer Gruppe mit weiteren Mitgliedern ohne `new_admin` Fehler `last_admin` |
+| `profile_set` | `given_name`, `family_name`, `about`, `avatar` (Pfad, `""` entfernt, fehlt = unverändert) | `profile_updated`; `data` wie Abfrage `profile` |
 | `contact_lookup` | `phone` oder `username` | `result.data {aci, name}` oder Fehler `not_found` |
-| `attachment_download` | `message_id`, `index` | `message_updated` |
-| `block` | `aci` oder `group`, `blocked` | |
-| `verify_identity` | `aci`, `verified` | |
+| `attachment_download` | `message_id`, `index` | `message_updated`; `data {file}` oder `{already:true}` |
+| `block` | `aci` oder `group`, `blocked` | `thread_updated`; `data {blocked, synced}` |
+| `verify_identity` | `aci`, `verified` | `data {safety_number, verified}` |
+
+Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung nach `:`): `not_registered`,
+`already_registered`, `unknown_command`, `not_found`, `not_member`, `forbidden`, `last_admin`, `conflict`,
+`rate_limited`, `rejected`, `invalid_phone`, `no_identity`, `not_supported`, `edit_window_expired`,
+`no_registration_session`, `wrong_code`, `registration_lock`, `session_expired`, `unknown group: …`,
+`invalid group: …`, `invalid thread id: …`, `message not found`, `empty message`. Andere Fehler sind freier Text.
 
 ## Ereignisse (`EventSink::deliver`)
 
@@ -69,38 +79,77 @@ Jeder Befehl ist ein Objekt mit `"cmd"`. Der Kern antwortet mit `{"ev":"result",
 |---|---|
 | `account_state` | `state` `unregistered`/`linking`/`registering`/`registered`, `number`, `aci`, `device_id`, `primary` |
 | `provisioning_url` | `url` |
-| `registration` | `step` `captcha_required`/`code_sent`/`voice_available` `{in_seconds}`/`pin_required`/`failed`, `message` |
-| `connection` | `state` `offline`/`connecting`/`online`/`draining`, `error` |
-| `queue_empty` | |
+| `registration` | `step` `captcha_required`/`code_sent`/`voice_available` `{in_seconds}`/`pin_required`/`failed`, `message` (Felder je Schritt siehe unten) |
+| `connection` | `state` `offline`/`connecting`/`online`/`draining`, `error` (nur bei `offline` nach Abbruch) |
+| `queue_empty` | (je Verbindung, siehe Verbindung) |
 | `message_new` | `message` (siehe unten) |
 | `message_updated` | `message` |
 | `message_removed` | `thread`, `id` |
 | `thread_updated` | `thread` (siehe unten) |
 | `thread_removed` | `thread` |
 | `typing` | `thread`, `author`, `started` |
-| `unread_total` | `count` |
-| `notify` | `thread`, `message_id`, `title`, `body`, `sender_name`, `avatar` - nur für neue, nicht stumme, ungelesene Nachrichten von anderen |
+| `unread_total` | `count` - Summe `unread` aller nicht stummgeschalteten Threads (archivierte zählen mit); kommt auch einmal beim Start |
+| `notify` | `thread`, `message_id`, `title` (Chatname), `body` (Text, sonst MIME-Typ des ersten Anhangs), `sender_name` (Autor), `avatar` - nur für neue, nicht stumme, ungelesene Nachrichten (`kind:"text"`) von anderen, nicht für eigene oder Systemnachrichten |
 | `notify_clear` | `thread` - auf anderem Gerät gelesen |
 | `profile_updated` | `profile` |
-| `group_updated` | `thread` |
+| `group_updated` | `thread` (Thread-ID als Zeichenkette, kein Objekt; Objekt per Abfrage `thread`) |
 | `identity_changed` | `aci` |
 | `call_incoming` | `thread`, `video` - Platzhalter, Anrufe noch nicht umgesetzt |
-| `error` | `scope`, `message` |
+| `error` | `scope` (`account`, `send`), `message` |
+
+### Felder von `registration`
+
+| step | Felder |
+|---|---|
+| `code_sent` | `transport` (`sms`/`voice`), `next_sms`, `next_call`, `next_verification_attempt` (Sekunden oder null) |
+| `voice_available` | `in_seconds`; kommt direkt nach `code_sent`, sobald der Server `nextCall` liefert |
+| `captcha_required` | - (Captcha von `https://signalcaptchas.org/registration/generate.html`, dann `register_primary` mit `captcha`) |
+| `pin_required` | `message`, `time_remaining` (Registrierungssperre; Wiederherstellen per PIN ist nicht umgesetzt) |
+| `failed` | `message` (`rate_limited`, `wrong code`, `verification session expired` oder Servertext), ggf. `retry_after` (Sekunden), `next_sms`, `next_call` |
+
+### Verbindung
+
+1. Jede neue Verbindung meldet `connecting`, dann `online` bzw. bei `drain` `draining`, und genau einmal
+   `queue_empty`, sobald die Server-Warteschlange abgeholt ist. Erst ab `queue_empty` gilt sie als online; dann sendet
+   der Kern seine Warteschlange (und danach bei jedem neuen Eintrag sowie alle 60 s erneut, solange Einträge offen sind).
+2. `connect` auf eine bestehende Verbindung wechselt nur den Modus. `drain` auf eine bereits geleerte Verbindung sendet
+   Ausstehendes (höchstens 20 s), meldet sofort `queue_empty` und trennt mit `connection{state:"offline"}` (ohne
+   `error`). Eine `drain`-Verbindung trennt ebenso nach ihrem `queue_empty`.
+3. `disconnect` sendet Ausstehendes höchstens 2 s lang und meldet dann `connection{state:"offline"}`.
+4. Bei Verbindungsabbruch kommt `connection{state:"offline", error}`. Der Kern verbindet nicht selbst neu; das
+   entscheidet die Plattform (SyncScheduler).
+5. Ohne Konto schlägt `connect` mit `not_registered` fehl.
+
+### Systemnachrichten
+
+Nachrichten mit `kind:"system"` haben einen maschinenlesbaren `body` der Form `code` oder `code:argument`; die
+Oberfläche übersetzt ihn. `author` ist, wer die Änderung ausgelöst hat (`outgoing:true`, wenn wir selbst auf einem
+anderen Gerät). Der Kern erzeugt derzeit:
+
+| body | Bedeutung |
+|---|---|
+| `group_update` | Gruppe geändert (Titel, Mitglieder, Rechte, Bild ...) |
+| `expire_timer:<sekunden>` | Zeit für verschwindende Nachrichten gesetzt, `0` = aus |
+
+Systemnachrichten zählen nicht als ungelesen, lösen kein `notify` aus und werden nicht zu `thread.last_snippet`.
 
 ## Abfragen (`query`)
 
-Objekt mit `"q"`; Antwort ist JSON.
+Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs liefern `null` (`thread`, `message`,
+`group`) bzw. `[]` (`messages`). Bei einem Fehler (unbekannte Abfrage, Datenbankfehler) kommt ein Objekt
+`{"error": "..."}`.
 
 | q | Felder | Antwort |
 |---|---|---|
 | `account` | | wie `account_state` |
-| `threads` | `archived` (bool) | `[thread]`, sortiert nach letzter Aktivität |
-| `thread` | `thread` | `thread` |
-| `messages` | `thread`, `before_id` (optional), `limit` | `[message]`, neueste zuletzt |
-| `message` | `id` | `message` |
+| `threads` | `archived` (bool) | `[thread]`, sortiert nach letzter Aktivität (`last_ts` absteigend) |
+| `thread` | `thread` | `thread` oder `null` |
+| `messages` | `thread`, `before_id` (optional), `limit` (Vorgabe 50, höchstens 500) | `[message]`, neueste zuletzt; mit `before_id` die `limit` Nachrichten direkt davor |
+| `message` | `id` | `message` oder `null` |
+| `unread_total` | | Zahl, wie Ereignis `unread_total` |
 | `contacts` | `filter` (optional) | `[{aci, name, number, username, avatar, blocked}]` |
 | `profile` | | `{given_name, family_name, about, avatar, number, username}` |
-| `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [...], invite_link, i_am_admin}` |
+| `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [{aci, name}], invite_link, i_am_admin}` oder `null` |
 | `identity` | `aci` | `{safety_number, verified}` |
 
 ## Objekte
@@ -108,7 +157,7 @@ Objekt mit `"q"`; Antwort ist JSON.
 ```json
 thread = {
   "id": "c:…", "kind": "contact|group|self", "title": "…", "avatar": "/pfad|''",
-  "last_ts": 0, "last_snippet": "…", "last_author": "…", "unread": 0,
+  "last_ts": 0, "last_snippet": "…", "last_author": "…", "last_author_aci": "<aci>|''", "unread": 0,
   "muted_until": 0, "archived": false, "draft": "", "typing": [], "blocked": false,
   "left": false, "member_count": 0
 }
@@ -119,7 +168,20 @@ message = {
   "quote": {"author": "<aci>", "author_name": "…", "ts": 0, "body": "…"} | null,
   "reactions": [{"emoji": "👍", "count": 2, "mine": true, "authors": ["…"]}],
   "attachments": [{"index": 0, "mime": "image/jpeg", "file": "/pfad|''", "thumb": "/pfad|''",
-                   "width": 0, "height": 0, "size": 0, "name": "…", "state": "remote|loading|ready|failed"}],
+                   "width": 0, "height": 0, "size": 0, "name": "…", "caption": "…", "sticker": false,
+                   "state": "remote|loading|ready|failed"}],
   "expires_in": 0
 }
 ```
+
+- `thread.last_ts`: Zeit der neuesten nicht gelöschten Nachricht (auch Systemnachricht); 0 ohne Nachrichten.
+- `thread.last_snippet`: Text der neuesten nicht gelöschten Nachricht, die keine Systemnachricht ist (höchstens 200
+  Zeichen); ohne Text der Dateiname des ersten Anhangs, sonst sein MIME-Typ.
+- `thread.last_author`: Anzeigename des Autors dieser Nachricht, leer bei eigenen Nachrichten; `last_author_aci` ist
+  die ACI (bei eigenen Nachrichten die eigene).
+- `thread.title`: Chatname; für Kontakte Name aus dem Adressbuch des Hauptgeräts, sonst Profilname, Nummer,
+  Benutzername oder notfalls die ACI. Für `n:self` leer. `typing` ist in Abfragen immer `[]` (nur im Ereignis gefüllt).
+- `message.author_name`: Anzeigename wie oben, leer bei eigenen Nachrichten. `status` ist bei eingehenden immer
+  `received`.
+- Anhänge: `caption` ist die Bildunterschrift, `sticker:true` markiert einen Sticker (immer der letzte Eintrag).
+  `file`/`thumb` sind leer, solange `state` nicht `ready` ist; `width`/`height` können 0 sein.
