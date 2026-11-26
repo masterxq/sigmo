@@ -37,11 +37,16 @@ SigmoApi::SigmoApi(CoreBackend *core, QObject *parent)
     connect(m_typingTimer, &QTimer::timeout, this, &SigmoApi::expireTyping);
     if (m_core)
         connect(m_core, &CoreBackend::event, this, &SigmoApi::onEvent);
-    // The app reports start-up failures of the databases through errorOccurred("database", ...).
+    // The app reports start-up failures through errorOccurred: "database" (the databases do not open with their
+    // key) and "keychain" (the key could not be read from the wallet).
     connect(this, &SigmoApi::errorOccurred, this, [this](const QString &scope, const QString &message) {
-        if (scope == QLatin1String("database") && message != m_databaseError) {
-            m_databaseError = message.isEmpty() ? QStringLiteral("?") : message;
+        const QString text = message.isEmpty() ? QStringLiteral("?") : message;
+        if (scope == QLatin1String("database") && text != m_databaseError) {
+            m_databaseError = text;
             Q_EMIT databaseErrorChanged();
+        } else if (scope == QLatin1String("keychain") && text != m_keyError) {
+            m_keyError = text;
+            Q_EMIT keyErrorChanged();
         }
     });
     refresh();
@@ -360,6 +365,15 @@ void SigmoApi::setUiSettingsLocation(const QUrl &location)
         return;
     m_uiSettingsLocation = location;
     Q_EMIT uiSettingsLocationChanged();
+}
+
+void SigmoApi::retryKey()
+{
+    if (!m_keyError.isEmpty()) {
+        m_keyError.clear();
+        Q_EMIT keyErrorChanged();
+    }
+    Q_EMIT keyRetryRequested();
 }
 
 void SigmoApi::requestDataReset()

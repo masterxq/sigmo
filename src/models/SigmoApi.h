@@ -55,6 +55,9 @@ class SigmoApi : public QObject
     // Last error opening the databases (errorOccurred with scope "database"); "" if none. Kept so a window
     // opened later can still offer to start over.
     Q_PROPERTY(QString databaseError READ databaseError NOTIFY databaseErrorChanged)
+    // Last error reading the database key from the wallet (errorOccurred with scope "keychain"); "" if none. The
+    // data is intact; retryKey() asks the wallet again.
+    Q_PROPERTY(QString keyError READ keyError NOTIFY keyErrorChanged)
     // File for the UI's own settings (QtCore Settings in Main.qml); empty means Qt's default location.
     Q_PROPERTY(QUrl uiSettingsLocation READ uiSettingsLocation NOTIFY uiSettingsLocationChanged)
     // A phone book is attached and enabled (it has entries or is still loading).
@@ -94,6 +97,7 @@ public:
     QString sendCaptchaToken() const { return m_sendCaptchaToken; }
     QString sendCaptchaUrl() const;
     QString databaseError() const { return m_databaseError; }
+    QString keyError() const { return m_keyError; }
     QUrl uiSettingsLocation() const { return m_uiSettingsLocation; }
     void setUiSettingsLocation(const QUrl &location);
 
@@ -162,6 +166,8 @@ public:
     // Start over after a database error: emits dataResetRequested() (the app keeps the old data aside and
     // restarts the core) and clears databaseError.
     Q_INVOKABLE void requestDataReset();
+    // Try reading the database key again after a wallet error: emits keyRetryRequested() and clears keyError.
+    Q_INVOKABLE void retryKey();
 
     // Queries
     Q_INVOKABLE QVariantMap thread(const QString &thread) const;
@@ -241,6 +247,9 @@ Q_SIGNALS:
     void uiSettingsLocationChanged();
     // The user asked to start over after a database error.
     void dataResetRequested();
+    void keyErrorChanged();
+    // The user asked to read the database key again.
+    void keyRetryRequested();
     // A send challenge was solved (ok) or rejected (error); the dialog closes or shows the error.
     void captchaSubmitted(bool ok, const QString &error);
 
@@ -292,6 +301,7 @@ private:
     QString m_sendCaptchaToken;
     qint64 m_captchaCommand = -1;
     QString m_databaseError;
+    QString m_keyError;
     QUrl m_uiSettingsLocation;
     QString m_activeThread;
     bool m_windowActive = false;

@@ -73,9 +73,15 @@ Kirigami.ApplicationWindow {
             callDialog.open();
         }
         function onErrorOccurred(scope, message) {
-            // Database errors get their own dialog (Sigmo.databaseError).
-            if (scope !== "database")
+            // Database and wallet errors get their own dialogs (Sigmo.databaseError, Sigmo.keyError).
+            if (scope !== "database" && scope !== "keychain")
                 root.showPassiveNotification(message, "long");
+        }
+        function onKeyErrorChanged() {
+            if (Sigmo.keyError.length > 0)
+                keyDialog.open();
+            else
+                keyDialog.close();
         }
         function onDatabaseErrorChanged() {
             if (Sigmo.databaseError.length > 0)
@@ -100,6 +106,8 @@ Kirigami.ApplicationWindow {
         resetStack();
         if (Sigmo.databaseError.length > 0)
             databaseDialog.open();
+        if (Sigmo.keyError.length > 0)
+            keyDialog.open();
         if (Sigmo.sendCaptchaToken.length > 0)
             openCaptchaDialog();
     }
@@ -125,6 +133,26 @@ Kirigami.ApplicationWindow {
                 onTriggered: {
                     databaseDialog.close();
                     Sigmo.requestDataReset();
+                }
+            }
+        ]
+    }
+
+    // The key of the message database could not be read from the wallet (locked, prompt cancelled or not
+    // answered). The data is intact; only trying again is offered, never starting over.
+    Kirigami.PromptDialog {
+        id: keyDialog
+        title: i18nc("@title:dialog", "Wallet not available")
+        subtitle: i18n("Sigmo could not get the key for your messages from the wallet. The wallet may be locked, or the request was cancelled or not answered. Your messages are not affected.\n\nUnlock the wallet and try again.\n\nDetails: %1",
+                       Sigmo.keyError)
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                text: i18nc("@action:button", "Try Again")
+                icon.name: "view-refresh"
+                onTriggered: {
+                    keyDialog.close();
+                    Sigmo.retryKey();
                 }
             }
         ]
@@ -307,6 +335,7 @@ Kirigami.ApplicationWindow {
         callDialog.close();
         captchaDialog.close();
         databaseDialog.close();
+        keyDialog.close();
         pageStack.layers.clear();
         if (!Sigmo.registered)
             resetStack();
@@ -372,6 +401,9 @@ Kirigami.ApplicationWindow {
             return true;
         case "dberror":
             databaseDialog.open();
+            return true;
+        case "keyerror":
+            keyDialog.open();
             return true;
         case "incoming-call":
             callDialog.thread = arg;

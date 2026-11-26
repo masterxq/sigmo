@@ -2,10 +2,9 @@
 #include "Application.h"
 #include "Services.h"
 #include "UiSettings.h"
-#include "DataReset.h"
+#include "CoreBoot.h"
 #include "platform/AddressBook.h"
 #include "platform/Settings.h"
-#include "bridge/DatabaseKey.h"
 #include "mock/MockCore.h"
 #include "models/SigmoApi.h"
 #include "models/SigmoModels.h"
@@ -199,55 +198,33 @@ int main(int argc, char *argv[])
         }
         const bool useKeychain = !parser.isSet(u"no-keychain"_s);
 
-        // Errors are reported after the window had a chance to load, otherwise nobody would see them.
-        auto reportError = [api](const QString &message) {
-            QTimer::singleShot(0, api, [api, message] {
-                Q_EMIT api->errorOccurred(u"database"_s, message);
-            });
-        };
-
-        // Fetches the key and starts the core; firstStart also brings up services and window.
-        auto bootCore = std::make_shared<std::function<void(bool)>>();
-        *bootCore = [rustCore, dataDir, useKeychain, startUi, reportError, &qapp](bool firstStart) {
-            QDir().mkpath(dataDir);
-            auto *key = new DatabaseKey(dataDir, &qapp);
-            key->setUseKeychain(useKeychain);
-            QObject::connect(key, &DatabaseKey::ready, &qapp, [=](const QString &k) {
-                key->deleteLater();
-                const QString error = rustCore->start(dataDir, k);
-                if (firstStart) {
-                    startUi();
-                }
-                if (!error.isEmpty()) {
-                    reportError(i18n("The message database could not be opened: %1", error));
-                }
-            });
-            QObject::connect(key, &DatabaseKey::failed, &qapp, [=](const QString &message) {
-                key->deleteLater();
-                qCWarning(lcMain) << "database key unavailable:" << message;
-                if (firstStart) {
-                    startUi();
-                }
-                reportError(i18n("The key for the message database could not be read from the wallet: %1", message));
-            });
-            key->load();
-        };
-
-        // "Start over" after a broken database: the old data is kept next to the new directory, never deleted.
-        auto *reset = new DataReset([rustCore, dataDir, bootCore] {
-            rustCore->shutdown();
-            const QString backup =
-                dataDir + u".backup-"_s + QDateTime::currentDateTime().toString(u"yyyyMMdd-HHmmss"_s);
-            if (QDir(dataDir).exists() && !QDir().rename(dataDir, backup)) {
-                qCWarning(lcMain) << "could not move" << dataDir << "aside";
-            } else {
-                qCInfo(lcMain) << "data reset, old data kept in" << backup;
+        auto *boot = new CoreBoot(dataDir,
+                                  useKeychain,
+                                  {[rustCore](const QString &dir, const QString &key) {
+                                       return rustCore->start(dir, key);
+                                   },
+                                   [rustCore] {
+                                       rustCore->shutdown();
+                                       return true;
+                                   }},
+                                  &qapp);
+        // Errors are queued so that a window opened by the first attempt is loaded before the dialog is asked for.
+        QObject::connect(boot, &CoreBoot::keyFailed, api, [api](const QString &message) {
+            Q_EMIT api->errorOccurred(u"keychain"_s, message);
+        }, Qt::QueuedConnection);
+        QObject::connect(boot, &CoreBoot::databaseFailed, api, [api](const QString &message) {
+            Q_EMIT api->errorOccurred(u"database"_s, message);
+        }, Qt::QueuedConnection);
+        // Services and window come up after the first attempt, whatever its result.
+        QObject::connect(boot, &CoreBoot::attemptFinished, &qapp, [startUi, started = false]() mutable {
+            if (!std::exchange(started, true)) {
+                startUi();
             }
-            (*bootCore)(false);
-        }, &qapp);
-        QObject::connect(api, &SigmoApi::dataResetRequested, reset, &DataReset::run);
-
-        (*bootCore)(true);
+        });
+        // "Try again" after a wallet error; "Start over" after a database that does not open (old data kept aside).
+        QObject::connect(api, &SigmoApi::keyRetryRequested, boot, &CoreBoot::retryKey);
+        QObject::connect(api, &SigmoApi::dataResetRequested, boot, &CoreBoot::resetData);
+        boot->start();
     } else
 #endif
     {

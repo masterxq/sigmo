@@ -196,7 +196,7 @@ int main(int argc, char **argv)
                           QStringLiteral("details:Wander"), QStringLiteral("details:Mia"), QStringLiteral("profile"), QStringLiteral("settings"),
                           QStringLiteral("newchat"), QStringLiteral("newgroup"), QStringLiteral("devices"), QStringLiteral("calls"),
                           QStringLiteral("archive"), QStringLiteral("safety:Mia"), QStringLiteral("captcha"),
-                          QStringLiteral("newchat:end"), QStringLiteral("dberror"), QStringLiteral("search:Wander"),
+                          QStringLiteral("newchat:end"), QStringLiteral("dberror"), QStringLiteral("keyerror"), QStringLiteral("search:Wander"),
                           QStringLiteral("details:Lena")};
         sizes = {QStringLiteral("415x920"), QStringLiteral("1280x800")};
     }
@@ -242,6 +242,8 @@ int main(int argc, char **argv)
                 core.simulateSendCaptcha();
             if (name == QLatin1String("dberror"))
                 Q_EMIT SigmoModels::api()->errorOccurred(QStringLiteral("database"), QStringLiteral("file is not a database"));
+            if (name == QLatin1String("keyerror"))
+                Q_EMIT SigmoModels::api()->errorOccurred(QStringLiteral("keychain"), QStringLiteral("The wallet did not answer."));
             if (name == QLatin1String("typing")) {
                 core.simulateTyping(arg);
                 QMetaObject::invokeMethod(window, "preview", Q_ARG(QVariant, QStringLiteral("chat")), Q_ARG(QVariant, arg));

@@ -19,3 +19,10 @@ add_test(NAME app-application COMMAND test_application)
 set_tests_properties(app-application PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_MOBILE=1;QT_LOGGING_RULES=sigmo.*.debug=false"
     TIMEOUT 120)
+
+# Start of the core: key file, key and database errors, starting over.
+add_executable(test_coreboot test_coreboot.cpp)
+target_include_directories(test_coreboot PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
+target_link_libraries(test_coreboot PRIVATE sigmo_app Qt6::Test)
+add_test(NAME app-coreboot COMMAND test_coreboot)
+set_tests_properties(app-coreboot PROPERTIES ENVIRONMENT "QT_LOGGING_RULES=sigmo.*.debug=false" TIMEOUT 60)
