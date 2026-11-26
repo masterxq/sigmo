@@ -4,6 +4,7 @@
 //! (see docs/schnittstelle.md).
 
 pub mod account;
+pub mod attachments;
 pub mod core;
 pub mod groups;
 pub mod identity;
