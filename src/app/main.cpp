@@ -16,6 +16,7 @@
 #include <KDBusService>
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
+#include <KSignalHandler>
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDateTime>
@@ -28,6 +29,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <csignal>
 #include <functional>
 #include <memory>
 
@@ -284,7 +286,18 @@ int main(int argc, char *argv[])
         startUi();
     }
 
+    // Logout and shutdown end the session with SIGTERM (systemd), a terminal with SIGINT or SIGHUP: leave the event
+    // loop so that the core is stopped properly below.
+    for (const int signal : {SIGTERM, SIGINT, SIGHUP}) {
+        KSignalHandler::self()->watchSignal(signal);
+    }
+    QObject::connect(KSignalHandler::self(), &KSignalHandler::signalReceived, &qapp, [](int signal) {
+        qCInfo(lcMain) << "quitting on signal" << signal;
+        QCoreApplication::quit();
+    });
+
     const int rc = QApplication::exec();
     core->shutdown();
+    qCInfo(lcMain) << "core stopped, exiting";
     return rc;
 }
