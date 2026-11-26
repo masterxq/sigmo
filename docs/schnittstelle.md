@@ -11,7 +11,7 @@ fn sigmo_core_start(data_dir: &str, db_key: &str, sink: UniquePtr<EventSink>) ->
 impl CoreHandle {
     fn command(&self, json: &str) -> u64;   // asynchron, liefert die Befehls-ID; Ergebnis als Ereignis "result"
     fn query(&self, json: &str) -> String;  // synchron, nur lesend, aus dem Qt-Hauptthread; antwortet sofort aus der DB
-    fn shutdown(&self);                     // sauber beenden (blockiert höchstens 2 s)
+    fn shutdown(&self) -> bool;             // sauber beenden (blockiert höchstens 2 s), true = Kern-Thread beendet
 }
 // C++ stellt bereit
 class EventSink { void deliver(rust::Str json) const; };  // wird aus dem Kern-Thread gerufen
@@ -19,6 +19,12 @@ class EventSink { void deliver(rust::Str json) const; };  // wird aus dem Kern-T
 
 `EventSink::deliver` darf nur kopieren und per `QMetaObject::invokeMethod(..., Qt::QueuedConnection)` in den
 Hauptthread weiterreichen.
+
+`shutdown`: ab dem Aufruf liefert der Kern keine Ereignisse mehr an den Sink (auch keine `result` für danach
+gesendete Befehle). Rückgabe `false` heißt: der Kern-Thread lief nach 2 s noch (er beendet sich weiter und hält
+bis dahin die Datenbanken offen); ein erneuter Aufruf wartet noch einmal bis zu 2 s und meldet dann `true`, sobald
+er beendet ist. Pro Prozess und Datenordner läuft höchstens ein Kern: `sigmo_core_start` schlägt mit
+`core_running: …` fehl, solange ein früherer Kern-Thread desselben Ordners (gleicher Pfad) noch läuft.
 
 ## Bezeichner
 
@@ -75,7 +81,7 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 `rate_limited`, `rejected`, `invalid_phone`, `no_identity`, `not_supported`, `edit_window_expired`,
 `no_registration_session`, `wrong_code`, `registration_lock`, `session_expired`, `unknown group: …`,
 `invalid group: …`, `invalid thread id: …`, `message not found`, `empty message`, `missing seconds`,
-`invalid seconds: …`. Andere Fehler sind freier Text.
+`invalid seconds: …`. Andere Fehler sind freier Text. Beim Start (`sigmo_core_start`) zusätzlich `core_running: …`.
 
 ## Ereignisse (`EventSink::deliver`)
 

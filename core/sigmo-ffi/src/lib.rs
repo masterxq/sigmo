@@ -17,8 +17,9 @@ mod ffi {
         /// Read-only query (JSON object with "q"); answers synchronously from the database.
         fn query(self: &CoreHandle, json: &str) -> String;
 
-        /// Stops the core thread, blocking for at most two seconds.
-        fn shutdown(self: &CoreHandle);
+        /// Stops the core thread, blocking for at most two seconds; no events follow. Returns whether the thread
+        /// has ended (false: it still runs and a new start for the same data directory fails until it ends).
+        fn shutdown(self: &CoreHandle) -> bool;
     }
 
     unsafe extern "C++" {
@@ -67,7 +68,7 @@ impl CoreHandle {
         self.0.query(json)
     }
 
-    fn shutdown(&self) {
+    fn shutdown(&self) -> bool {
         self.0.shutdown()
     }
 }

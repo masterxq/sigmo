@@ -83,7 +83,18 @@ int main(int argc, char **argv)
         if (!events.waitFor("\"id\":" + std::to_string(id))) {
             return fail("no result event");
         }
-        core->shutdown();
+        // One core per data directory: a second start fails while the first one runs.
+        try {
+            auto second = sigmo::ffi::sigmo_core_start(dir, "test-key", std::make_unique<TestSink>(&events));
+            return fail("second core for the same directory started");
+        } catch (const rust::Error &e) {
+            if (std::string(e.what()).find("core_running") == std::string::npos) {
+                return fail(std::string("second start: ") + e.what());
+            }
+        }
+        if (!core->shutdown()) {
+            return fail("core thread did not end");
+        }
     } catch (const rust::Error &e) {
         return fail(std::string("start failed: ") + e.what());
     }

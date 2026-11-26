@@ -760,3 +760,25 @@ fn voice_notes() {
         assert_eq!(crate::send::outgoing_files(&json!(["/a", {"path": "/b"}, 3, {"voice_note": true}])).len(), 2);
     });
 }
+
+#[test]
+fn shutdown_ends_the_core_and_its_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    // A raw key as the application uses: a passphrase runs the key derivation for every connection, which in
+    // debug builds can keep the core in its start-up longer than shutdown waits.
+    let key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let core = crate::core::start(Config::new(dir.path(), key), Box::new(Collect(events.clone()))).unwrap();
+    // One core per data directory.
+    let err = crate::core::start(Config::new(dir.path(), key), Box::new(Collect(events.clone()))).err().unwrap();
+    assert!(err.to_string().starts_with("core_running"), "{err}");
+    assert!(core.shutdown());
+    assert!(core.shutdown(), "a second call reports the ended thread again");
+    let before = events.lock().unwrap().len();
+    core.command(r#"{"cmd":"set_draft","thread":"n:self","text":"x"}"#);
+    core.command("not json");
+    assert_eq!(events.lock().unwrap().len(), before, "no events after shutdown");
+    // The directory is free again.
+    let again = crate::core::start(Config::new(dir.path(), key), Box::new(Collect(events.clone()))).unwrap();
+    assert!(again.shutdown());
+}

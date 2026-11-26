@@ -7,11 +7,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use presage::libsignal_service::configuration::SignalServers;
 use presage::manager::Registered;
 use presage::Manager;
@@ -51,6 +51,51 @@ enum Msg {
     Shutdown,
 }
 
+/// Passes events on until it is closed; after `close` returns, no delivery is running and none follows.
+struct Gate {
+    sink: Box<dyn EventSink>,
+    open: RwLock<bool>,
+}
+
+impl Gate {
+    fn close(&self) {
+        *self.open.write().unwrap_or_else(|p| p.into_inner()) = false;
+    }
+}
+
+impl EventSink for Gate {
+    fn deliver(&self, json: &str) {
+        let open = self.open.read().unwrap_or_else(|p| p.into_inner());
+        if *open {
+            self.sink.deliver(json);
+        }
+    }
+}
+
+/// Data directories with a running core thread (one core per directory and process).
+static RUNNING_DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Registration of a data directory in `RUNNING_DIRS`, released when the core thread ends.
+struct DirLock(PathBuf);
+
+impl DirLock {
+    fn acquire(dir: &Path) -> Result<Self> {
+        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+        let mut running = RUNNING_DIRS.lock().unwrap_or_else(|p| p.into_inner());
+        if running.contains(&dir) {
+            bail!("core_running: a core for {} is still running", dir.display());
+        }
+        running.push(dir.clone());
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        RUNNING_DIRS.lock().unwrap_or_else(|p| p.into_inner()).retain(|d| d != &self.0);
+    }
+}
+
 /// Handle owned by the embedding application.
 pub struct CoreHandle {
     tx: mpsc::UnboundedSender<Msg>,
@@ -58,7 +103,9 @@ pub struct CoreHandle {
     reader: Mutex<Reader>,
     done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-    sink: Arc<dyn EventSink>,
+    sink: Arc<Gate>,
+    /// `shutdown` was called (dropping the handle then does not wait again).
+    stopping: AtomicBool,
 }
 
 impl CoreHandle {
@@ -92,17 +139,27 @@ impl CoreHandle {
         }
     }
 
-    /// Stops the core. Waits at most two seconds; queued outgoing messages stay in the database.
-    pub fn shutdown(&self) {
+    /// Stops the core. Waits at most two seconds; queued outgoing messages stay in the database. From the call
+    /// on no events are delivered any more. Returns whether the core thread has ended; after `false` it may
+    /// still hold the databases open, and `start` for the same data directory fails until it ends (calling
+    /// `shutdown` again waits once more).
+    pub fn shutdown(&self) -> bool {
+        self.stopping.store(true, Ordering::Relaxed);
+        self.sink.close();
         let _ = self.tx.send(Msg::Shutdown);
-        let done = self.done.lock().ok().and_then(|mut d| d.take());
-        if let Some(done) = done {
-            if done.recv_timeout(Duration::from_secs(2)).is_ok() {
-                if let Some(t) = self.thread.lock().ok().and_then(|mut t| t.take()) {
+        let mut done = self.done.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(rx) = done.as_ref() else { return true };
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                done.take();
+                if let Some(t) = self.thread.lock().unwrap_or_else(|p| p.into_inner()).take() {
                     let _ = t.join();
                 }
-            } else {
+                true
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 warn!("core thread did not stop in time");
+                false
             }
         }
     }
@@ -110,7 +167,13 @@ impl CoreHandle {
 
 impl Drop for CoreHandle {
     fn drop(&mut self) {
-        self.shutdown();
+        if self.stopping.load(Ordering::Relaxed) {
+            // Already asked to stop; a thread that is still running ends on its own.
+            self.sink.close();
+            let _ = self.tx.send(Msg::Shutdown);
+        } else {
+            self.shutdown();
+        }
     }
 }
 
@@ -121,14 +184,16 @@ fn deliver(sink: &dyn EventSink, ev: &str, mut v: Value) {
     sink.deliver(&v.to_string());
 }
 
-/// Starts the core thread. Fails when the databases cannot be opened (for example a wrong key).
+/// Starts the core thread. Fails when the databases cannot be opened (for example a wrong key), and with
+/// `core_running` while an earlier core of the same data directory has not ended yet.
 pub fn start(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
     std::fs::create_dir_all(&config.data_dir).context("cannot create data directory")?;
+    let dir_lock = DirLock::acquire(&config.data_dir)?;
     restrict_permissions(&config.data_dir);
     let timeline_path = config.data_dir.join("sigmo.db");
     let timeline = Timeline::open(&timeline_path, &config.db_key)?;
     let reader = Reader::open(&timeline_path, &config.db_key)?;
-    let sink: Arc<dyn EventSink> = Arc::from(sink);
+    let sink = Arc::new(Gate { sink, open: RwLock::new(true) });
 
     let (tx, rx) = mpsc::unbounded_channel();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
@@ -162,6 +227,7 @@ pub fn start(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
             // Let in-flight tasks finish their database writes before the runtime goes away.
             drop(local);
             drop(rt);
+            drop(dir_lock);
             let _ = done_tx.send(());
         })?;
     match ready_rx.recv() {
@@ -182,6 +248,7 @@ pub fn start(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
         done: Mutex::new(Some(done_rx)),
         thread: Mutex::new(Some(thread)),
         sink,
+        stopping: AtomicBool::new(false),
     })
 }
 
