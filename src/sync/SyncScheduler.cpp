@@ -139,12 +139,15 @@ void SyncScheduler::setAccountReady(bool ready)
         return;
     }
     m_accountReady = ready;
-    if (ready && m_started && !wantPersistent()) {
-        startFetch();
+    if (!ready && m_fetching) {
+        // Withdraws the wakeup and reconciles.
+        endFetch(false);
         return;
     }
-    if (!ready && m_fetching) {
-        endFetch(false);
+    // Wakeups only exist for a registered account: planned now, or withdrawn.
+    planNext();
+    if (ready && m_started && !wantPersistent()) {
+        startFetch();
         return;
     }
     reconcile();
@@ -612,9 +615,14 @@ void SyncScheduler::planNext(bool keepBase)
     if (!m_started) {
         return;
     }
-    const qint64 interval = effectiveIntervalMs();
+    // Without a registered account (not set up, or the core did not start) there is nothing to fetch; neither
+    // scheduled wakeups nor the own timer, which would wake the phone for nothing.
+    const qint64 interval = m_accountReady ? effectiveIntervalMs() : 0;
     const QDateTime now = m_clock->now();
     if (interval <= 0) {
+        if (!m_nextSync.isValid() && !m_tickTimer->isActive()) {
+            return;
+        }
         m_plannedAt = {};
         m_nextSync = {};
         if (m_wakeup) {

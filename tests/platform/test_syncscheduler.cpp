@@ -547,6 +547,39 @@ private Q_SLOTS:
         QVERIFY(log.contains(u"disconnect"_s));
     }
 
+    // Not set up yet, or the core did not start: no scheduled wakeups and no own timer, so the phone is not woken
+    // for nothing. Wakeups start with a registered account and stop again when it goes away.
+    void noWakeupsWithoutAccount()
+    {
+        sched->setMode(Sync::Mode::Sparse);
+        sched->setNetwork(Sync::Network::Online);
+        sched->start();
+        QVERIFY(!sched->nextSync().isValid());
+        QVERIFY(log.filter(u"wake+"_s).isEmpty());
+        QVERIFY(!wakeup->scheduled.isValid());
+        sched->setPower(Sync::Power::Low);
+        sched->setWakeIntervalMinutes(30);
+        sched->prepareForSleep();
+        sched->resumed();
+        clock->advance(24 * 3600'000);
+        QVERIFY2(log.filter(u"wake+"_s).isEmpty(), qPrintable(log.join(u' ')));
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+        QCOMPARE(sleep->activeBlockers, 0);
+
+        log.clear();
+        core->emitEvent(u"account_state"_s, QJsonObject{{u"state"_s, u"registered"_s}});
+        QVERIFY(sched->nextSync().isValid());
+        QVERIFY(wakeup->scheduled.isValid());
+
+        log.clear();
+        core->emitEvent(u"account_state"_s, QJsonObject{{u"state"_s, u"unregistered"_s}});
+        QVERIFY(!sched->nextSync().isValid());
+        QVERIFY(!wakeup->scheduled.isValid());
+        log.clear();
+        clock->advance(24 * 3600'000);
+        QVERIFY2(log.filter(u"wake+"_s).isEmpty() && log.filter(u"connect"_s).isEmpty(), qPrintable(log.join(u' ')));
+    }
+
     void lowBatteryTurnsPersistentIntoSparse()
     {
         settlePersistent();
