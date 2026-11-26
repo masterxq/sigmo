@@ -66,6 +66,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `attachment_download` | `message_id`, `index` | `message_updated`; `data {file}` oder `{already:true}` |
 | `block` | `aci` oder `group`, `blocked` | `thread_updated`; `data {blocked, synced}` |
 | `verify_identity` | `aci`, `verified` | `data {safety_number, verified}` |
+| `submit_captcha` | `captcha` (Token aus `signalcaptcha://…`, Präfix wird entfernt), `token` (aus `captcha_required`, optional = der offene) | löst die Server-Prüfung, danach sendet die Warteschlange weiter; Fehler `no_challenge`, `captcha rejected: …` |
 | `set_options` | `read_receipts`, `typing_indicators`, `link_previews` (je bool, optional; fehlt = unverändert) | `data` wie Abfrage `options`; bei Änderung Ereignis `options`; auf dem Hauptgerät Sync an gekoppelte Geräte |
 
 Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung nach `:`): `not_registered`,
@@ -98,6 +99,7 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 | `call_incoming` | `thread`, `video` - Platzhalter, Anrufe noch nicht umgesetzt |
 | `error` | `scope` (`account`, `send`), `message` |
 | `options` | `read_receipts`, `typing_indicators`, `link_previews` - nach `set_options` oder Sync vom Hauptgerät |
+| `captcha_required` | `scope` (`send`), `token`, `options` (z. B. `["recaptcha","pushChallenge"]`) - der Server nimmt erst nach einer Prüfung wieder Nachrichten an (siehe unten) |
 
 ### Felder von `registration`
 
@@ -121,6 +123,15 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 4. Bei Verbindungsabbruch kommt `connection{state:"offline", error}`. Der Kern verbindet nicht selbst neu; das
    entscheidet die Plattform (SyncScheduler).
 5. Ohne Konto schlägt `connect` mit `not_registered` fehl.
+
+### Captcha beim Senden
+
+Verlangt der Server beim Senden eine Prüfung (HTTP 428, ProofRequired) und bietet `recaptcha` an, bleibt die
+Nachricht `pending`, die Warteschlange hält an und es kommt einmal `captcha_required {scope:"send", token, options}`.
+Die Oberfläche zeigt `https://signalcaptchas.org/challenge/generate.html` (nicht die Registrierungsseite), nimmt den
+`signalcaptcha://`-Link entgegen und schickt `submit_captcha {token, captcha}`. Danach geht die Warteschlange weiter.
+Ohne `recaptcha` in `options` (nur Push-Prüfung, die Sigmo nicht kann) wird die Nachricht `failed` und es kommt
+`error {scope:"send"}`. Nach einem Neustart fragt der Server beim nächsten Versuch erneut.
 
 ### Datenschutz-Optionen
 

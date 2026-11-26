@@ -413,3 +413,78 @@ fn privacy_options() {
         assert!(!presage::model::previews::link_previews_enabled());
     });
 }
+
+#[test]
+fn send_failures_are_classified() {
+    use crate::send::{classify, Failure};
+    use presage::libsignal_service::prelude::MessageSenderError;
+    use presage::libsignal_service::push_service::ServiceError;
+    type PErr = presage::Error<presage_store_sqlite::SqliteStoreError>;
+    let proof = MessageSenderError::ProofRequired { token: "t1".into(), options: vec!["recaptcha".into()] };
+    let e = anyhow::Error::new(PErr::MessageSenderError(Box::new(proof))).context("sending");
+    assert_eq!(classify(&e), Failure::Proof { token: "t1".into(), options: vec!["recaptcha".into()] });
+    let io = ServiceError::IO(std::io::Error::other("reset"));
+    assert_eq!(classify(&anyhow::Error::new(PErr::ServiceError(io))), Failure::Network);
+    let ws = MessageSenderError::ServiceError(ServiceError::WsClosing { reason: "gone" });
+    assert_eq!(classify(&anyhow::Error::new(PErr::MessageSenderError(Box::new(ws)))), Failure::Network);
+    let nf = MessageSenderError::ServiceError(ServiceError::UnregisteredRecipient);
+    assert_eq!(classify(&anyhow::Error::new(PErr::MessageSenderError(Box::new(nf)))), Failure::Permanent);
+    assert_eq!(classify(&anyhow::Error::new(std::io::Error::other("no file"))), Failure::Permanent);
+    assert_eq!(classify(&anyhow::anyhow!("permanent: unknown group")), Failure::Permanent);
+    assert_eq!(classify(&anyhow::anyhow!("something")), Failure::Other);
+}
+
+#[test]
+fn captcha_challenge_pauses_the_queue() {
+    run(async {
+        let f = Fixture::new().await;
+        let r = crate::send::send(&f.core, &json!({"thread": f.bob_thread(), "body": "hi"})).await.unwrap();
+        let id = r["message_id"].as_i64().unwrap();
+        let item = f.core.db.borrow().outbox_items().unwrap().remove(0);
+        f.take_events();
+        type PErr = presage::Error<presage_store_sqlite::SqliteStoreError>;
+        let proof = presage::libsignal_service::prelude::MessageSenderError::ProofRequired {
+            token: "tok".into(),
+            options: vec!["recaptcha".into(), "pushChallenge".into()],
+        };
+        let e = anyhow::Error::new(PErr::MessageSenderError(Box::new(proof)));
+        assert!(!crate::send::on_send_error(&f.core, &item, &e));
+        let ev = f.take_events();
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0], json!({"ev": "captcha_required", "scope": "send", "token": "tok", "options": ["recaptcha", "pushChallenge"]}));
+        assert_eq!(f.core.proof_required.borrow().as_deref(), Some("tok"));
+        // The message waits instead of failing; the item is not charged an attempt.
+        assert_eq!(f.query(json!({"q": "message", "id": id}))["status"], "pending");
+        assert_eq!(f.core.db.borrow().outbox_items().unwrap()[0].attempts, 0);
+        // A flush does nothing while the challenge is open.
+        f.core.online.set(true);
+        crate::send::flush_outbox(&f.core).await;
+        f.core.online.set(false);
+        assert_eq!(f.core.db.borrow().outbox_len().unwrap(), 1);
+        assert!(!f.core.flushing.get());
+        assert!(crate::send::submit_captcha(&f.core, &json!({"captcha": ""})).await.is_err());
+
+        // Without the captcha option the message fails as before.
+        f.core.proof_required.borrow_mut().take();
+        let proof = presage::libsignal_service::prelude::MessageSenderError::ProofRequired {
+            token: "tok".into(),
+            options: vec!["pushChallenge".into()],
+        };
+        let e = anyhow::Error::new(PErr::MessageSenderError(Box::new(proof)));
+        assert!(crate::send::on_send_error(&f.core, &item, &e));
+        assert_eq!(f.query(json!({"q": "message", "id": id}))["status"], "failed");
+    });
+}
+
+#[test]
+fn cancelled_flush_does_not_block_the_queue() {
+    run(async {
+        let f = Fixture::new().await;
+        // What a flush that is dropped mid-send (timeout of disconnect/drain, aborted task) leaves behind.
+        {
+            f.core.flushing.set(true);
+            let _guard = crate::send::FlushGuard(&f.core);
+        }
+        assert!(!f.core.flushing.get(), "a dropped flush must release the flag");
+    });
+}

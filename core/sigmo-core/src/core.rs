@@ -271,6 +271,7 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "block" => profile::block(core, cmd).await,
         "verify_identity" => profile::verify_identity(core, cmd).await,
         "set_options" => crate::options::set_options(core, cmd).await,
+        "submit_captcha" => send::submit_captcha(core, cmd).await,
         other => {
             let _ = id;
             Err(anyhow!("unknown_command: {other}"))
@@ -306,6 +307,8 @@ pub struct Core {
     /// True once the receive loop reported the first `queue_empty` of a connection.
     pub online: Cell<bool>,
     pub outbox_wake: Notify,
+    /// Token of a pending server challenge (`captcha_required`); the queue waits until it is answered.
+    pub proof_required: RefCell<Option<String>>,
     /// Guards against two concurrent outbox flushes.
     pub flushing: Cell<bool>,
     pub typing: RefCell<HashMap<String, Vec<String>>>,
@@ -328,6 +331,7 @@ impl Core {
             receive_generation: Cell::new(0),
             online: Cell::new(false),
             outbox_wake: Notify::new(),
+            proof_required: RefCell::new(None),
             flushing: Cell::new(false),
             typing: RefCell::new(HashMap::new()),
             typing_seq: RefCell::new(HashMap::new()),

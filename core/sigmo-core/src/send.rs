@@ -311,13 +311,24 @@ pub fn thread_mute(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 /// Sends queued items whenever woken while online; retries after reconnects.
 pub async fn outbox_worker(core: Rc<Core>) {
     loop {
-        // Periodic retry as well, for items that failed while still online.
-        let _ = tokio::time::timeout(Duration::from_secs(60), core.outbox_wake.notified()).await;
+        // Retry only while online; `queue_empty` of the next connection wakes the worker anyway.
+        let pending = core.online.get()
+            && core.proof_required.borrow().is_none()
+            && core.db.borrow().outbox_len().unwrap_or(0) > 0;
+        if pending {
+            // Periodic retry for items that failed while still online.
+            let _ = tokio::time::timeout(RETRY_INTERVAL, core.outbox_wake.notified()).await;
+        } else {
+            // Nothing to retry: no timer, so an idle core does not wake up.
+            core.outbox_wake.notified().await;
+        }
         if core.online.get() {
             flush_outbox(&core).await;
         }
     }
 }
+
+const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Deletes messages whose disappearing timer ran out.
 pub async fn expiry_worker(core: Rc<Core>) {
@@ -348,9 +359,23 @@ pub async fn finish_pending(core: &Rc<Core>, limit: Duration) {
     .await;
 }
 
-/// Sends all queued items in order. Stops at the first temporary failure (the network is probably gone).
+/// Resets `Core::flushing` also when a flush is cancelled (a timeout or an aborted task drops it mid-send).
+pub(crate) struct FlushGuard<'a>(pub(crate) &'a Core);
+
+impl Drop for FlushGuard<'_> {
+    fn drop(&mut self) {
+        self.0.flushing.set(false);
+    }
+}
+
+/// Sends all queued items in order. Stops at the first temporary failure (the network is probably gone) and
+/// while the server asks for a captcha.
 pub async fn flush_outbox(core: &Rc<Core>) {
     if core.flushing.replace(true) {
+        return;
+    }
+    let _guard = FlushGuard(core);
+    if core.proof_required.borrow().is_some() {
         return;
     }
     let items = core.db.borrow().outbox_items().unwrap_or_default();
@@ -368,22 +393,47 @@ pub async fn flush_outbox(core: &Rc<Core>) {
                 }
             }
             Err(e) => {
-                let permanent = is_permanent(&e);
-                let attempts = core.db.borrow().outbox_failed(item.id, &format!("{e:#}")).unwrap_or(MAX_ATTEMPTS);
-                warn!(kind = %item.kind, attempts, permanent, error = %format!("{e:#}"), "sending failed");
-                if permanent || attempts >= MAX_ATTEMPTS {
-                    let _ = core.db.borrow().outbox_done(item.id);
-                    if let Some(id) = item.message_id.filter(|_| item.kind == "message") {
-                        mark_status(core, id, "failed");
-                    }
-                    core.emit_error("send", format!("{e:#}"));
-                } else {
+                if !on_send_error(core, &item, &e) {
                     break;
                 }
             }
         }
     }
-    core.flushing.set(false);
+}
+
+/// Handles a failed item. Returns true when the flush may go on with the next item.
+pub(crate) fn on_send_error(core: &Core, item: &OutboxItem, e: &anyhow::Error) -> bool {
+    let text = format!("{e:#}");
+    let failure = classify(e);
+    match &failure {
+        Failure::Proof { token, options } if options.iter().any(|o| o == "recaptcha") => {
+            // The server wants a captcha before it accepts more messages: keep the queue, ask the user.
+            warn!(kind = %item.kind, "sending needs a captcha");
+            *core.proof_required.borrow_mut() = Some(token.clone());
+            core.emit.emit("captcha_required", json!({"scope": "send", "token": token, "options": options}));
+            return false;
+        }
+        Failure::Network => {
+            // The connection broke mid-send: not the item's fault, so it costs no attempt. Signal identifies a
+            // message by (author, timestamp), so sending it again after an unclear outcome is harmless.
+            warn!(kind = %item.kind, error = %text, "sending interrupted");
+            return false;
+        }
+        _ => {}
+    }
+    let permanent = matches!(failure, Failure::Permanent | Failure::Proof { .. });
+    let attempts = core.db.borrow().outbox_failed(item.id, &text).unwrap_or(MAX_ATTEMPTS);
+    warn!(kind = %item.kind, attempts, permanent, error = %text, "sending failed");
+    if permanent || attempts >= MAX_ATTEMPTS {
+        let _ = core.db.borrow().outbox_done(item.id);
+        if let Some(id) = item.message_id.filter(|_| item.kind == "message") {
+            mark_status(core, id, "failed");
+        }
+        core.emit_error("send", text);
+        true
+    } else {
+        false
+    }
 }
 
 fn mark_status(core: &Core, id: i64, status: &str) {
@@ -391,23 +441,77 @@ fn mark_status(core: &Core, id: i64, status: &str) {
     core.emit_message(id, false);
 }
 
-fn is_permanent(e: &anyhow::Error) -> bool {
-    use presage::libsignal_service::push_service::ServiceError;
+#[derive(Debug, PartialEq)]
+pub(crate) enum Failure {
+    /// The server requires a challenge (captcha or push) before it accepts messages.
+    Proof { token: String, options: Vec<String> },
+    /// Connection trouble; try again later.
+    Network,
+    /// Retrying cannot help.
+    Permanent,
+    Other,
+}
+
+fn classify_service(e: &presage::libsignal_service::push_service::ServiceError) -> Failure {
+    use presage::libsignal_service::push_service::ServiceError as S;
+    match e {
+        S::ProofRequiredError(p) => Failure::Proof { token: p.token.clone(), options: p.options.clone() },
+        S::UnregisteredRecipient => Failure::Permanent,
+        S::Timeout { .. } | S::SendError { .. } | S::IO(_) | S::WsError(_) | S::WsClosing { .. } => Failure::Network,
+        _ => Failure::Other,
+    }
+}
+
+pub(crate) fn classify(e: &anyhow::Error) -> Failure {
+    type PresageError = presage::Error<presage_store_sqlite::SqliteStoreError>;
+    if e.downcast_ref::<std::io::Error>().is_some() {
+        return Failure::Permanent; // our own attachment file vanished
+    }
     for cause in e.chain() {
-        if let Some(presage::Error::<presage_store_sqlite::SqliteStoreError>::MessageSenderError(m)) = cause.downcast_ref() {
-            return matches!(
-                **m,
-                MessageSenderError::NotFound { .. } | MessageSenderError::ProofRequired { .. } | MessageSenderError::UntrustedIdentity { .. }
-            ) || matches!(&**m, MessageSenderError::ServiceError(ServiceError::UnregisteredRecipient));
+        if let Some(p) = cause.downcast_ref::<PresageError>() {
+            return match p {
+                PresageError::MessageSenderError(m) => match &**m {
+                    MessageSenderError::ProofRequired { token, options } => {
+                        Failure::Proof { token: token.clone(), options: options.clone() }
+                    }
+                    MessageSenderError::NotFound { .. } | MessageSenderError::UntrustedIdentity { .. } => {
+                        Failure::Permanent
+                    }
+                    MessageSenderError::ServiceError(s) => classify_service(s),
+                    _ => Failure::Other,
+                },
+                PresageError::ServiceError(s) => classify_service(s),
+                PresageError::Timeout(_) | PresageError::MessagePipeInterruptedError => Failure::Network,
+                _ => Failure::Other,
+            };
         }
-        if cause.downcast_ref::<std::io::Error>().is_some() {
-            return true; // attachment file vanished
+        if let Some(s) = cause.downcast_ref::<presage::libsignal_service::push_service::ServiceError>() {
+            return classify_service(s);
         }
         if cause.to_string().starts_with("permanent:") {
-            return true;
+            return Failure::Permanent;
         }
     }
-    false
+    Failure::Other
+}
+
+/// `submit_captcha {token?, captcha}`: answers the server's challenge (token from `captcha_required`; missing =
+/// the pending one) and restarts the outgoing queue.
+pub async fn submit_captcha(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    let captcha = s(cmd, "captcha").trim();
+    let captcha = captcha.strip_prefix("signalcaptcha://").unwrap_or(captcha).trim_end_matches('/').to_owned();
+    if captcha.is_empty() {
+        bail!("missing captcha");
+    }
+    let token = match s(cmd, "token") {
+        "" => core.proof_required.borrow().clone().ok_or_else(|| anyhow!("no_challenge"))?,
+        t => t.to_owned(),
+    };
+    let manager = core.manager()?;
+    manager.submit_recaptcha_challenge(&token, &captcha).await.map_err(|e| anyhow!("captcha rejected: {e}"))?;
+    core.proof_required.borrow_mut().take();
+    core.outbox_wake.notify_one();
+    Ok(json!({}))
 }
 
 fn master_key(core: &Core, thread: &str) -> Result<[u8; 32]> {
