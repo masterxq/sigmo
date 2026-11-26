@@ -75,6 +75,10 @@ public Q_SLOTS:
     void show(const QJsonObject &notify);
     void clearThread(const QString &thread);
     void clearAll();
+    // Something keeps Sigmo from receiving messages (e.g. the start in the background failed). One persistent
+    // notification (event "error"); a click emits problemActivated. Shown even when notifications are disabled.
+    void showProblem(const QString &title, const QString &text);
+    void clearProblem();
 
 Q_SIGNALS:
     // The user clicked the notification. token is an XDG activation token for raising the window (may be empty).
@@ -84,6 +88,8 @@ Q_SIGNALS:
     // An inline reply was sent.
     void replied(const QString &thread, const QString &text);
     void markedRead(const QString &thread);
+    // The problem notification was clicked.
+    void problemActivated(const QString &activationToken);
 
 private:
     struct Note {
@@ -111,5 +117,6 @@ private:
     QString m_activeThread;
     QString m_componentName;
     QHash<QString, Note> m_notes;
+    QPointer<KNotification> m_problem;
     bool m_enabled = true;
 };

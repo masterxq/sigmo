@@ -107,10 +107,23 @@ void TrayIndicator::handleCoreEvent(const QString &type, const QJsonObject &payl
     }
 }
 
+void TrayIndicator::setProblem(const QString &text)
+{
+    if (text == m_problem) {
+        return;
+    }
+    m_problem = text;
+    update();
+}
+
 void TrayIndicator::update()
 {
     m_openUnread->setEnabled(m_count > 0);
-    if (m_count > 0) {
+    m_item->setOverlayIconByName(m_problem.isEmpty() ? QString() : u"dialog-warning"_s);
+    if (!m_problem.isEmpty()) {
+        m_item->setStatus(KStatusNotifierItem::NeedsAttention);
+        m_item->setToolTipSubTitle(m_problem);
+    } else if (m_count > 0) {
         m_item->setStatus(KStatusNotifierItem::NeedsAttention);
         m_item->setToolTipSubTitle(i18np("%1 unread message", "%1 unread messages", m_count));
     } else {

@@ -304,6 +304,36 @@ void Notifier::present(const QString &key, Note &note)
     // An existing notification updates itself after the setters.
 }
 
+void Notifier::showProblem(const QString &title, const QString &text)
+{
+    KNotification *n = m_problem;
+    const bool fresh = !n;
+    if (fresh) {
+        n = new KNotification(u"error"_s, KNotification::Persistent, this);
+        n->setComponentName(m_componentName);
+        n->setUrgency(KNotification::HighUrgency);
+        n->setIconName(u"org.sigmo.Sigmo"_s);
+        KNotificationAction *open = n->addDefaultAction(i18nc("@action open the app", "Open"));
+        connect(open, &KNotificationAction::activated, this, [this, n] {
+            Q_EMIT problemActivated(n->xdgActivationToken());
+            n->close();
+        });
+        m_problem = n;
+    }
+    n->setTitle(title);
+    n->setText(text);
+    if (fresh) {
+        n->sendEvent();
+    }
+}
+
+void Notifier::clearProblem()
+{
+    if (m_problem) {
+        m_problem->close();
+    }
+}
+
 void Notifier::reply(const QString &key, const QString &text)
 {
     const QString thread = m_notes.value(key).thread;

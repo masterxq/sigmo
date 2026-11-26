@@ -33,6 +33,9 @@ public:
 
 public Q_SLOTS:
     void setUnreadCount(int count);
+    // Something keeps Sigmo from receiving messages: attention state, warning overlay and the text in the tooltip
+    // until cleared with an empty text.
+    void setProblem(const QString &text);
     // Connected to CoreBackend::event by the constructor: handles "unread_total".
     void handleCoreEvent(const QString &type, const QJsonObject &payload);
 
@@ -50,4 +53,5 @@ private:
     QAction *m_openUnread;
     LauncherBadge *m_badge;
     int m_count = 0;
+    QString m_problem;
 };

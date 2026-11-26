@@ -32,6 +32,11 @@ public:
     // Starts scheduling; call once the core runs.
     void start();
 
+    // Sigmo cannot receive messages (start-up failed): the tray shows the problem, and when no window is visible a
+    // notification asks to open Sigmo. Cleared once the core runs.
+    void reportProblem(const QString &text);
+    void clearProblem();
+
 public Q_SLOTS:
     // The UI reports which thread is on screen ({} for none), so its messages do not raise notifications.
     void setActiveThread(const QString &thread);

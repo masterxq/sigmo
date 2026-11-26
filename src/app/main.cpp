@@ -210,12 +210,16 @@ int main(int argc, char *argv[])
                                    }},
                                   &qapp);
         // Errors are queued so that a window opened by the first attempt is loaded before the dialog is asked for.
-        QObject::connect(boot, &CoreBoot::keyFailed, api, [api](const QString &message) {
+        // Without a window (start in the background) the tray and a notification tell that nothing is received.
+        QObject::connect(boot, &CoreBoot::keyFailed, api, [api, services](const QString &message) {
             Q_EMIT api->errorOccurred(u"keychain"_s, message);
+            services->reportProblem(i18n("The wallet did not hand out the key for your messages."));
         }, Qt::QueuedConnection);
-        QObject::connect(boot, &CoreBoot::databaseFailed, api, [api](const QString &message) {
+        QObject::connect(boot, &CoreBoot::databaseFailed, api, [api, services](const QString &message) {
             Q_EMIT api->errorOccurred(u"database"_s, message);
+            services->reportProblem(i18n("Your messages cannot be opened."));
         }, Qt::QueuedConnection);
+        QObject::connect(boot, &CoreBoot::coreStarted, services, &Services::clearProblem);
         // Services and window come up after the first attempt, whatever its result.
         QObject::connect(boot, &CoreBoot::attemptFinished, &qapp, [startUi, started = false]() mutable {
             if (!std::exchange(started, true)) {

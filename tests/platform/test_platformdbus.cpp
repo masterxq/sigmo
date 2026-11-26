@@ -496,6 +496,58 @@ private Q_SLOTS:
 
     // ---- TrayIndicator ----
 
+    // A start-up problem in the background: one persistent notification whose click opens the window.
+    void notifierProblem()
+    {
+        FakeNotifications server;
+        QDBusConnection bus = fakeBus();
+        QVERIFY(bus.registerObject(u"/org/freedesktop/Notifications"_s, &server, QDBusConnection::ExportScriptableContents));
+        QVERIFY(bus.registerService(u"org.freedesktop.Notifications"_s));
+
+        Notifier notifier(nullptr);
+        QSignalSpy activated(&notifier, &Notifier::problemActivated);
+        notifier.showProblem(u"Sigmo cannot start"_s, u"Tap to open Sigmo."_s);
+        QTRY_COMPARE(server.shown.size(), 1);
+        const uint id = server.shown[0].id;
+        QCOMPARE(server.shown[0].summary, u"Sigmo cannot start"_s);
+        // A second report replaces the first.
+        notifier.showProblem(u"Sigmo cannot start"_s, u"Other reason"_s);
+        QTRY_COMPARE(server.shown.size(), 2);
+        QCOMPARE(server.shown[1].replaces, id);
+
+        server.invoke(id, u"default"_s);
+        QTRY_COMPARE(activated.size(), 1);
+        QCOMPARE(activated[0][0].toString(), u"token-%1"_s.arg(id));
+
+        notifier.showProblem(u"Sigmo cannot start"_s, u"Again"_s);
+        QTRY_COMPARE(server.shown.size(), 3);
+        const uint again = server.shown[2].id;
+        notifier.clearProblem();
+        QTRY_VERIFY(server.closed.contains(again));
+        QVERIFY(bus.unregisterService(u"org.freedesktop.Notifications"_s));
+        bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
+    }
+
+    void trayProblem()
+    {
+        QStringList log;
+        FakeCore core(&log);
+        LauncherBadge badge(u"org.sigmo.Sigmo"_s, QDBusConnection::sessionBus());
+        TrayIndicator tray(&core, &badge);
+        tray.setProblem(u"Messages cannot be opened"_s);
+        QCOMPARE(tray.item()->status(), KStatusNotifierItem::NeedsAttention);
+        QCOMPARE(tray.item()->toolTipSubTitle(), u"Messages cannot be opened"_s);
+        QVERIFY(!tray.item()->overlayIconName().isEmpty());
+        // Unread counts do not hide the problem.
+        tray.setUnreadCount(2);
+        QCOMPARE(tray.item()->toolTipSubTitle(), u"Messages cannot be opened"_s);
+        tray.setProblem({});
+        QCOMPARE(tray.item()->toolTipSubTitle(), u"2 unread messages"_s);
+        QVERIFY(tray.item()->overlayIconName().isEmpty());
+        tray.setUnreadCount(0);
+        QCOMPARE(tray.item()->status(), KStatusNotifierItem::Passive);
+    }
+
     void trayIndicator()
     {
         QStringList log;

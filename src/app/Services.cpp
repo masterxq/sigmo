@@ -15,6 +15,7 @@
 #include "platform/WakeupScheduler.h"
 #include "sync/SyncScheduler.h"
 
+#include <KLocalizedString>
 #include <KWindowSystem>
 #include <QJsonObject>
 
@@ -77,6 +78,10 @@ Services::Services(CoreBackend *core, Application *app, QObject *parent)
         m_app->openThread(thread);
         Q_EMIT replyRequested(thread);
     });
+    connect(m_notifier, &Notifier::problemActivated, this, [this](const QString &token) {
+        useToken(token);
+        m_app->showWindow();
+    });
     connect(m_tray, &TrayIndicator::activateRequested, this, [this](const QString &token) {
         useToken(token);
         m_app->showWindow();
@@ -106,6 +111,21 @@ void Services::start()
     m_scheduler->setAccountReady(account.value(u"state").toString() == u"registered");
     applySettings();
     m_scheduler->start();
+}
+
+void Services::reportProblem(const QString &text)
+{
+    m_tray->setProblem(text);
+    if (!m_app->windowVisible()) {
+        m_notifier->showProblem(i18nc("@title notification", "Sigmo cannot receive messages"),
+                                i18n("%1 Tap to open Sigmo.", text));
+    }
+}
+
+void Services::clearProblem()
+{
+    m_tray->setProblem({});
+    m_notifier->clearProblem();
 }
 
 void Services::setActiveThread(const QString &thread)

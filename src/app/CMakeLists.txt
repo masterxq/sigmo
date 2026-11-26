@@ -8,7 +8,8 @@ add_library(sigmo_app STATIC
     CoreBoot.cpp CoreBoot.h
 )
 target_link_libraries(sigmo_app PUBLIC sigmo_common sigmo_platform sigmo_sync sigmo_bridge Qt6::Quick
-                      PRIVATE KF6::WindowSystem KF6::ConfigCore)
+                      PRIVATE KF6::WindowSystem KF6::ConfigCore KF6::I18n)
+target_compile_definitions(sigmo_app PRIVATE TRANSLATION_DOMAIN="sigmo")
 
 add_executable(sigmo main.cpp)
 target_compile_definitions(sigmo PRIVATE SIGMO_VERSION="${PROJECT_VERSION}" TRANSLATION_DOMAIN="sigmo")
