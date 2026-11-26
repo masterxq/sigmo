@@ -39,7 +39,8 @@ Kirigami.ApplicationWindow {
     pageStack.globalToolBar.showNavigationButtons: twoColumns ? Kirigami.ApplicationHeaderStyle.NoNavigationButtons
                                                               : Kirigami.ApplicationHeaderStyle.ShowBackButton
     pageStack.columnView.columnResizeMode: twoColumns ? Kirigami.ColumnView.FixedColumns : Kirigami.ColumnView.SingleColumn
-    pageStack.defaultColumnWidth: listWidth
+    // In two-column mode only the list column uses this width; the chat fills the rest.
+    pageStack.defaultColumnWidth: chatListPage && twoColumns ? Math.max(1, chatListPage.columnWidth) : listWidth
     pageStack.interactive: !twoColumns
 
     onWideChanged: if (!wide && Sigmo.registered && pageStack.depth > 1) pageStack.currentIndex = pageStack.depth - 1
@@ -92,9 +93,6 @@ Kirigami.ApplicationWindow {
             return;
         pageStack.layers.clear();
         Sigmo.activeThread = thread;
-        // Keep list and chat; drop deeper columns (details) of a previous chat.
-        while (pageStack.depth > 2)
-            pageStack.pop();
         if (pageStack.depth < 2 || pageStack.get(1) !== chatPage) {
             while (pageStack.depth > 1)
                 pageStack.pop();
@@ -108,6 +106,7 @@ Kirigami.ApplicationWindow {
     }
 
     function closeThread() {
+        pageStack.layers.clear();
         Sigmo.activeThread = "";
         while (pageStack.depth > 1)
             pageStack.pop();
@@ -116,9 +115,7 @@ Kirigami.ApplicationWindow {
     }
 
     function openDetails(thread) {
-        while (pageStack.depth > 2)
-            pageStack.pop();
-        pageStack.push(Qt.resolvedUrl("pages/ChatDetailsPage.qml"), { threadId: thread });
+        return openLayer("pages/ChatDetailsPage.qml", { threadId: thread });
     }
 
     // Full-window pages (settings, profile, new chat, ...).
@@ -149,6 +146,8 @@ Kirigami.ApplicationWindow {
     // ---- Preview hooks for the screenshot tool (tests/ui). Not used by the app.
     function preview(state, arg) {
         pageStack.layers.clear();
+        if (!Sigmo.registered)
+            resetStack();
         if (Sigmo.registered) {
             if (pageStack.depth > 1 && state !== "chat" && state !== "menu" && state !== "details" && state !== "reactions")
                 closeThread();

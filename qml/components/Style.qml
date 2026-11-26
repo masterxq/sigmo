@@ -14,6 +14,10 @@ QtObject {
     readonly property color outgoingSubtle: Qt.rgba(1, 1, 1, 0.78)
     readonly property real bubbleRadius: Kirigami.Units.gridUnit * 0.95
     readonly property real bubbleJoinRadius: Kirigami.Units.gridUnit * 0.25
+    // Kirigami's small font may be defined in pixels only; keep a usable point size either way.
+    readonly property real smallPt: Kirigami.Theme.smallFont.pointSize > 0
+                                    ? Math.min(Kirigami.Theme.smallFont.pointSize, Kirigami.Theme.defaultFont.pointSize * 0.9)
+                                    : Kirigami.Theme.defaultFont.pointSize * 0.85
     readonly property real touchTarget: Kirigami.Units.gridUnit * 2.5
     readonly property var quickReactions: ["❤️", "👍", "👎", "😂", "😮", "😢"]
 

@@ -17,7 +17,9 @@ Item {
     property string kind: key.startsWith("g:") ? "group" : key.startsWith("n:") ? "self" : "contact"
 
     readonly property string initials: {
-        const words = name.trim().split(/\s+/).filter(w => w.length > 0 && /\p{L}/u.test(w[0]));
+        // Words starting with a letter (letters have distinct upper and lower case, or are CJK etc. above U+3000).
+        const isLetter = c => c.toUpperCase() !== c.toLowerCase() || c.charCodeAt(0) >= 0x3000;
+        const words = name.trim().split(/\s+/).filter(w => w.length > 0 && isLetter(w[0]));
         if (words.length === 0)
             return "";
         const first = String.fromCodePoint(words[0].codePointAt(0));

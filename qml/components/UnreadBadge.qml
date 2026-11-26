@@ -22,7 +22,7 @@ Rectangle {
         anchors.centerIn: parent
         text: root.count > 999 ? "999+" : root.count
         color: "white"
-        font.pointSize: Kirigami.Theme.smallFont.pointSize
+        font.pointSize: Style.smallPt
         font.weight: Font.DemiBold
     }
 }

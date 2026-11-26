@@ -40,6 +40,7 @@ Kirigami.Page {
         markReadTimer.restart();
     }
     Component.onCompleted: {
+        settleTimer.restart();
         reloadThread();
         composer.text = thread.draft || "";
         composer.threadId = threadId;
@@ -118,7 +119,7 @@ Kirigami.Page {
                         visible: text.length > 0
                         elide: Text.ElideRight
                         maximumLineCount: 1
-                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        font.pointSize: Style.smallPt
                         color: messages.typingNames.length > 0 ? Style.accent : Kirigami.Theme.disabledTextColor
                         text: {
                             const t = messages.typingNames;
@@ -159,10 +160,28 @@ Kirigami.Page {
     MessageModel {
         id: messages
         thread: page.threadId
+        onModelReset: {
+            Qt.callLater(list.positionViewAtBeginning);
+            settleTimer.restart();
+        }
         onMessageAdded: outgoing => {
             if (outgoing || list.atYEnd)
                 list.positionViewAtBeginning();
             markReadTimer.restart();
+        }
+    }
+
+    // Images load asynchronously and change heights; stay at the newest message meanwhile.
+    Timer {
+        id: settleTimer
+        interval: 250
+        repeat: true
+        property int runs: 0
+        onRunningChanged: if (running) runs = 0
+        onTriggered: {
+            list.positionViewAtBeginning();
+            if (++runs >= 4)
+                stop();
         }
     }
 

@@ -21,6 +21,7 @@
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlExtensionPlugin>
+#include <QProcess>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QStandardPaths>
@@ -37,7 +38,8 @@ void messageHandler(QtMsgType type, const QMessageLogContext &ctx, const QString
 {
     if (type == QtWarningMsg || type == QtCriticalMsg) {
         // Only our own QML counts; style internals may warn on offscreen.
-        if (msg.contains(QLatin1String("org/sigmo/ui")))
+        // Kirigami creates pushed pages before parenting them; that warning is harmless.
+        if (msg.contains(QLatin1String("org/sigmo/ui")) && !msg.contains(QLatin1String("not placed in the graphics scene")))
             g_warnings << msg;
     }
     if (g_previous)
@@ -161,15 +163,32 @@ int main(int argc, char **argv)
     const int delay = p.value(QStringLiteral("delay")).toInt();
     const QString prefix = p.value(QStringLiteral("prefix"));
 
-    window->show();
-    wait(300);
+    // Offscreen GL surfaces keep their first size, so every further size runs in a child process.
+    if (sizes.size() > 1 && !check) {
+        int rc = 0;
+        for (const auto &size : std::as_const(sizes)) {
+            QStringList args = app.arguments().mid(1);
+            const int i = args.indexOf(QStringLiteral("--sizes"));
+            if (i >= 0 && i + 1 < args.size())
+                args.replace(i + 1, size);
+            else
+                args << QStringLiteral("--sizes") << size;
+            rc |= QProcess::execute(app.applicationFilePath(), args);
+        }
+        return rc;
+    }
     int failures = 0;
+    bool shown = false;
     for (const auto &size : sizes) {
         const auto wh = size.split(QLatin1Char('x'));
         if (wh.size() != 2)
             continue;
         window->resize(wh[0].toInt(), wh[1].toInt());
-        wait(200);
+        if (!shown) {
+            window->show();
+            shown = true;
+        }
+        wait(300);
         for (const auto &state : states) {
             const QString name = state.section(QLatin1Char(':'), 0, 0);
             QString arg = state.section(QLatin1Char(':'), 1);

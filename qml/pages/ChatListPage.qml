@@ -23,11 +23,10 @@ Kirigami.Page {
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
 
-    Kirigami.ColumnView.preferredWidth: !win.twoColumns ? -1 : rail ? win.railWidth : hiddenColumn ? 1 : win.listWidth
-    Kirigami.ColumnView.minimumWidth: Kirigami.ColumnView.preferredWidth
-    Kirigami.ColumnView.maximumWidth: Kirigami.ColumnView.preferredWidth
-
-    Behavior on Kirigami.ColumnView.preferredWidth {
+    // Column width in wide mode (DynamicColumns uses implicitWidth); animated when collapsing.
+    property real columnWidth: !win.twoColumns ? win.listWidth : rail ? win.railWidth : hiddenColumn ? 0 : win.listWidth
+    Behavior on columnWidth {
+        enabled: page.win.twoColumns
         NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic }
     }
 
@@ -238,7 +237,7 @@ Kirigami.Page {
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
-                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    font.pointSize: Style.smallPt
                     elide: Text.ElideRight
                     text: Sigmo.connectionState === "connecting" ? i18n("Connecting…")
                         : Sigmo.connectionState === "draining" ? i18n("Fetching messages…")

@@ -83,7 +83,7 @@ QQC2.ItemDelegate {
                 }
                 QQC2.Label {
                     text: root.timeText
-                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    font.pointSize: Style.smallPt
                     color: root.unread > 0 && !root.muted ? Style.accent : Kirigami.Theme.disabledTextColor
                     font.weight: root.unread > 0 ? Font.DemiBold : Font.Normal
                 }

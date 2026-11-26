@@ -94,7 +94,7 @@ Item {
                     id: dayLabel
                     anchors.centerIn: parent
                     text: root.dayText
-                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    font.pointSize: Style.smallPt
                     font.weight: Font.DemiBold
                     color: Style.subtle(Kirigami.Theme)
                 }
@@ -115,7 +115,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             text: root.body
-            font.pointSize: Kirigami.Theme.smallFont.pointSize
+            font.pointSize: Style.smallPt
             color: Style.subtle(Kirigami.Theme)
         }
 
@@ -145,7 +145,7 @@ Item {
                     }
                     QQC2.Label {
                         text: root.timeText
-                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        font.pointSize: Style.smallPt
                         color: Style.subtle(Kirigami.Theme)
                     }
                 }
@@ -220,7 +220,7 @@ Item {
                                 color: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
                                        ? Qt.lighter(root.authorColor, 1.6) : root.authorColor
                                 font.weight: Font.DemiBold
-                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                font.pointSize: Style.smallPt
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
@@ -255,7 +255,7 @@ Item {
                                         Layout.leftMargin: Kirigami.Units.smallSpacing
                                         text: root.quote ? (root.quote.author === Sigmo.aci ? i18nc("quote author", "You") : root.quote.author_name) : ""
                                         font.weight: Font.DemiBold
-                                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                        font.pointSize: Style.smallPt
                                         color: root.outgoing ? Style.outgoingText : Kirigami.Theme.textColor
                                         elide: Text.ElideRight
                                     }
@@ -263,7 +263,7 @@ Item {
                                         Layout.fillWidth: true
                                         Layout.leftMargin: Kirigami.Units.smallSpacing
                                         text: root.quote ? (root.quote.body || i18n("Attachment")) : ""
-                                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                        font.pointSize: Style.smallPt
                                         color: root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
                                         elide: Text.ElideRight
                                         maximumLineCount: 2
@@ -297,6 +297,7 @@ Item {
                                     }
                                     Kirigami.ShadowedTexture {
                                         anchors.fill: parent
+                                        visible: img.status === Image.Ready
                                         source: img
                                         radius: root.imageOnly ? Style.bubbleRadius : Kirigami.Units.smallSpacing * 2
                                         corners.topLeftRadius: root.imageOnly ? bubble.corners.topLeftRadius : radius
@@ -363,7 +364,7 @@ Item {
                                             }
                                             QQC2.Label {
                                                 text: Sigmo.formatSize(fileItem.modelData.size || 0)
-                                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                                font.pointSize: Style.smallPt
                                                 color: root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
                                             }
                                         }
@@ -399,12 +400,12 @@ Item {
                                 QQC2.Label {
                                     visible: root.edited && !root.deleted
                                     text: i18nc("message was edited", "edited")
-                                    font.pointSize: Kirigami.Theme.smallFont.pointSize * 0.92
+                                    font.pointSize: Style.smallPt * 0.92
                                     color: root.outgoing && !root.deleted ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
                                 }
                                 QQC2.Label {
                                     text: root.timeText
-                                    font.pointSize: Kirigami.Theme.smallFont.pointSize * 0.92
+                                    font.pointSize: Style.smallPt * 0.92
                                     color: root.outgoing && !root.deleted ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
                                 }
                                 StatusTicks {
@@ -431,7 +432,7 @@ Item {
                                 spacing: Kirigami.Units.smallSpacing
                                 QQC2.Label {
                                     text: root.timeText
-                                    font.pointSize: Kirigami.Theme.smallFont.pointSize * 0.92
+                                    font.pointSize: Style.smallPt * 0.92
                                     color: "white"
                                 }
                                 StatusTicks {
@@ -483,7 +484,7 @@ Item {
                                     anchors.verticalCenter: parent.verticalCenter
                                     visible: pill.modelData.count > 1
                                     text: pill.modelData.count
-                                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                    font.pointSize: Style.smallPt
                                     color: Style.subtle(Kirigami.Theme)
                                 }
                             }

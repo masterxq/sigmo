@@ -133,7 +133,7 @@ QQC2.Control {
                 QQC2.Label {
                     Layout.fillWidth: true
                     font.weight: Font.DemiBold
-                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    font.pointSize: Style.smallPt
                     elide: Text.ElideRight
                     text: root.editing ? i18nc("@info", "Edit message")
                         : root.replyTo ? i18nc("@info %1 is a name", "Reply to %1",
@@ -142,7 +142,7 @@ QQC2.Control {
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
-                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    font.pointSize: Style.smallPt
                     color: Kirigami.Theme.disabledTextColor
                     elide: Text.ElideRight
                     maximumLineCount: 1
