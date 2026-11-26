@@ -373,6 +373,7 @@ Kirigami.Page {
 
         // ---- bottom bar: chats / calls
         Kirigami.NavigationTabBar {
+            id: tabBar
             Layout.fillWidth: true
             visible: !page.rail && !page.showArchive
             actions: [
@@ -413,7 +414,7 @@ Kirigami.Page {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: Kirigami.Units.largeSpacing * 2
-        anchors.bottomMargin: Kirigami.Units.gridUnit * 4.2
+        anchors.bottomMargin: (tabBar.visible ? tabBar.height : 0) + Kirigami.Units.largeSpacing * 2
         icon.name: "document-edit"
         text: i18nc("@action:button", "New chat")
         onClicked: applicationWindow().openLayer("pages/NewChatPage.qml")
