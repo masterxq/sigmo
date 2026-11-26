@@ -15,7 +15,7 @@ Kirigami.ScrollablePage {
     property string phone
     property string code
     property bool busy: false
-    property int now: Date.now()
+    property double now: Date.now()
     readonly property int voiceIn: Math.max(0, Math.ceil((Sigmo.voiceAvailableAt - now) / 1000))
 
     title: i18nc("@title", "Register")

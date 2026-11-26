@@ -154,6 +154,9 @@ public:
 public Q_SLOTS:
     // Asks the UI to show this thread (e.g. from a notification).
     void openThread(const QString &thread);
+    // Opens the thread (if needed) and puts the cursor into its message field, e.g. for "Reply" in a
+    // notification.
+    void focusComposer(const QString &thread);
     // Accepts "signalcaptcha://<token>" (from a URL handler) or a bare token.
     void handleCaptchaUrl(const QString &url);
     // Reloads account state and profile from the core.
@@ -173,6 +176,7 @@ Q_SIGNALS:
 
     void commandFinished(qint64 id, bool ok, const QString &error, const QVariantMap &data);
     void openThreadRequested(const QString &thread);
+    void composerFocusRequested(const QString &thread);
     void callIncoming(const QString &thread, bool video);
     void errorOccurred(const QString &scope, const QString &message);
     void identityChanged(const QString &aci);

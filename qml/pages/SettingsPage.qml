@@ -110,7 +110,11 @@ FormCard.FormCardPage {
                 const state = { online: i18n("Connected"), connecting: i18n("Connecting…"), offline: i18n("Offline"),
                                 draining: i18n("Fetching messages…") }[Sigmo.connectionState] || Sigmo.connectionState;
                 const last = page.value("lastSync", 0);
-                return last > 0 ? i18n("%1, last fetched %2", state, Sigmo.formatDateTime(last)) : state;
+                const next = page.value("nextSync", 0);
+                let text = last > 0 ? i18n("%1, last fetched %2", state, Sigmo.formatDateTime(last)) : state;
+                if (next > 0)
+                    text += "\n" + i18n("Next check: %1", Sigmo.formatDateTime(next));
+                return text;
             }
         }
     }
@@ -127,12 +131,26 @@ FormCard.FormCardPage {
             onToggled: page.set("notificationsEnabled", checked)
         }
         FormCard.FormDelegateSeparator {}
+        FormCard.FormComboBoxDelegate {
+            enabled: notifySwitch.checked
+            text: i18nc("@label:listbox", "Notification content")
+            textRole: "text"
+            valueRole: "value"
+            model: [
+                { text: i18n("Name and message"), value: "full" },
+                { text: i18n("Name only"), value: "name" },
+                { text: i18n("No name or message"), value: "hidden" }
+            ]
+            Component.onCompleted: currentIndex = Math.max(0, indexOfValue(page.value("notificationPreviewLevel", "name")))
+            onActivated: page.set("notificationPreviewLevel", currentValue)
+        }
+        FormCard.FormDelegateSeparator {}
         FormCard.FormSwitchDelegate {
             enabled: notifySwitch.checked
-            text: i18nc("@option:check", "Show name and message")
-            description: i18n("Otherwise notifications only say \"New message\".")
-            checked: page.value("notificationPreview", true)
-            onToggled: page.set("notificationPreview", checked)
+            text: i18nc("@option:check", "Reply from notifications")
+            description: i18n("Not yet supported by Plasma Mobile 6.7; works on the desktop.")
+            checked: page.value("inlineReply", true)
+            onToggled: page.set("inlineReply", checked)
         }
     }
 
@@ -157,14 +175,20 @@ FormCard.FormCardPage {
         title: i18nc("@title:group", "Appearance")
     }
     FormCard.FormCard {
+        FormCard.FormSwitchDelegate {
+            text: i18nc("@option:check", "Collapse the chat list when a chat opens")
+            description: i18n("On wide screens. Swipe in from the left edge to bring it back.")
+            checked: page.value("autoCollapseWindow", true)
+            onToggled: page.set("autoCollapseWindow", checked)
+        }
+        FormCard.FormDelegateSeparator {}
         FormCard.FormComboBoxDelegate {
-            text: i18nc("@label:listbox", "On wide screens, when a chat opens")
+            text: i18nc("@label:listbox", "Collapse to")
             textRole: "text"
             valueRole: "value"
             model: [
-                { text: i18n("Shrink the list to pictures"), value: "rail" },
-                { text: i18n("Hide the list"), value: "hidden" },
-                { text: i18n("Keep the list open"), value: "full" }
+                { text: i18n("A column of pictures"), value: "rail" },
+                { text: i18n("Nothing (hide the list)"), value: "hidden" }
             ]
             Component.onCompleted: currentIndex = Math.max(0, indexOfValue(applicationWindow().uiSettings.collapseTo))
             onActivated: applicationWindow().uiSettings.collapseTo = currentValue

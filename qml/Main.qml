@@ -74,6 +74,53 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // Pages are created here with an Item parent and then pushed; pushing URLs makes Kirigami create them
+    // under a QtObject, which Qt reports as "not placed in the graphics scene".
+    Item {
+        id: pageHolder
+        visible: false
+    }
+    property var ownedLayers: []
+
+    function createPage(file, props) {
+        const component = Qt.createComponent(Qt.resolvedUrl(file));
+        if (component.status !== Component.Ready) {
+            console.warn(component.errorString());
+            return null;
+        }
+        return component.createObject(pageHolder, props || {});
+    }
+
+    function pushPage(file, props) {
+        const page = createPage(file, props);
+        return page ? pageStack.push(page) : null;
+    }
+
+    pageStack.onPageRemoved: page => {
+        if (page && page.parent === pageHolder)
+            page.destroy();
+    }
+
+    Connections {
+        target: root.pageStack.layers
+        function onDepthChanged() {
+            Qt.callLater(root.cleanupLayers);
+        }
+    }
+
+    function cleanupLayers() {
+        const alive = [];
+        for (const page of ownedLayers) {
+            if (!page)
+                continue;
+            if (pageStack.layers.find(p => p === page))
+                alive.push(page);
+            else
+                page.destroy();
+        }
+        ownedLayers = alive;
+    }
+
     function resetStack() {
         pageStack.layers.clear();
         pageStack.clear();
@@ -81,10 +128,10 @@ Kirigami.ApplicationWindow {
         Sigmo.activeThread = "";
         listMode = "full";
         if (Sigmo.registered) {
-            chatListPage = pageStack.push(Qt.resolvedUrl("pages/ChatListPage.qml"));
+            chatListPage = pushPage("pages/ChatListPage.qml");
         } else {
             chatListPage = null;
-            pageStack.push(Qt.resolvedUrl("pages/WelcomePage.qml"));
+            pushPage("pages/WelcomePage.qml");
         }
     }
 
@@ -96,12 +143,13 @@ Kirigami.ApplicationWindow {
         if (pageStack.depth < 2 || pageStack.get(1) !== chatPage) {
             while (pageStack.depth > 1)
                 pageStack.pop();
-            chatPage = pageStack.push(Qt.resolvedUrl("pages/ChatPage.qml"), { threadId: thread });
+            chatPage = pushPage("pages/ChatPage.qml", { threadId: thread });
         } else {
             chatPage.threadId = thread;
             pageStack.currentIndex = 1;
         }
-        if (wide && listMode === "full")
+        const autoCollapse = Sigmo.settings && Sigmo.settings.autoCollapseWindow !== undefined ? Sigmo.settings.autoCollapseWindow : true;
+        if (twoColumns && listMode === "full" && autoCollapse)
             listMode = uiSettings.collapseTo;
     }
 
@@ -120,7 +168,11 @@ Kirigami.ApplicationWindow {
 
     // Full-window pages (settings, profile, new chat, ...).
     function openLayer(file, props) {
-        return pageStack.layers.push(Qt.resolvedUrl(file), props || {});
+        const page = createPage(file, props);
+        if (!page)
+            return null;
+        ownedLayers = ownedLayers.concat([page]);
+        return pageStack.layers.push(page);
     }
 
     function toggleList() {
@@ -145,6 +197,9 @@ Kirigami.ApplicationWindow {
 
     // ---- Preview hooks for the screenshot tool (tests/ui). Not used by the app.
     function preview(state, arg) {
+        if (chatPage)
+            chatPage.closePopups();
+        callDialog.close();
         pageStack.layers.clear();
         if (!Sigmo.registered)
             resetStack();

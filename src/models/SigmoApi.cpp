@@ -267,6 +267,13 @@ void SigmoApi::openThread(const QString &thread)
     Q_EMIT openThreadRequested(thread);
 }
 
+void SigmoApi::focusComposer(const QString &thread)
+{
+    if (thread != m_activeThread)
+        Q_EMIT openThreadRequested(thread);
+    Q_EMIT composerFocusRequested(thread);
+}
+
 void SigmoApi::handleCaptchaUrl(const QString &url)
 {
     QString token = url.trimmed();

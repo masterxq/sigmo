@@ -60,6 +60,10 @@ Kirigami.Page {
         function onWindowActiveChanged() {
             markReadTimer.restart();
         }
+        function onComposerFocusRequested(thread) {
+            if (thread === page.threadId)
+                Qt.callLater(composer.focusInput);
+        }
     }
 
     // Read receipts go out when the newest messages are on screen in an active window.
@@ -67,7 +71,7 @@ Kirigami.Page {
         id: markReadTimer
         interval: 600
         onTriggered: {
-            if (Sigmo.windowActive && page.visible && list.atYEnd)
+            if (Sigmo.windowActive && page.visible && list.atNewest)
                 messages.markRead();
         }
     }
@@ -136,36 +140,39 @@ Kirigami.Page {
                 }
             }
         }
-    }
 
-    actions: [
-        Kirigami.Action {
+        // Calls are not implemented yet; the buttons explain that.
+        QQC2.ToolButton {
+            visible: !page.isSelf
             icon.name: "call-start"
-            text: i18nc("@action:button", "Voice call")
-            tooltip: i18n("Voice call (coming later)")
-            displayHint: Kirigami.DisplayHint.IconOnly
-            visible: !page.isSelf
-            onTriggered: page.callHint()
-        },
-        Kirigami.Action {
-            icon.name: "camera-video-symbolic"
-            text: i18nc("@action:button", "Video call")
-            tooltip: i18n("Video call (coming later)")
-            displayHint: Kirigami.DisplayHint.IconOnly
-            visible: !page.isSelf
-            onTriggered: page.callHint()
+            display: QQC2.AbstractButton.IconOnly
+            text: i18nc("@action:button", "Voice call (coming later)")
+            opacity: 0.6
+            QQC2.ToolTip.text: text
+            QQC2.ToolTip.visible: hovered
+            onClicked: page.callHint()
         }
-    ]
+        QQC2.ToolButton {
+            visible: !page.isSelf
+            icon.name: "camera-video-symbolic"
+            display: QQC2.AbstractButton.IconOnly
+            text: i18nc("@action:button", "Video call (coming later)")
+            opacity: 0.6
+            QQC2.ToolTip.text: text
+            QQC2.ToolTip.visible: hovered
+            onClicked: page.callHint()
+        }
+    }
 
     MessageModel {
         id: messages
         thread: page.threadId
         onModelReset: {
-            Qt.callLater(list.positionViewAtBeginning);
+            Qt.callLater(() => list.positionViewAtBeginning());
             settleTimer.restart();
         }
         onMessageAdded: outgoing => {
-            if (outgoing || list.atYEnd)
+            if (outgoing || list.atNewest)
                 list.positionViewAtBeginning();
             markReadTimer.restart();
         }
@@ -197,7 +204,18 @@ Kirigami.Page {
         bottomMargin: Kirigami.Units.smallSpacing
         topMargin: Kirigami.Units.largeSpacing
         QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
-        onAtYEndChanged: if (atYEnd) markReadTimer.restart()
+        // True while the newest message is (nearly) on screen.
+        property bool atNewest: true
+        function updateAtNewest() {
+            const it = itemAtIndex(0);
+            atNewest = count === 0 || (it !== null && it.y + it.height <= contentY + height + Kirigami.Units.gridUnit * 2);
+        }
+        onContentYChanged: updateAtNewest()
+        onCountChanged: Qt.callLater(updateAtNewest)
+        onHeightChanged: Qt.callLater(updateAtNewest)
+        onAtNewestChanged: if (atNewest) markReadTimer.restart()
+        // Older messages are loaded when the top is reached.
+        onAtYBeginningChanged: if (atYBeginning && messages.hasOlder && count > 0) Qt.callLater(messages.loadOlder)
 
         readonly property real bubbleMax: Math.min(width * (page.win.wide ? 0.66 : 0.8), Kirigami.Units.gridUnit * 30)
 
@@ -260,7 +278,7 @@ Kirigami.Page {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: Kirigami.Units.largeSpacing
-        visible: !list.atYEnd && list.count > 0
+        visible: !list.atNewest && list.count > 0
         icon.name: "go-down"
         implicitWidth: Style.touchTarget
         implicitHeight: Style.touchTarget
@@ -352,6 +370,12 @@ Kirigami.Page {
         const mine = (m.reactions || []).find(r => r.mine);
         Sigmo.react(threadId, m.author, m.ts, emoji, mine !== undefined && mine.emoji === emoji);
         win.addRecentEmoji(emoji);
+    }
+
+    function closePopups() {
+        messageMenu.close();
+        emojiPicker.close();
+        infoDialog.close();
     }
 
     function previewMenu(withPicker) {

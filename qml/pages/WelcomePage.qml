@@ -17,11 +17,11 @@ Kirigami.Page {
         if (state === "welcome")
             return true;
         if (state === "link") {
-            const p = applicationWindow().pageStack.push(Qt.resolvedUrl("LinkDevicePage.qml"));
+            const p = applicationWindow().pushPage("pages/LinkDevicePage.qml");
             p.start();
             return true;
         }
-        const p = applicationWindow().pageStack.push(Qt.resolvedUrl("RegisterPage.qml"));
+        const p = applicationWindow().pushPage("pages/RegisterPage.qml");
         return p.previewStep(arg);
     }
 
@@ -58,7 +58,7 @@ Kirigami.Page {
             icon.name: "phone"
             text: i18nc("@action:button", "Link to my phone")
             highlighted: true
-            onClicked: applicationWindow().pageStack.push(Qt.resolvedUrl("LinkDevicePage.qml"))
+            onClicked: applicationWindow().pushPage("pages/LinkDevicePage.qml")
         }
         QQC2.Label {
             Layout.fillWidth: true
@@ -76,7 +76,7 @@ Kirigami.Page {
             implicitHeight: Style.touchTarget
             icon.name: "contact-new"
             text: i18nc("@action:button", "Register a phone number")
-            onClicked: applicationWindow().pageStack.push(Qt.resolvedUrl("RegisterPage.qml"))
+            onClicked: applicationWindow().pushPage("pages/RegisterPage.qml")
         }
         QQC2.Label {
             Layout.fillWidth: true

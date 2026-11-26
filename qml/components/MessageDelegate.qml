@@ -56,6 +56,39 @@ Item {
     width: ListView.view ? ListView.view.width : implicitWidth
     implicitHeight: column.implicitHeight
 
+    // System messages carry a machine-readable body ("code" or "code:arg"); plain text is shown as is.
+    function systemText(body, who) {
+        const m = /^([a-z_]+)(?::(.*))?$/.exec(body);
+        if (!m)
+            return body;
+        const code = m[1], arg = m[2] || "";
+        const actor = who || i18nc("someone changed something", "Someone");
+        switch (code) {
+        case "group_created": return i18n("%1 created the group.", actor);
+        case "group_update": return i18n("%1 updated the group.", actor);
+        case "group_title": return arg ? i18n("%1 changed the group name to \"%2\".", actor, arg) : i18n("%1 changed the group name.", actor);
+        case "group_description": return i18n("%1 changed the group description.", actor);
+        case "group_avatar": return i18n("%1 changed the group picture.", actor);
+        case "member_added": return i18n("%1 added %2.", actor, arg);
+        case "member_removed": return i18n("%1 removed %2.", actor, arg);
+        case "member_joined": return i18n("%1 joined the group.", arg || actor);
+        case "member_left": return i18n("%1 left the group.", arg || actor);
+        case "expire_timer": {
+            const secs = parseInt(arg) || 0;
+            if (secs === 0)
+                return i18n("%1 turned off disappearing messages.", actor);
+            const text = secs >= 86400 ? i18np("%1 day", "%1 days", Math.round(secs / 86400))
+                       : secs >= 3600 ? i18np("%1 hour", "%1 hours", Math.round(secs / 3600))
+                       : secs >= 60 ? i18np("%1 minute", "%1 minutes", Math.round(secs / 60))
+                       : i18np("%1 second", "%1 seconds", secs);
+            return i18n("%1 set disappearing messages to %2.", actor, text);
+        }
+        case "identity_changed": return i18n("The safety number with %1 has changed.", arg || actor);
+        case "profile_changed": return i18n("%1 changed their profile.", actor);
+        }
+        return i18n("Chat settings were changed.");
+    }
+
     function flash() {
         flashAnim.restart();
     }
@@ -114,7 +147,7 @@ Item {
             Layout.bottomMargin: Kirigami.Units.smallSpacing
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: root.body
+            text: root.system ? root.systemText(root.body, root.outgoing ? i18nc("subject of a group change", "You") : root.authorName) : ""
             font.pointSize: Style.smallPt
             color: Style.subtle(Kirigami.Theme)
         }

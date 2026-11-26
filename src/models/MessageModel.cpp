@@ -199,7 +199,10 @@ void MessageModel::reload()
 
 bool MessageModel::canFetchMore(const QModelIndex &parent) const
 {
-    return !parent.isValid() && m_hasOlder;
+    // Older pages are requested by the view (loadOlder) when it reaches the top. Automatic fetchMore from a
+    // BottomToTop ListView leaves the newest delegates uninstantiated in Qt 6.11.
+    Q_UNUSED(parent)
+    return false;
 }
 
 void MessageModel::fetchMore(const QModelIndex &parent)
