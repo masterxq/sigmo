@@ -2,6 +2,7 @@
 #include "Application.h"
 #include "Services.h"
 #include "UiSettings.h"
+#include "DataReset.h"
 #include "platform/Settings.h"
 #include "bridge/DatabaseKey.h"
 #include "mock/MockCore.h"
@@ -17,12 +18,14 @@
 #include <KLocalizedString>
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QDateTime>
 #include <QDir>
 #include <QIcon>
 #include <QLoggingCategory>
 #include <QQmlApplicationEngine>
 #include <QQmlExtensionPlugin>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrl>
 
 Q_IMPORT_QML_PLUGIN(org_sigmo_uiPlugin)
@@ -176,24 +179,57 @@ int main(int argc, char *argv[])
         if (dataDir.isEmpty()) {
             dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
         }
-        QDir().mkpath(dataDir);
-        auto *key = new DatabaseKey(dataDir, &qapp);
-        key->setUseKeychain(!parser.isSet(u"no-keychain"_s));
-        QObject::connect(key, &DatabaseKey::ready, &qapp, [rustCore, dataDir, startUi, api](const QString &k) {
-            const QString error = rustCore->start(dataDir, k);
-            if (!error.isEmpty()) {
-                Q_EMIT api->errorOccurred(u"database"_s, i18n("The message database could not be opened: %1", error));
+        const bool useKeychain = !parser.isSet(u"no-keychain"_s);
+
+        // Errors are reported after the window had a chance to load, otherwise nobody would see them.
+        auto reportError = [api](const QString &message) {
+            QTimer::singleShot(0, api, [api, message] {
+                Q_EMIT api->errorOccurred(u"database"_s, message);
+            });
+        };
+
+        // Fetches the key and starts the core; firstStart also brings up services and window.
+        auto bootCore = std::make_shared<std::function<void(bool)>>();
+        *bootCore = [rustCore, dataDir, useKeychain, startUi, reportError, &qapp](bool firstStart) {
+            QDir().mkpath(dataDir);
+            auto *key = new DatabaseKey(dataDir, &qapp);
+            key->setUseKeychain(useKeychain);
+            QObject::connect(key, &DatabaseKey::ready, &qapp, [=](const QString &k) {
+                key->deleteLater();
+                const QString error = rustCore->start(dataDir, k);
+                if (firstStart) {
+                    startUi();
+                }
+                if (!error.isEmpty()) {
+                    reportError(i18n("The message database could not be opened: %1", error));
+                }
+            });
+            QObject::connect(key, &DatabaseKey::failed, &qapp, [=](const QString &message) {
+                key->deleteLater();
+                qCWarning(lcMain) << "database key unavailable:" << message;
+                if (firstStart) {
+                    startUi();
+                }
+                reportError(i18n("The key for the message database could not be read from the wallet: %1", message));
+            });
+            key->load();
+        };
+
+        // "Start over" after a broken database: the old data is kept next to the new directory, never deleted.
+        auto *reset = new DataReset([rustCore, dataDir, bootCore] {
+            rustCore->shutdown();
+            const QString backup =
+                dataDir + u".backup-"_s + QDateTime::currentDateTime().toString(u"yyyyMMdd-HHmmss"_s);
+            if (QDir(dataDir).exists() && !QDir().rename(dataDir, backup)) {
+                qCWarning(lcMain) << "could not move" << dataDir << "aside";
+            } else {
+                qCInfo(lcMain) << "data reset, old data kept in" << backup;
             }
-            startUi();
-        });
-        QObject::connect(key, &DatabaseKey::failed, &qapp, [startUi, api](const QString &message) {
-            qCWarning(lcMain) << "database key unavailable:" << message;
-            startUi();
-            Q_EMIT api->errorOccurred(
-                u"database"_s,
-                i18n("The key for the message database could not be read from the wallet: %1", message));
-        });
-        key->load();
+            (*bootCore)(false);
+        }, &qapp);
+        QObject::connect(api, SIGNAL(dataResetRequested()), reset, SLOT(run()));
+
+        (*bootCore)(true);
     } else
 #endif
     {
