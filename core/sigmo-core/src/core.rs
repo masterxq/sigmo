@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Core thread: a tokio current-thread runtime with a `LocalSet` (presage needs `spawn_local`).
+//! Commands are queued from any thread and answered with a "result" event; queries are answered
+//! synchronously from a separate read-only connection without touching the core thread.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{anyhow, Context, Result};
+use presage::libsignal_service::configuration::SignalServers;
+use presage::manager::Registered;
+use presage::Manager;
+use presage_store_sqlite::{OnNewIdentity, SqliteConnectOptions, SqliteStore};
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, Notify};
+use tokio::task::AbortHandle;
+use tracing::{debug, warn};
+
+use crate::timeline::{Reader, Timeline};
+
+/// Receives events as JSON objects with an "ev" field. Called from the core thread.
+pub trait EventSink: Send + Sync + 'static {
+    fn deliver(&self, json: &str);
+}
+
+/// Start parameters.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub data_dir: PathBuf,
+    pub db_key: String,
+    pub servers: SignalServers,
+}
+
+impl Config {
+    pub fn new(data_dir: impl Into<PathBuf>, db_key: impl Into<String>) -> Self {
+        let servers = match std::env::var("SIGMO_SIGNAL_SERVERS").as_deref() {
+            Ok("staging") => SignalServers::Staging,
+            _ => SignalServers::Production,
+        };
+        Self { data_dir: data_dir.into(), db_key: db_key.into(), servers }
+    }
+}
+
+enum Msg {
+    Command(u64, Value),
+    Shutdown,
+}
+
+/// Handle owned by the embedding application.
+pub struct CoreHandle {
+    tx: mpsc::UnboundedSender<Msg>,
+    next_id: AtomicU64,
+    reader: Mutex<Reader>,
+    done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    sink: Arc<dyn EventSink>,
+}
+
+impl CoreHandle {
+    /// Queues a command and returns its id. The outcome arrives as event "result" with this id.
+    pub fn command(&self, json: &str) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        match serde_json::from_str::<Value>(json) {
+            Ok(v) if v["cmd"].is_string() => {
+                if self.tx.send(Msg::Command(id, v)).is_err() {
+                    deliver(&*self.sink, "result", json!({"id": id, "ok": false, "error": "core_stopped"}));
+                }
+            }
+            _ => deliver(&*self.sink, "result", json!({"id": id, "ok": false, "error": "invalid_command"})),
+        }
+        id
+    }
+
+    /// Answers a read-only query from the timeline database.
+    pub fn query(&self, json: &str) -> String {
+        let q: Value = match serde_json::from_str(json) {
+            Ok(q) => q,
+            Err(e) => return json!({"error": format!("invalid query: {e}")}).to_string(),
+        };
+        let reader = match self.reader.lock() {
+            Ok(r) => r,
+            Err(p) => p.into_inner(),
+        };
+        match reader.query(&q) {
+            Ok(v) => v.to_string(),
+            Err(e) => json!({"error": e.to_string()}).to_string(),
+        }
+    }
+
+    /// Stops the core. Waits at most two seconds; queued outgoing messages stay in the database.
+    pub fn shutdown(&self) {
+        let _ = self.tx.send(Msg::Shutdown);
+        let done = self.done.lock().ok().and_then(|mut d| d.take());
+        if let Some(done) = done {
+            if done.recv_timeout(Duration::from_secs(2)).is_ok() {
+                if let Some(t) = self.thread.lock().ok().and_then(|mut t| t.take()) {
+                    let _ = t.join();
+                }
+            } else {
+                warn!("core thread did not stop in time");
+            }
+        }
+    }
+}
+
+impl Drop for CoreHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn deliver(sink: &dyn EventSink, ev: &str, mut v: Value) {
+    if let Some(o) = v.as_object_mut() {
+        o.insert("ev".into(), json!(ev));
+    }
+    sink.deliver(&v.to_string());
+}
+
+/// Starts the core thread. Fails when the databases cannot be opened (for example a wrong key).
+pub fn start(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
+    std::fs::create_dir_all(&config.data_dir).context("cannot create data directory")?;
+    restrict_permissions(&config.data_dir);
+    let timeline_path = config.data_dir.join("sigmo.db");
+    let timeline = Timeline::open(&timeline_path, &config.db_key)?;
+    let reader = Reader::open(&timeline_path, &config.db_key)?;
+    let sink: Arc<dyn EventSink> = Arc::from(sink);
+
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let thread_sink = sink.clone();
+    let thread = std::thread::Builder::new()
+        .name("sigmo-core".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e.into()));
+                    return;
+                }
+            };
+            let local = tokio::task::LocalSet::new();
+            local.block_on(&rt, async move {
+                let store = match open_store(&config).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                };
+                let _ = ready_tx.send(Ok(()));
+                let core = Rc::new(Core::new(config, Emitter(thread_sink), timeline, store));
+                run(core, rx).await;
+            });
+            // Let in-flight tasks finish their database writes before the runtime goes away.
+            drop(local);
+            drop(rt);
+            let _ = done_tx.send(());
+        })?;
+    match ready_rx.recv() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            let _ = thread.join();
+            return Err(e);
+        }
+        Err(_) => {
+            let _ = thread.join();
+            return Err(anyhow!("core thread failed to start"));
+        }
+    }
+    Ok(CoreHandle {
+        tx,
+        next_id: AtomicU64::new(1),
+        reader: Mutex::new(reader),
+        done: Mutex::new(Some(done_rx)),
+        thread: Mutex::new(Some(thread)),
+        sink,
+    })
+}
+
+#[cfg(unix)]
+fn restrict_permissions(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn restrict_permissions(_dir: &Path) {}
+
+async fn open_store(config: &Config) -> Result<SqliteStore> {
+    let path = config.data_dir.join("presage.db");
+    let mut options: SqliteConnectOptions = format!("sqlite://{}", path.display()).parse()?;
+    options = options.create_if_missing(true).foreign_keys(true);
+    if !config.db_key.is_empty() {
+        options = options.pragma("key", crate::timeline::sqlcipher_key_pragma(&config.db_key));
+    }
+    Ok(SqliteStore::open_with_options(options, OnNewIdentity::Trust).await?)
+}
+
+async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
+    crate::account::load_on_start(&core).await;
+    tokio::task::spawn_local(crate::send::outbox_worker(core.clone()));
+    tokio::task::spawn_local(crate::send::expiry_worker(core.clone()));
+    while let Some(msg) = rx.recv().await {
+        match msg {
+            Msg::Command(id, cmd) => {
+                let core = core.clone();
+                tokio::task::spawn_local(async move {
+                    let name = cmd["cmd"].as_str().unwrap_or_default().to_owned();
+                    debug!(id, cmd = %name, "command");
+                    let res = dispatch(&core, id, &name, &cmd).await;
+                    let ev = match res {
+                        Ok(data) => json!({"id": id, "ok": true, "cmd": name, "data": data}),
+                        Err(e) => {
+                            let msg = format!("{e:#}");
+                            warn!(id, cmd = %name, error = %msg, "command failed");
+                            json!({"id": id, "ok": false, "cmd": name, "error": msg})
+                        }
+                    };
+                    core.emit.emit("result", ev);
+                });
+            }
+            Msg::Shutdown => break,
+        }
+    }
+    crate::receive::stop(&core);
+    core.store.close().await;
+}
+
+async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<Value> {
+    use crate::{account, groups, profile, receive, send};
+    match name {
+        "link_secondary" => account::link_secondary(core, cmd).await,
+        "register_primary" => account::register_primary(core, cmd).await,
+        "confirm_code" => account::confirm_code(core, cmd).await,
+        "set_pin" => account::set_pin(core, cmd).await,
+        "logout" => account::logout(core).await,
+        "devices" => account::devices(core).await,
+        "unlink_device" => account::unlink_device(core, cmd).await,
+        "connect" => receive::connect(core, cmd),
+        "disconnect" => receive::disconnect(core),
+        "send" => send::send(core, cmd).await,
+        "react" => send::react(core, cmd).await,
+        "edit" => send::edit(core, cmd).await,
+        "delete" => send::delete(core, cmd).await,
+        "mark_read" => send::mark_read(core, cmd).await,
+        "typing" => send::typing(core, cmd).await,
+        "set_draft" => send::set_draft(core, cmd),
+        "thread_delete" => send::thread_delete(core, cmd),
+        "thread_archive" => send::thread_archive(core, cmd),
+        "thread_mute" => send::thread_mute(core, cmd),
+        "group_create" => groups::create(core, cmd).await,
+        "group_update" => groups::update(core, cmd).await,
+        "group_add_members" => groups::add_members(core, cmd).await,
+        "group_remove_member" => groups::remove_member(core, cmd).await,
+        "group_leave" => groups::leave(core, cmd).await,
+        "profile_set" => profile::profile_set(core, cmd).await,
+        "contact_lookup" => profile::contact_lookup(core, cmd).await,
+        "attachment_download" => profile::attachment_download(core, cmd).await,
+        "block" => profile::block(core, cmd).await,
+        "verify_identity" => profile::verify_identity(core, cmd).await,
+        other => {
+            let _ = id;
+            Err(anyhow!("unknown_command: {other}"))
+        }
+    }
+}
+
+/// Sends events to the embedding application.
+#[derive(Clone)]
+pub struct Emitter(pub Arc<dyn EventSink>);
+
+impl Emitter {
+    pub fn emit(&self, ev: &str, v: Value) {
+        deliver(&*self.0, ev, v);
+    }
+}
+
+/// State of the core thread. Lives in an `Rc`; borrows are never held across `.await`.
+pub struct Core {
+    pub config: Config,
+    pub emit: Emitter,
+    pub db: RefCell<Timeline>,
+    pub store: SqliteStore,
+    pub manager: RefCell<Option<Manager<SqliteStore, Registered>>>,
+    pub registration: RefCell<Option<crate::account::RegistrationSession>>,
+    pub linking: RefCell<Option<AbortHandle>>,
+    pub receiving: RefCell<Option<AbortHandle>>,
+    /// True once the receive loop reported the first `queue_empty` of a connection.
+    pub online: Cell<bool>,
+    pub outbox_wake: Notify,
+    pub typing: RefCell<HashMap<String, Vec<String>>>,
+}
+
+impl Core {
+    fn new(config: Config, emit: Emitter, db: Timeline, store: SqliteStore) -> Self {
+        Self {
+            config,
+            emit,
+            db: RefCell::new(db),
+            store,
+            manager: RefCell::new(None),
+            registration: RefCell::new(None),
+            linking: RefCell::new(None),
+            receiving: RefCell::new(None),
+            online: Cell::new(false),
+            outbox_wake: Notify::new(),
+            typing: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// A clone of the registered manager (clones share connections and state).
+    pub fn manager(&self) -> Result<Manager<SqliteStore, Registered>> {
+        self.manager.borrow().clone().ok_or_else(|| anyhow!("not_registered"))
+    }
+
+    pub fn attachments_dir(&self) -> PathBuf {
+        self.config.data_dir.join("attachments")
+    }
+
+    pub fn avatars_dir(&self) -> PathBuf {
+        self.config.data_dir.join("avatars")
+    }
+
+    // ----------------------------------------------------------------------------------- event helpers
+
+    pub fn emit_account_state(&self) {
+        let v = self.db.borrow().query(&json!({"q": "account"})).unwrap_or(Value::Null);
+        self.emit.emit("account_state", v);
+    }
+
+    pub fn emit_thread(&self, id: &str) {
+        let t = self.db.borrow().thread_json(id).ok().flatten();
+        if let Some(mut t) = t {
+            if let Some(typing) = self.typing.borrow().get(id) {
+                t["typing"] = json!(typing);
+            }
+            self.emit.emit("thread_updated", json!({"thread": t}));
+        }
+    }
+
+    pub fn emit_message(&self, id: i64, new: bool) {
+        let m = self.db.borrow().message_json(id).ok().flatten();
+        if let Some(m) = m {
+            self.emit.emit(if new { "message_new" } else { "message_updated" }, json!({"message": m}));
+        }
+    }
+
+    pub fn emit_unread_total(&self) {
+        let n = self.db.borrow().unread_total().unwrap_or(0);
+        self.emit.emit("unread_total", json!({"count": n}));
+    }
+
+    pub fn emit_error(&self, scope: &str, message: impl std::fmt::Display) {
+        self.emit.emit("error", json!({"scope": scope, "message": message.to_string()}));
+    }
+}

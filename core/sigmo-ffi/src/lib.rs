@@ -1,1 +1,77 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+//! cxx bridge between the Rust core and the C++ application. No logic here: see docs/schnittstelle.md.
+
+use sigmo_core::{Config, EventSink as CoreEventSink};
+
+#[cxx::bridge(namespace = "sigmo::ffi")]
+mod ffi {
+    extern "Rust" {
+        type CoreHandle;
+
+        /// Starts the core thread; fails when the databases cannot be opened (for example a wrong key).
+        fn sigmo_core_start(data_dir: &str, db_key: &str, sink: UniquePtr<EventSink>) -> Result<Box<CoreHandle>>;
+
+        /// Queues a command (JSON object with "cmd"); returns its id. The outcome arrives as event "result".
+        fn command(self: &CoreHandle, json: &str) -> u64;
+
+        /// Read-only query (JSON object with "q"); answers synchronously from the database.
+        fn query(self: &CoreHandle, json: &str) -> String;
+
+        /// Stops the core thread, blocking for at most two seconds.
+        fn shutdown(self: &CoreHandle);
+    }
+
+    unsafe extern "C++" {
+        include!("sigmo/event_sink.h");
+
+        /// Implemented in C++; `deliver` is called from the core thread.
+        type EventSink;
+
+        fn deliver(self: &EventSink, json: &str);
+    }
+}
+
+// The C++ implementation only copies the string and posts it to the Qt main thread.
+unsafe impl Send for ffi::EventSink {}
+unsafe impl Sync for ffi::EventSink {}
+
+struct Sink(cxx::UniquePtr<ffi::EventSink>);
+
+impl CoreEventSink for Sink {
+    fn deliver(&self, json: &str) {
+        if let Some(sink) = self.0.as_ref() {
+            sink.deliver(json);
+        }
+    }
+}
+
+pub struct CoreHandle(sigmo_core::CoreHandle);
+
+fn sigmo_core_start(
+    data_dir: &str,
+    db_key: &str,
+    sink: cxx::UniquePtr<ffi::EventSink>,
+) -> Result<Box<CoreHandle>, String> {
+    init_logging();
+    sigmo_core::start(Config::new(data_dir, db_key), Box::new(Sink(sink)))
+        .map(|h| Box::new(CoreHandle(h)))
+        .map_err(|e| format!("{e:#}"))
+}
+
+impl CoreHandle {
+    fn command(&self, json: &str) -> u64 {
+        self.0.command(json)
+    }
+
+    fn query(&self, json: &str) -> String {
+        self.0.query(json)
+    }
+
+    fn shutdown(&self) {
+        self.0.shutdown()
+    }
+}
+
+fn init_logging() {
+    sigmo_core::init_logging();
+}

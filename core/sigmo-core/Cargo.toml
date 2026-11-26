@@ -22,6 +22,7 @@ base64 = "0.22"
 mime_guess = "2"
 url = "2.5"
 uuid = { version = "1", features = ["v4"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -11,4 +11,4 @@ crate-type = ["staticlib"]
 
 [dependencies]
 sigmo-core.workspace = true
-cxx = "1.0"
+cxx = "=1.0.205"

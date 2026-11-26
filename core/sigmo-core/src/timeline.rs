@@ -120,9 +120,19 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Value for `PRAGMA key`: a key of 64 hex digits is used as raw 256 bit key (no key derivation,
+/// fast to open); anything else is a passphrase run through SQLCipher's PBKDF2.
+pub fn sqlcipher_key_pragma(key: &str) -> String {
+    if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        format!("\"x'{key}'\"")
+    } else {
+        format!("'{}'", key.replace('\'', "''"))
+    }
+}
+
 fn apply_key(conn: &Connection, key: &str) -> Result<()> {
     if !key.is_empty() {
-        conn.pragma_update(None, "key", key)?;
+        conn.execute_batch(&format!("PRAGMA key = {};", sqlcipher_key_pragma(key)))?;
     }
     // Fails with "file is not a database" when the key is wrong.
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
@@ -1162,6 +1172,17 @@ mod tests {
         })
         .unwrap()
         .unwrap()
+    }
+
+    #[test]
+    fn raw_hex_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let path = dir.path().join("raw.db");
+        Timeline::open(&path, key).unwrap();
+        assert!(Reader::open(&path, key).is_ok());
+        assert!(Reader::open(&path, "00112233445566778899aabbccddeeff00112233445566778899aabbccddeefe").is_err());
+        assert_eq!(sqlcipher_key_pragma("it's"), "'it''s'");
     }
 
     #[test]
