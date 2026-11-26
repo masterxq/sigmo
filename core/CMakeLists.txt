@@ -4,6 +4,12 @@
 #   #include "sigmo/event_sink.h"    (abstract EventSink to implement in C++)
 # Cargo builds into the CMake build directory (Corrosion chooses the target dir).
 
+# Crates with local fixes (core/patches): fetched and patched into core/third_party before cargo sees them.
+execute_process(COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/patches/prepare.sh RESULT_VARIABLE _sigmo_prepare)
+if(NOT _sigmo_prepare EQUAL 0)
+    message(FATAL_ERROR "core/patches/prepare.sh failed")
+endif()
+
 corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml CRATES sigmo-ffi LOCKED)
 
 # libsignal's build scripts need protoc; keep the configure-time value for builds started from an IDE.

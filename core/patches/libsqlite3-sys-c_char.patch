@@ -1,0 +1,36 @@
+Description: libsqlite3-sys: provider callbacks return c_char
+ Three SQLCipher provider callbacks return *const i8 while the bindgen-generated
+ fields expect *const c_char, which is u8 on aarch64 and other targets with an
+ unsigned char: the crate does not build there. No change on x86_64.
+Origin: other
+Forwarded: no
+---
+--- a/src/sqlcipher_custom_crypto.rs
++++ b/src/sqlcipher_custom_crypto.rs
+@@ -114,7 +114,7 @@
+     obj.get_key_sz()
+ }
+ 
+-extern "C" fn get_provider_name(ctx: *mut c_void) -> *const i8 {
++extern "C" fn get_provider_name(ctx: *mut c_void) -> *const ::core::ffi::c_char {
+     let obj = ctx_to_trait_mut(ctx);
+     obj.get_provider_name().as_ptr()
+ }
+@@ -209,7 +209,7 @@
+ //             const unsigned char *in, int in_sz,
+ //             unsigned char *out);
+ 
+-extern "C" fn get_cipher(ctx: *mut c_void) -> *const i8 {
++extern "C" fn get_cipher(ctx: *mut c_void) -> *const ::core::ffi::c_char {
+     let obj = ctx_to_trait_mut(ctx);
+     obj.get_cipher().as_ptr()
+ }
+@@ -229,7 +229,7 @@
+     obj.get_hmac_sz(parse_hmac_algorithm(algorithm))
+ }
+ 
+-extern "C" fn get_provider_version(ctx: *mut c_void) -> *const i8 {
++extern "C" fn get_provider_version(ctx: *mut c_void) -> *const ::core::ffi::c_char {
+     let obj = ctx_to_trait_mut(ctx);
+     obj.get_provider_version().as_ptr()
+ }

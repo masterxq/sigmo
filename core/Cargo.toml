@@ -34,7 +34,8 @@ codegen-units = 4
 
 # Same SQLCipher-capable libsqlite3-sys as presage, so the presage store and the timeline database share one copy.
 [patch.crates-io]
-libsqlite3-sys = { git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
+# whisperfish/rusqlite rev 2a42b33 with the fixes in patches/, prepared by patches/prepare.sh (see there).
+libsqlite3-sys = { path = "third_party/libsqlite3-sys" }
 
 # presage at the rev above (AGPL-3.0-only, https://github.com/whisperfish/presage), vendored with two changes,
 # marked "Sigmo:" in src/model/previews.rs and src/manager/registered.rs:
