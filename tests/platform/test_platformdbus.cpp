@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Runs on a private session bus (dbus-run-session) with fake PowerDevil, logind and notification services.
+#include "Fakes.h"
+#include "platform/LauncherBadge.h"
+#include "platform/Notifier.h"
+#include "platform/SleepMonitor.h"
+#include "platform/TrayIndicator.h"
+#include "platform/WakeupScheduler.h"
+
+#include <KStatusNotifierItem>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
+#include <QDBusObjectPath>
+#include <QDBusUnixFileDescriptor>
+#include <QJsonArray>
+#include <QSignalSpy>
+#include <QTest>
+
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+
+using namespace Qt::StringLiterals;
+
+namespace
+{
+QDBusConnection fakeBus()
+{
+    return QDBusConnection::connectToBus(QDBusConnection::SessionBus, u"sigmo-test-fakes"_s);
+}
+}
+
+class FakePowerDevil : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.kde.Solid.PowerManagement")
+public:
+    struct Wakeup {
+        QString service;
+        QString path;
+        quint64 time;
+        uint cookie;
+    };
+    QList<Wakeup> wakeups;
+    QList<int> cleared;
+    uint lastCookie = 0;
+
+    void fire(const Wakeup &w)
+    {
+        auto msg = QDBusMessage::createMethodCall(w.service, w.path, u"org.kde.PowerManagement"_s, u"wakeupCallback"_s);
+        msg << int(w.cookie);
+        fakeBus().call(msg, QDBus::NoBlock);
+    }
+
+public Q_SLOTS:
+    Q_SCRIPTABLE uint scheduleWakeup(const QString &service, const QDBusObjectPath &path, qulonglong time)
+    {
+        wakeups.append({service, path.path(), time, ++lastCookie});
+        return lastCookie;
+    }
+    Q_SCRIPTABLE void clearWakeup(int cookie)
+    {
+        cleared.append(cookie);
+    }
+};
+
+class FakeLogind : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.login1.Manager")
+public:
+    struct Held {
+        QString mode;
+        QString why;
+        int readFd;
+    };
+    QList<Held> held;
+
+    ~FakeLogind() override
+    {
+        for (const Held &h : std::as_const(held)) {
+            ::close(h.readFd);
+        }
+    }
+    // Inhibitors whose fd is still open somewhere.
+    int open(const QString &mode) const
+    {
+        int n = 0;
+        for (const Held &h : held) {
+            pollfd p{h.readFd, POLLIN, 0};
+            if (h.mode == mode && ::poll(&p, 1, 0) == 0) {
+                ++n;
+            }
+        }
+        return n;
+    }
+
+public Q_SLOTS:
+    Q_SCRIPTABLE QDBusUnixFileDescriptor Inhibit(const QString &what, const QString &who, const QString &why, const QString &mode)
+    {
+        Q_UNUSED(what)
+        Q_UNUSED(who)
+        int fds[2];
+        if (::pipe2(fds, O_CLOEXEC) != 0) {
+            return {};
+        }
+        held.append({mode, why, fds[0]});
+        QDBusUnixFileDescriptor out(fds[1]);
+        ::close(fds[1]);
+        return out;
+    }
+
+Q_SIGNALS:
+    Q_SCRIPTABLE void PrepareForSleep(bool start);
+};
+
+class FakeNotifications : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.Notifications")
+public:
+    struct Shown {
+        uint id;
+        uint replaces;
+        QString summary;
+        QString body;
+        QStringList actions;
+        QVariantMap hints;
+    };
+    QList<Shown> shown;
+    QList<uint> closed;
+    uint lastId = 0;
+
+    QString actionId(uint id, const QString &label) const
+    {
+        for (auto it = shown.crbegin(); it != shown.crend(); ++it) {
+            if (it->id == id) {
+                for (int i = 0; i + 1 < it->actions.size(); i += 2) {
+                    if (it->actions[i + 1] == label) {
+                        return it->actions[i];
+                    }
+                }
+            }
+        }
+        return {};
+    }
+    void invoke(uint id, const QString &action)
+    {
+        Q_EMIT ActivationToken(id, u"token-%1"_s.arg(id));
+        Q_EMIT ActionInvoked(id, action);
+    }
+    void reply(uint id, const QString &text)
+    {
+        Q_EMIT NotificationReplied(id, text);
+    }
+
+public Q_SLOTS:
+    Q_SCRIPTABLE QStringList GetCapabilities()
+    {
+        return {u"actions"_s, u"body"_s, u"body-markup"_s, u"inline-reply"_s, u"persistence"_s};
+    }
+    Q_SCRIPTABLE QString GetServerInformation(QString &vendor, QString &version, QString &specVersion)
+    {
+        vendor = u"test"_s;
+        version = u"1"_s;
+        specVersion = u"1.2"_s;
+        return u"fake"_s;
+    }
+    Q_SCRIPTABLE uint Notify(const QString &appName,
+                             uint replacesId,
+                             const QString &appIcon,
+                             const QString &summary,
+                             const QString &body,
+                             const QStringList &actions,
+                             const QVariantMap &hints,
+                             int timeout)
+    {
+        Q_UNUSED(appName)
+        Q_UNUSED(appIcon)
+        Q_UNUSED(timeout)
+        const uint id = replacesId ? replacesId : ++lastId;
+        shown.append({id, replacesId, summary, body, actions, hints});
+        return id;
+    }
+    Q_SCRIPTABLE void CloseNotification(uint id)
+    {
+        closed.append(id);
+        Q_EMIT NotificationClosed(id, 3);
+    }
+
+Q_SIGNALS:
+    Q_SCRIPTABLE void ActionInvoked(uint id, const QString &action);
+    Q_SCRIPTABLE void ActivationToken(uint id, const QString &token);
+    Q_SCRIPTABLE void NotificationClosed(uint id, uint reason);
+    Q_SCRIPTABLE void NotificationReplied(uint id, const QString &text);
+};
+
+class TestPlatformDBus : public QObject
+{
+    Q_OBJECT
+
+    QVariantList m_badgeUpdate;
+
+public Q_SLOTS:
+    void onBadgeUpdate(const QString &uri, const QVariantMap &props)
+    {
+        m_badgeUpdate = {uri, props};
+    }
+
+private Q_SLOTS:
+    void initTestCase()
+    {
+        if (qEnvironmentVariable("SIGMO_PRIVATE_BUS") != "1"_L1) {
+            QSKIP("needs a private session bus (run through dbus-run-session, see CMakeLists.txt)");
+        }
+        QVERIFY(QDBusConnection::sessionBus().isConnected());
+        QVERIFY(fakeBus().isConnected());
+    }
+
+    // ---- LauncherBadge ----
+
+    void launcherBadge()
+    {
+        QVERIFY(QDBusConnection::sessionBus().connect(QString(),
+                                                      QString(),
+                                                      u"com.canonical.Unity.LauncherEntry"_s,
+                                                      u"Update"_s,
+                                                      this,
+                                                      SLOT(onBadgeUpdate(QString, QVariantMap))));
+        LauncherBadge badge;
+        badge.setCount(3);
+        QTRY_VERIFY(!m_badgeUpdate.isEmpty());
+        QCOMPARE(m_badgeUpdate[0].toString(), u"application://org.sigmo.Sigmo.desktop"_s);
+        QVariantMap props = m_badgeUpdate[1].toMap();
+        QCOMPARE(props.value(u"count"_s).toLongLong(), 3);
+        QCOMPARE(props.value(u"count-visible"_s).toBool(), true);
+        m_badgeUpdate.clear();
+        badge.setCount(0);
+        QTRY_VERIFY(!m_badgeUpdate.isEmpty());
+        props = m_badgeUpdate[1].toMap();
+        QCOMPARE(props.value(u"count-visible"_s).toBool(), false);
+    }
+
+    // ---- WakeupScheduler ----
+
+    void wakeupWithoutPowerDevil()
+    {
+        WakeupScheduler w;
+        QTest::qWait(100);
+        QVERIFY(!w.isWakeupAvailable());
+        w.scheduleWakeup(QDateTime::currentDateTime().addSecs(60));
+        QCOMPARE(w.cookie(), 0u);
+    }
+
+    void wakeupThroughPowerDevil()
+    {
+        FakePowerDevil pd;
+        QDBusConnection bus = fakeBus();
+        QVERIFY(bus.registerObject(u"/org/kde/Solid/PowerManagement"_s, &pd, QDBusConnection::ExportScriptableSlots));
+        QVERIFY(bus.registerService(u"org.kde.Solid.PowerManagement"_s));
+
+        {
+            WakeupScheduler w;
+            QSignalSpy available(&w, &WakeupControl::wakeupAvailableChanged);
+            QSignalSpy fired(&w, &WakeupControl::wakeupFired);
+            QTRY_VERIFY(w.isWakeupAvailable());
+
+            const QDateTime at = QDateTime::currentDateTime().addSecs(600);
+            w.scheduleWakeup(at);
+            QTRY_COMPARE(w.cookie(), 1u);
+            QCOMPARE(pd.wakeups.size(), 1);
+            QCOMPARE(pd.wakeups[0].service, QDBusConnection::sessionBus().baseService());
+            QCOMPARE(pd.wakeups[0].path, u"/org/sigmo/Sigmo/Wakeup"_s);
+            QCOMPARE(qint64(pd.wakeups[0].time), at.toSecsSinceEpoch());
+
+            // Rescheduling replaces the earlier wakeup.
+            w.scheduleWakeup(at.addSecs(60));
+            QTRY_COMPARE(w.cookie(), 2u);
+            QTRY_COMPARE(pd.cleared, QList<int>{1});
+
+            // A stale callback is ignored, the current one fires.
+            pd.fire(pd.wakeups[0]);
+            pd.fire(pd.wakeups[1]);
+            QTRY_COMPARE(fired.size(), 1);
+            QTest::qWait(50);
+            QCOMPARE(fired.size(), 1);
+            QCOMPARE(w.cookie(), 0u);
+
+            // A time in the past is moved to the next second.
+            w.scheduleWakeup(QDateTime::currentDateTime().addSecs(-30));
+            QTRY_COMPARE(pd.wakeups.size(), 3);
+            QVERIFY(qint64(pd.wakeups[2].time) > QDateTime::currentSecsSinceEpoch() - 1);
+
+            // PowerDevil going away makes wakeups unavailable.
+            QTRY_COMPARE(w.cookie(), 3u);
+            QVERIFY(bus.unregisterService(u"org.kde.Solid.PowerManagement"_s));
+            QTRY_VERIFY(!w.isWakeupAvailable());
+            QCOMPARE(w.cookie(), 0u);
+
+            // Coming back: the pending wakeup is scheduled again.
+            QVERIFY(bus.registerService(u"org.kde.Solid.PowerManagement"_s));
+            QTRY_VERIFY(w.isWakeupAvailable());
+            QTRY_COMPARE(pd.wakeups.size(), 4);
+            QTRY_COMPARE(w.cookie(), 4u);
+        }
+        // Destruction clears what is still pending.
+        QTRY_VERIFY(pd.cleared.contains(4));
+        bus.unregisterService(u"org.kde.Solid.PowerManagement"_s);
+        bus.unregisterObject(u"/org/kde/Solid/PowerManagement"_s);
+    }
+
+    // ---- SleepMonitor ----
+
+    void sleepMonitorWithLogind()
+    {
+        FakeLogind logind;
+        QDBusConnection bus = fakeBus();
+        QVERIFY(bus.registerObject(u"/org/freedesktop/login1"_s, &logind, QDBusConnection::ExportScriptableContents));
+        QVERIFY(bus.registerService(u"org.freedesktop.login1"_s));
+
+        // The private session bus stands in for the system bus.
+        SleepMonitor monitor(QDBusConnection::sessionBus());
+        QVERIFY(monitor.isAvailable());
+        QTRY_VERIFY(monitor.holdsDelayInhibitor());
+        QTRY_COMPARE(logind.open(u"delay"_s), 1);
+
+        QSignalSpy about(&monitor, &SleepMonitor::aboutToSleep);
+        QSignalSpy resumed(&monitor, &SleepMonitor::resumed);
+
+        Q_EMIT logind.PrepareForSleep(true);
+        QTRY_COMPARE(about.size(), 1);
+        QCOMPARE(logind.open(u"delay"_s), 1);
+        monitor.releaseSleepDelay();
+        QTRY_COMPARE(logind.open(u"delay"_s), 0);
+
+        Q_EMIT logind.PrepareForSleep(false);
+        QTRY_COMPARE(resumed.size(), 1);
+        QTRY_COMPARE(logind.open(u"delay"_s), 1);
+
+        // Failsafe: the delay is released even if nobody calls releaseSleepDelay().
+        monitor.setMaxDelayMs(200);
+        Q_EMIT logind.PrepareForSleep(true);
+        QTRY_COMPARE(about.size(), 2);
+        QCOMPARE(logind.open(u"delay"_s), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(logind.open(u"delay"_s), 0, 2000);
+        Q_EMIT logind.PrepareForSleep(false);
+        QTRY_COMPARE(logind.open(u"delay"_s), 1);
+
+        // Block inhibitors live as long as the blocker.
+        {
+            auto blocker = monitor.blockSleep(u"Fetching messages"_s);
+            QTRY_COMPARE(logind.open(u"block"_s), 1);
+            QCOMPARE(logind.held.last().why, u"Fetching messages"_s);
+        }
+        QTRY_COMPARE(logind.open(u"block"_s), 0);
+
+        // A blocker released before logind answered does not leak the inhibitor.
+        monitor.blockSleep(u"short"_s).reset();
+        QTest::qWait(100);
+        QTRY_COMPARE(logind.open(u"block"_s), 0);
+
+        bus.unregisterService(u"org.freedesktop.login1"_s);
+        QTRY_VERIFY(!monitor.isAvailable());
+        QCOMPARE(logind.open(u"delay"_s), 0);
+        bus.unregisterObject(u"/org/freedesktop/login1"_s);
+    }
+
+    void sleepMonitorWithoutLogind()
+    {
+        SleepMonitor monitor(QDBusConnection::sessionBus());
+        QVERIFY(!monitor.isAvailable());
+        auto blocker = monitor.blockSleep(u"x"_s);
+        QVERIFY(blocker);
+        monitor.releaseSleepDelay();
+    }
+
+    // ---- Notifier ----
+
+    void notifier()
+    {
+        FakeNotifications server;
+        QDBusConnection bus = fakeBus();
+        QVERIFY(bus.registerObject(u"/org/freedesktop/Notifications"_s, &server, QDBusConnection::ExportScriptableContents));
+        QVERIFY(bus.registerService(u"org.freedesktop.Notifications"_s));
+
+        QStringList log;
+        FakeCore core(&log);
+        core.queryReply = QJsonObject{{u"id"_s, 2}, {u"ts"_s, 1234}};
+        auto notifier = std::make_unique<Notifier>(&core);
+        notifier->setPreview(Settings::Preview::Full);
+        QSignalSpy open(notifier.get(), &Notifier::openThread);
+        QSignalSpy replyRequested(notifier.get(), &Notifier::replyRequested);
+
+        auto notify = [&](const QString &thread, qint64 id, const QString &sender, const QString &body, const QString &title) {
+            core.emitEvent(u"notify"_s,
+                           QJsonObject{{u"thread"_s, thread},
+                                       {u"message_id"_s, id},
+                                       {u"title"_s, title},
+                                       {u"body"_s, body},
+                                       {u"sender_name"_s, sender},
+                                       {u"avatar"_s, QString()}});
+        };
+
+        notify(u"c:alice"_s, 1, u"Alice"_s, u"Hi"_s, u"Alice"_s);
+        QTRY_COMPARE(server.shown.size(), 1);
+        const uint alice = server.shown[0].id;
+        QCOMPARE(server.shown[0].summary, u"Alice"_s);
+        QCOMPARE(server.shown[0].body, u"Hi"_s);
+        QVERIFY(!server.actionId(alice, u"Mark as Read"_s).isEmpty());
+        QVERIFY(!server.actionId(alice, u"Reply"_s).isEmpty());
+        QVERIFY(!server.shown[0].actions.contains(u"inline-reply"_s));
+
+        // Same chat: the notification is replaced, not stacked.
+        notify(u"c:alice"_s, 2, u"Alice"_s, u"How are you?"_s, u"Alice"_s);
+        QTRY_COMPARE(server.shown.size(), 2);
+        QCOMPARE(server.shown[1].replaces, alice);
+        QCOMPARE(server.shown[1].summary, u"Alice (2)"_s);
+        QCOMPARE(server.shown[1].body, u"Hi\nHow are you?"_s);
+
+        notify(u"g:friends"_s, 3, u"Bob"_s, u"Yo"_s, u"Friends"_s);
+        QTRY_COMPARE(server.shown.size(), 3);
+        const uint friends = server.shown[2].id;
+        QVERIFY(friends != alice);
+        QCOMPARE(server.shown[2].body, u"Bob: Yo"_s);
+        QCOMPARE(notifier->activeThreads(), (QStringList{u"c:alice"_s, u"g:friends"_s}));
+
+        // Read on another device.
+        core.emitEvent(u"notify_clear"_s, QJsonObject{{u"thread"_s, u"g:friends"_s}});
+        QTRY_VERIFY(server.closed.contains(friends));
+        QCOMPARE(notifier->activeThreads(), QStringList{u"c:alice"_s});
+
+        // "Mark as Read" sends a read receipt up to the newest message and withdraws the notification.
+        server.invoke(alice, server.actionId(alice, u"Mark as Read"_s));
+        QTRY_VERIFY(server.closed.contains(alice));
+        QCOMPARE(core.queries.last().value("q"_L1).toString(), u"message"_s);
+        QCOMPARE(core.queries.last().value("id"_L1).toInteger(), 2);
+        QCOMPARE(core.commands.last().value("cmd"_L1).toString(), u"mark_read"_s);
+        QCOMPARE(core.commands.last().value("up_to_ts"_L1).toInteger(), 1234);
+        QVERIFY(notifier->activeThreads().isEmpty());
+
+        // Click opens the chat with the activation token.
+        notify(u"c:carol"_s, 4, u"Carol"_s, u"Hey"_s, u"Carol"_s);
+        QTRY_COMPARE(server.shown.size(), 4);
+        const uint carol = server.shown[3].id;
+        server.invoke(carol, u"default"_s);
+        QTRY_COMPARE(open.size(), 1);
+        QCOMPARE(open[0][0].toString(), u"c:carol"_s);
+        QCOMPARE(open[0][1].toString(), u"token-%1"_s.arg(carol));
+
+        // Plain reply action opens the chat for typing.
+        notify(u"c:dave"_s, 5, u"Dave"_s, u"?"_s, u"Dave"_s);
+        QTRY_COMPARE(server.shown.size(), 5);
+        const uint dave = server.shown[4].id;
+        server.invoke(dave, server.actionId(dave, u"Reply"_s));
+        QTRY_COMPARE(replyRequested.size(), 1);
+        QCOMPARE(replyRequested[0][0].toString(), u"c:dave"_s);
+
+        // Inline reply when enabled: sends the text and marks the chat read.
+        notifier->setInlineReply(true);
+        notify(u"c:erin"_s, 6, u"Erin"_s, u"ping"_s, u"Erin"_s);
+        QTRY_COMPARE(server.shown.size(), 6);
+        const uint erin = server.shown[5].id;
+        QVERIFY(server.shown[5].actions.contains(u"inline-reply"_s));
+        server.reply(erin, u"pong"_s);
+        QTRY_VERIFY(server.closed.contains(erin));
+        const auto sends = std::count_if(core.commands.cbegin(), core.commands.cend(), [](const QJsonObject &c) {
+            return c.value("cmd"_L1).toString() == "send"_L1 && c.value("thread"_L1).toString() == "c:erin"_L1
+                && c.value("body"_L1).toString() == "pong"_L1 && !c.value("local_id"_L1).toString().isEmpty();
+        });
+        QCOMPARE(sends, 1);
+        QCOMPARE(core.commands.last().value("cmd"_L1).toString(), u"mark_read"_s);
+
+        // The chat on screen is not notified.
+        const auto before = server.shown.size();
+        notifier->setActiveThread(u"c:frank"_s);
+        notify(u"c:frank"_s, 7, u"Frank"_s, u"hi"_s, u"Frank"_s);
+        QTest::qWait(100);
+        QCOMPARE(server.shown.size(), before);
+
+        // Hidden preview: one shared notification without names or text.
+        notifier->setActiveThread(QString());
+        notifier->setPreview(Settings::Preview::Hidden);
+        notify(u"c:gina"_s, 8, u"Gina"_s, u"secret"_s, u"Gina"_s);
+        notify(u"c:hank"_s, 9, u"Hank"_s, u"secret"_s, u"Hank"_s);
+        QTRY_COMPARE(server.shown.size(), before + 2);
+        QCOMPARE(server.shown.last().summary, u"Sigmo"_s);
+        QCOMPARE(server.shown.last().body, u"2 new messages"_s);
+        QCOMPARE(server.shown.last().replaces, server.shown[before].id);
+        QVERIFY(server.actionId(server.shown.last().id, u"Reply"_s).isEmpty());
+
+        notifier.reset();
+        bus.unregisterService(u"org.freedesktop.Notifications"_s);
+        bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
+    }
+
+    // ---- TrayIndicator ----
+
+    void trayIndicator()
+    {
+        QStringList log;
+        FakeCore core(&log);
+        LauncherBadge badge(u"org.sigmo.Sigmo"_s, QDBusConnection::sessionBus());
+        TrayIndicator tray(&core, &badge);
+        QCOMPARE(tray.item()->status(), KStatusNotifierItem::Passive);
+        QCOMPARE(tray.item()->iconName(), u"sigmo-symbolic"_s);
+        QCOMPARE(tray.item()->attentionIconName(), u"sigmo-unread-symbolic"_s);
+        QVERIFY(!tray.item()->associatedWindow());
+
+        core.emitEvent(u"unread_total"_s, QJsonObject{{u"count"_s, 4}});
+        QCOMPARE(tray.unreadCount(), 4);
+        QCOMPARE(tray.item()->status(), KStatusNotifierItem::NeedsAttention);
+        QCOMPARE(tray.item()->toolTipSubTitle(), u"4 unread messages"_s);
+        QCOMPARE(badge.count(), 4);
+
+        // Activating keeps the attention state while unread messages remain.
+        QSignalSpy activate(&tray, &TrayIndicator::activateRequested);
+        tray.item()->activate(QPoint());
+        QCOMPARE(activate.size(), 1);
+        QCOMPARE(tray.item()->status(), KStatusNotifierItem::NeedsAttention);
+
+        core.queryReply = QJsonArray{
+            QJsonObject{{u"id"_s, u"c:a"_s}, {u"unread"_s, 1}, {u"last_ts"_s, 50}},
+            QJsonObject{{u"id"_s, u"c:b"_s}, {u"unread"_s, 3}, {u"last_ts"_s, 10}},
+            QJsonObject{{u"id"_s, u"c:c"_s}, {u"unread"_s, 3}, {u"last_ts"_s, 20}},
+            QJsonObject{{u"id"_s, u"c:d"_s}, {u"unread"_s, 0}, {u"last_ts"_s, 99}},
+        };
+        QCOMPARE(tray.mostUnreadThread(), u"c:c"_s);
+
+        tray.setUnreadCount(0);
+        QCOMPARE(tray.item()->status(), KStatusNotifierItem::Passive);
+        QCOMPARE(badge.count(), 0);
+    }
+};
+
+QTEST_MAIN(TestPlatformDBus)
+#include "test_platformdbus.moc"

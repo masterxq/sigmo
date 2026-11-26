@@ -1,0 +1,601 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "Fakes.h"
+#include "sync/SyncScheduler.h"
+
+#include <QSignalSpy>
+#include <QTest>
+
+using namespace Qt::StringLiterals;
+using State = SyncScheduler::State;
+
+namespace
+{
+constexpr qint64 Minute = 60'000;
+}
+
+class TestSyncScheduler : public QObject
+{
+    Q_OBJECT
+
+    QStringList log;
+    std::unique_ptr<VirtualClock> clock;
+    std::unique_ptr<FakeCore> core;
+    std::unique_ptr<FakeSleep> sleep;
+    std::unique_ptr<FakeWakeup> wakeup;
+    std::unique_ptr<SyncScheduler> sched;
+
+    // Random share fixed at 0.5: backoff delays are exactly nominal.
+    void make(bool withWakeup = true, bool withSleep = true)
+    {
+        log.clear();
+        clock = std::make_unique<VirtualClock>();
+        core = std::make_unique<FakeCore>(&log);
+        sleep = std::make_unique<FakeSleep>(&log);
+        wakeup = std::make_unique<FakeWakeup>(clock.get(), &log);
+        sched = std::make_unique<SyncScheduler>(core.get(),
+                                                withSleep ? sleep.get() : nullptr,
+                                                withWakeup ? wakeup.get() : nullptr,
+                                                clock.get(),
+                                                Backoff(Backoff::Params{}, [] {
+                                                    return 0.5;
+                                                }));
+    }
+
+    // Started, registered, network online, given mode, window hidden; log cleared afterwards.
+    void startBackground(Sync::Mode mode)
+    {
+        sched->setMode(mode);
+        sched->setNetwork(Sync::Network::Online);
+        sched->setAccountReady(true);
+        sched->start();
+    }
+
+    // Brings a sparse-mode scheduler through its startup fetch to Idle.
+    void settleSparse()
+    {
+        startBackground(Sync::Mode::Sparse);
+        QCOMPARE(sched->state(), State::Fetching);
+        core->connection(u"online"_s);
+        core->emitEvent(u"queue_empty"_s);
+        core->connection(u"offline"_s);
+        QCOMPARE(sched->state(), State::Idle);
+        log.clear();
+    }
+
+    void settlePersistent()
+    {
+        startBackground(Sync::Mode::Persistent);
+        core->connection(u"online"_s);
+        core->emitEvent(u"queue_empty"_s);
+        QCOMPARE(sched->state(), State::Connected);
+        log.clear();
+    }
+
+    void goToSleep()
+    {
+        sched->prepareForSleep();
+        if (sched->state() == State::Suspending) {
+            core->connection(u"offline"_s);
+        }
+        QCOMPARE(sched->state(), State::Asleep);
+        log.clear();
+    }
+
+private Q_SLOTS:
+    void init()
+    {
+        make();
+    }
+
+    // ---- table rows ----
+
+    void windowVisibleConnectsPersistently()
+    {
+        sched->setMode(Sync::Mode::Sparse);
+        sched->setNetwork(Sync::Network::Online);
+        sched->setAccountReady(true);
+        sched->setWindowVisible(true);
+        sched->start();
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+        QCOMPARE(sched->state(), State::Connected);
+        QCOMPARE(sleep->activeBlockers, 0);
+    }
+
+    void backgroundPersistentByDefault()
+    {
+        sched->setNetwork(Sync::Network::Online);
+        sched->setAccountReady(true);
+        sched->start();
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+        QCOMPARE(sched->state(), State::Connected);
+    }
+
+    void backgroundSparseFetchesThenIdles()
+    {
+        startBackground(Sync::Mode::Sparse);
+        QCOMPARE(sched->state(), State::Fetching);
+        QCOMPARE(sleep->activeBlockers, 1);
+        QVERIFY(log.contains(u"connect:drain"_s));
+        log.clear();
+
+        QSignalSpy finished(sched.get(), &SyncScheduler::fetchFinished);
+        core->emitEvent(u"queue_empty"_s);
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(finished.at(0).at(0).toBool(), true);
+        // The core closes a drain connection itself: no disconnect from us.
+        QCOMPARE(log, (QStringList{u"wake+15"_s, u"unblock"_s}));
+        QCOMPARE(sched->state(), State::Idle);
+        QVERIFY(sched->lastSync().isValid());
+
+        core->connection(u"offline"_s);
+        QCOMPARE(sched->state(), State::Idle);
+        clock->advance(10 * Minute);
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+    }
+
+    void unknownNetworkStillConnects()
+    {
+        sched->setAccountReady(true);
+        sched->start();
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+    }
+
+    void noNetworkDisconnectsWithoutRetries()
+    {
+        settlePersistent();
+        sched->setNetwork(Sync::Network::Offline);
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"disconnect"_s});
+        QCOMPARE(sched->state(), State::Offline);
+        core->connection(u"offline"_s);
+        log.clear();
+        clock->advance(3 * 3600'000);
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+        QCOMPARE(sched->state(), State::Offline);
+    }
+
+    void networkBackReconnectsPersistent()
+    {
+        settlePersistent();
+        sched->setNetwork(Sync::Network::Offline);
+        core->connection(u"offline"_s);
+        log.clear();
+        sched->setNetwork(Sync::Network::Online);
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+        QCOMPARE(sched->state(), State::Connected);
+    }
+
+    void networkBackFetchesInSparseMode()
+    {
+        settleSparse();
+        sched->setNetwork(Sync::Network::Offline);
+        QCOMPARE(sched->state(), State::Offline);
+        log.clear();
+        sched->setNetwork(Sync::Network::Online);
+        QCOMPARE(sched->state(), State::Fetching);
+        QVERIFY(log.contains(u"connect:drain"_s));
+        QCOMPARE(sleep->activeBlockers, 1);
+    }
+
+    void beforeSleepDisconnectsAndReleasesDelay()
+    {
+        settlePersistent();
+        sched->prepareForSleep();
+        QCOMPARE(log, QStringList{u"disconnect"_s});
+        QCOMPARE(sched->state(), State::Suspending);
+        QCOMPARE(sleep->delayReleases, 0);
+        // The core reports offline after flushing pending sends.
+        core->connection(u"offline"_s);
+        QCOMPARE(sleep->delayReleases, 1);
+        QCOMPARE(sched->state(), State::Asleep);
+    }
+
+    void beforeSleepGivesUpAfterTwoSeconds()
+    {
+        settlePersistent();
+        sched->prepareForSleep();
+        clock->advance(1999);
+        QCOMPARE(sleep->delayReleases, 0);
+        clock->advance(1);
+        QCOMPARE(sleep->delayReleases, 1);
+        QCOMPARE(sched->state(), State::Asleep);
+    }
+
+    void beforeSleepWhileIdleReleasesAtOnce()
+    {
+        settleSparse();
+        sched->prepareForSleep();
+        QCOMPARE(log, QStringList{u"release-delay"_s});
+        QCOMPARE(sched->state(), State::Asleep);
+    }
+
+    void beforeSleepEndsRunningFetch()
+    {
+        startBackground(Sync::Mode::Sparse);
+        QCOMPARE(sleep->activeBlockers, 1);
+        sched->prepareForSleep();
+        QCOMPARE(sleep->activeBlockers, 0);
+        QVERIFY(log.contains(u"disconnect"_s));
+    }
+
+    void afterResumeConnectsAndFetches()
+    {
+        settlePersistent();
+        goToSleep();
+        clock->sleepFor(30 * Minute);
+        sched->resumed();
+        QCOMPARE(log, (QStringList{u"block"_s, u"connect:persistent"_s}));
+        QCOMPARE(sched->state(), State::Fetching);
+        core->connection(u"online"_s);
+        core->emitEvent(u"queue_empty"_s);
+        QCOMPARE(sleep->activeBlockers, 0);
+        QCOMPARE(sched->state(), State::Connected);
+        QVERIFY(log.contains(u"wake+15"_s));
+    }
+
+    void resumeNotificationsAreDeduplicated()
+    {
+        settleSparse();
+        goToSleep();
+        sched->resumed();
+        sched->wakeupFired();
+        sched->resumed();
+        QCOMPARE(log.count(u"block"_s), 1);
+        QCOMPARE(log.count(u"connect:drain"_s), 1);
+    }
+
+    // Scheduled wakeup -> fetch -> next wakeup planned -> inhibitor released -> sleep -> next wakeup.
+    void scheduledWakeupCycle()
+    {
+        settleSparse();
+        QVERIFY(wakeup->scheduled.isValid());
+        goToSleep();
+
+        for (int round = 0; round < 2; ++round) {
+            clock->sleepFor(15 * Minute);
+            // PowerDevil's callback may arrive before logind's PrepareForSleep(false).
+            wakeup->fire();
+            QCOMPARE(sched->state(), State::Fetching);
+            QCOMPARE(log, (QStringList{u"block"_s, u"connect:drain"_s}));
+            core->connection(u"online"_s);
+            core->emitEvent(u"notify"_s, QJsonObject{{u"thread"_s, u"c:x"_s}});
+            clock->advance(3000);
+            core->emitEvent(u"queue_empty"_s);
+            QCOMPARE(log, (QStringList{u"block"_s, u"connect:drain"_s, u"wake+15"_s, u"unblock"_s}));
+            QCOMPARE(sleep->activeBlockers, 0);
+            QCOMPARE(sched->state(), State::Idle);
+            sched->resumed(); // late logind signal: same wakeup
+            QCOMPARE(log.count(u"block"_s), 1);
+            core->connection(u"offline"_s);
+            log.clear();
+            sched->prepareForSleep();
+            QCOMPARE(log, QStringList{u"release-delay"_s});
+            log.clear();
+        }
+    }
+
+    void fetchDeadlineIs45Seconds()
+    {
+        settleSparse();
+        wakeup->fire();
+        QSignalSpy finished(sched.get(), &SyncScheduler::fetchFinished);
+        core->connection(u"online"_s);
+        clock->advance(44'999);
+        QCOMPARE(sleep->activeBlockers, 1);
+        clock->advance(1);
+        QCOMPARE(sleep->activeBlockers, 0);
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(finished.at(0).at(0).toBool(), false);
+        QCOMPARE(log, (QStringList{u"block"_s, u"connect:drain"_s, u"wake+15"_s, u"unblock"_s, u"disconnect"_s}));
+        QCOMPARE(sched->state(), State::Idle);
+    }
+
+    void wakeupWithoutNetworkWaitsBriefly()
+    {
+        settleSparse();
+        sched->setNetwork(Sync::Network::Offline);
+        log.clear();
+        wakeup->fire();
+        QCOMPARE(log, QStringList{u"block"_s});
+        clock->advance(10'000);
+        // No network: give up quickly and wake four times less often.
+        QCOMPARE(log, (QStringList{u"block"_s, u"wake+60"_s, u"unblock"_s}));
+        QCOMPARE(sched->state(), State::Offline);
+    }
+
+    void networkReturningDuringWakeupFetches()
+    {
+        settleSparse();
+        sched->setNetwork(Sync::Network::Offline);
+        log.clear();
+        wakeup->fire();
+        clock->advance(3000);
+        sched->setNetwork(Sync::Network::Online);
+        QCOMPARE(log, (QStringList{u"block"_s, u"connect:drain"_s}));
+        clock->advance(44'000);
+        QCOMPARE(sleep->activeBlockers, 1);
+        core->emitEvent(u"queue_empty"_s);
+        QCOMPARE(sleep->activeBlockers, 0);
+    }
+
+    void networkDropDuringFetchShortensIt()
+    {
+        settleSparse();
+        wakeup->fire();
+        clock->advance(1000);
+        sched->setNetwork(Sync::Network::Offline);
+        QVERIFY(log.contains(u"disconnect"_s));
+        clock->advance(10'000);
+        QCOMPARE(sleep->activeBlockers, 0);
+    }
+
+    // ---- failures ----
+
+    void backoffAfterConnectionFailure()
+    {
+        settlePersistent();
+        core->connection(u"offline"_s, u"timeout"_s);
+        QCOMPARE(sched->state(), State::Backoff);
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+        clock->advance(4999);
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+        clock->advance(1);
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+        QCOMPARE(sched->state(), State::Connected);
+
+        log.clear();
+        core->connection(u"offline"_s, u"timeout"_s);
+        clock->advance(9999);
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+        clock->advance(1);
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+    }
+
+    void backoffIsCappedAt15Minutes()
+    {
+        settlePersistent();
+        // Without wakeups, so only the backoff drives reconnects.
+        sched->setWakeIntervalMinutes(0);
+        for (int i = 0; i < 12; ++i) {
+            core->connection(u"offline"_s, u"refused"_s);
+            clock->advance(15 * Minute);
+        }
+        log.clear();
+        core->connection(u"offline"_s, u"refused"_s);
+        clock->advance(15 * Minute - 1);
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+        clock->advance(1);
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+    }
+
+    void networkChangeRetriesImmediately()
+    {
+        settlePersistent();
+        core->connection(u"offline"_s, u"timeout"_s);
+        core->connection(u"offline"_s, u"timeout"_s); // duplicates are harmless
+        clock->advance(5000);
+        core->connection(u"offline"_s, u"timeout"_s);
+        log.clear();
+        sched->networkChanged();
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+        // Backoff starts over.
+        core->connection(u"offline"_s, u"timeout"_s);
+        log.clear();
+        clock->advance(5000);
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+    }
+
+    void backoffResetsOnlyAfterQueueEmpty()
+    {
+        settlePersistent();
+        core->connection(u"offline"_s, u"x"_s);
+        clock->advance(5000);
+        core->connection(u"online"_s);
+        core->connection(u"offline"_s, u"x"_s);
+        log.clear();
+        clock->advance(9999);
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+        clock->advance(1);
+        core->connection(u"online"_s);
+        core->emitEvent(u"queue_empty"_s);
+        core->connection(u"offline"_s, u"x"_s);
+        log.clear();
+        clock->advance(5000);
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+    }
+
+    void openingWindowRetriesAtOnce()
+    {
+        settlePersistent();
+        core->connection(u"offline"_s, u"timeout"_s);
+        log.clear();
+        sched->setWindowVisible(true);
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+    }
+
+    // ---- interval ----
+
+    void intervalStretching()
+    {
+        settleSparse();
+        QCOMPARE(sched->effectiveIntervalMs(), 15 * Minute);
+        sched->setPower(Sync::Power::Low);
+        QCOMPARE(sched->effectiveIntervalMs(), 30 * Minute);
+        sched->setPower(Sync::Power::Critical);
+        QCOMPARE(sched->effectiveIntervalMs(), 60 * Minute);
+        sched->setLowBatteryStretch(false);
+        QCOMPARE(sched->effectiveIntervalMs(), 15 * Minute);
+        sched->setNetwork(Sync::Network::Offline);
+        QCOMPARE(sched->effectiveIntervalMs(), 60 * Minute);
+        sched->setWakeIntervalMinutes(60);
+        sched->setLowBatteryStretch(true);
+        // 60 min x 4 (critical) x 4 (offline) is capped at 4 h.
+        QCOMPARE(sched->effectiveIntervalMs(), 240 * Minute);
+    }
+
+    void nightStretch()
+    {
+        clock->setWallStart(QDateTime(QDate(2026, 11, 26), QTime(2, 0)));
+        settleSparse();
+        QCOMPARE(sched->effectiveIntervalMs(), 60 * Minute);
+        sched->setNightStretch(false);
+        QCOMPARE(sched->effectiveIntervalMs(), 15 * Minute);
+        sched->setNightStretch(true);
+        sched->setNightHours(1, 2); // 02:00 is outside [1, 2)
+        QCOMPARE(sched->effectiveIntervalMs(), 15 * Minute);
+    }
+
+    void intervalChangeKeepsPlanBase()
+    {
+        settleSparse();
+        clock->advance(10 * Minute);
+        log.clear();
+        sched->setWakeIntervalMinutes(30);
+        // Planned 10 min ago: next sync 20 min from now.
+        QCOMPARE(log, QStringList{u"wake+20"_s});
+        sched->setWakeIntervalMinutes(5);
+        // Overdue: sync right away.
+        QCOMPARE(sched->nextSync(), clock->now().addMSecs(1000));
+    }
+
+    void intervalZeroDisablesWakeups()
+    {
+        settleSparse();
+        sched->setWakeIntervalMinutes(0);
+        QCOMPARE(log, QStringList{u"clear-wake"_s});
+        QVERIFY(!sched->nextSync().isValid());
+        log.clear();
+        clock->advance(24 * 3600'000);
+        QVERIFY(log.isEmpty());
+    }
+
+    void ownTimerWithoutWakeupControl()
+    {
+        make(false);
+        settleSparse();
+        clock->advance(15 * Minute - 1);
+        QVERIFY(log.isEmpty());
+        clock->advance(1);
+        QCOMPARE(log, (QStringList{u"block"_s, u"connect:drain"_s}));
+    }
+
+    void ownTimerAsSafetyNet()
+    {
+        settleSparse();
+        // The scheduled wakeup never arrives (e.g. PowerDevil without CAP_WAKE_ALARM and the system stayed awake).
+        clock->advance(16 * Minute - 1);
+        QVERIFY(log.isEmpty());
+        clock->advance(1);
+        QCOMPARE(log, (QStringList{u"block"_s, u"connect:drain"_s}));
+    }
+
+    void wakeupAvailabilityChangeReschedules()
+    {
+        wakeup->available = false;
+        settleSparse();
+        QVERIFY(log.filter(u"wake"_s).isEmpty());
+        clock->advance(5 * Minute);
+        wakeup->setAvailable(true);
+        QCOMPARE(log, QStringList{u"wake+10"_s});
+    }
+
+    void wakeupWhileConnectedOnlyReplans()
+    {
+        settlePersistent();
+        clock->advance(15 * Minute);
+        log.clear();
+        wakeup->fire();
+        QCOMPARE(log, QStringList{u"wake+15"_s});
+        QCOMPARE(sched->state(), State::Connected);
+    }
+
+    // ---- other inputs ----
+
+    void hiddenWindowKeepsConnectionForGracePeriod()
+    {
+        settleSparse();
+        sched->setWindowVisible(true);
+        QCOMPARE(log, QStringList{u"connect:persistent"_s});
+        log.clear();
+        sched->setWindowVisible(false);
+        clock->advance(59'999);
+        QVERIFY(log.isEmpty());
+        clock->advance(1);
+        QCOMPARE(log, QStringList{u"disconnect"_s});
+        QCOMPARE(sched->state(), State::Idle);
+    }
+
+    void becomingVisibleDuringFetchSwitchesToPersistent()
+    {
+        startBackground(Sync::Mode::Sparse);
+        log.clear();
+        sched->setWindowVisible(true);
+        QCOMPARE(log, QStringList{u"connect:persistent"_s});
+        core->emitEvent(u"queue_empty"_s);
+        QCOMPARE(sched->state(), State::Connected);
+        QVERIFY(!log.contains(u"disconnect"_s));
+    }
+
+    void noConnectionWithoutAccount()
+    {
+        sched->setNetwork(Sync::Network::Online);
+        sched->setWindowVisible(true);
+        sched->start();
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+        core->emitEvent(u"account_state"_s, QJsonObject{{u"state"_s, u"registered"_s}});
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:persistent"_s});
+        core->emitEvent(u"account_state"_s, QJsonObject{{u"state"_s, u"unregistered"_s}});
+        QVERIFY(log.contains(u"disconnect"_s));
+    }
+
+    void lowBatteryTurnsPersistentIntoSparse()
+    {
+        settlePersistent();
+        sched->setPower(Sync::Power::Low);
+        QCOMPARE(log, (QStringList{u"wake+30"_s, u"disconnect"_s}));
+        QCOMPARE(sched->state(), State::Idle);
+        sched->setPower(Sync::Power::External);
+        QVERIFY(log.contains(u"connect:persistent"_s));
+    }
+
+    void modeSwitch()
+    {
+        settlePersistent();
+        sched->setMode(Sync::Mode::Sparse);
+        QCOMPARE(log, QStringList{u"disconnect"_s});
+        sched->setMode(Sync::Mode::Persistent);
+        QCOMPARE(log, (QStringList{u"disconnect"_s, u"connect:persistent"_s}));
+    }
+
+    void unannouncedSleepReconnects()
+    {
+        settlePersistent();
+        clock->sleepFor(60 * Minute);
+        sched->resumed();
+        QCOMPARE(log, (QStringList{u"disconnect"_s, u"block"_s, u"connect:persistent"_s}));
+        QCOMPARE(sched->state(), State::Fetching);
+    }
+
+    void worksWithoutSleepControl()
+    {
+        make(true, false);
+        settlePersistent();
+        sched->prepareForSleep();
+        core->connection(u"offline"_s);
+        QCOMPARE(sched->state(), State::Asleep);
+        sched->resumed();
+        QCOMPARE(sched->state(), State::Fetching);
+        core->emitEvent(u"queue_empty"_s);
+        QCOMPARE(sched->state(), State::Connected);
+    }
+
+    void stateSignal()
+    {
+        QSignalSpy spy(sched.get(), &SyncScheduler::stateChanged);
+        sched->setNetwork(Sync::Network::Offline);
+        QCOMPARE(spy.size(), 1);
+        QCOMPARE(spy.at(0).at(0).value<State>(), State::Offline);
+    }
+};
+
+QTEST_GUILESS_MAIN(TestSyncScheduler)
+#include "test_syncscheduler.moc"

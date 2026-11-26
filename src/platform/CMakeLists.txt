@@ -1,4 +1,36 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Placeholder until the owning track adds sources; keep the target name.
-add_library(sigmo_platform INTERFACE)
-target_link_libraries(sigmo_platform INTERFACE sigmo_common)
+# Platform services: network, sleep/wakeup, power, notifications, tray, address book, settings.
+add_library(sigmo_platform STATIC
+    AddressBook.cpp AddressBook.h
+    ClockJumpDetector.cpp ClockJumpDetector.h
+    LauncherBadge.cpp LauncherBadge.h
+    NetworkMonitor.cpp NetworkMonitor.h
+    Notifier.cpp Notifier.h
+    PhoneNumbers.cpp PhoneNumbers.h
+    PowerState.cpp PowerState.h
+    Settings.cpp Settings.h
+    SleepMonitor.cpp SleepMonitor.h
+    TrayIndicator.cpp TrayIndicator.h
+    WakeupScheduler.cpp WakeupScheduler.h
+)
+target_compile_definitions(sigmo_platform PRIVATE TRANSLATION_DOMAIN="sigmo")
+target_link_libraries(sigmo_platform
+    PUBLIC
+        sigmo_common
+        sigmo_sync
+        Qt6::Core
+        Qt6::DBus
+        Qt6::Gui
+        KF6::ConfigCore
+    PRIVATE
+        Qt6::Network
+        KF6::Notifications
+        KF6::StatusNotifierItem
+        KF6::I18n
+)
+if(TARGET KF6::People)
+    target_link_libraries(sigmo_platform PRIVATE KF6::People KF6::PeopleBackend)
+    target_compile_definitions(sigmo_platform PRIVATE SIGMO_HAVE_KPEOPLE=1)
+else()
+    target_compile_definitions(sigmo_platform PRIVATE SIGMO_HAVE_KPEOPLE=0)
+endif()

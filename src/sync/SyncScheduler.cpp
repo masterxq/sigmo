@@ -1,0 +1,666 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "SyncScheduler.h"
+
+#include "SyncClock.h"
+#include "bridge/CoreBackend.h"
+
+#include <QLoggingCategory>
+
+#include <algorithm>
+
+Q_LOGGING_CATEGORY(lcSync, "sigmo.sync")
+
+using namespace Qt::StringLiterals;
+
+namespace
+{
+constexpr qint64 MinLeadMs = 1'000;
+constexpr qint64 PlannedWakeupMarginMs = 5'000;
+}
+
+SyncScheduler::SyncScheduler(CoreBackend *core,
+                             SleepControl *sleep,
+                             WakeupControl *wakeup,
+                             SyncClock *clock,
+                             Backoff backoff,
+                             QObject *parent)
+    : QObject(parent)
+    , m_core(core)
+    , m_sleep(sleep)
+    , m_wakeup(wakeup)
+    , m_clock(clock ? clock : SyncClock::system())
+    , m_backoff(std::move(backoff))
+    , m_fetchTimer(m_clock->createTimer(this))
+    , m_retryTimer(m_clock->createTimer(this))
+    , m_tickTimer(m_clock->createTimer(this))
+    , m_suspendTimer(m_clock->createTimer(this))
+    , m_hideTimer(m_clock->createTimer(this))
+{
+    connect(m_fetchTimer, &SyncTimer::timeout, this, &SyncScheduler::onFetchTimeout);
+    connect(m_retryTimer, &SyncTimer::timeout, this, [this] {
+        qCDebug(lcSync) << "retrying connection";
+        reconcile();
+    });
+    connect(m_tickTimer, &SyncTimer::timeout, this, [this] {
+        qCDebug(lcSync) << "own timer fired";
+        wakeupFired();
+    });
+    connect(m_suspendTimer, &SyncTimer::timeout, this, [this] {
+        qCDebug(lcSync) << "pending sends did not finish before sleep";
+        finishSuspend();
+    });
+    connect(m_hideTimer, &SyncTimer::timeout, this, [this] {
+        m_recentlyVisible = false;
+        reconcile();
+    });
+
+    if (m_core) {
+        connect(m_core, &CoreBackend::event, this, &SyncScheduler::handleCoreEvent);
+    }
+    if (m_wakeup) {
+        connect(m_wakeup, &WakeupControl::wakeupFired, this, &SyncScheduler::wakeupFired);
+        connect(m_wakeup, &WakeupControl::wakeupAvailableChanged, this, [this](bool available) {
+            qCDebug(lcSync) << "scheduled wakeup available:" << available;
+            if (m_started && m_nextSync.isValid() && !m_asleep) {
+                planNext(true);
+            }
+        });
+    }
+}
+
+SyncScheduler::~SyncScheduler() = default;
+
+void SyncScheduler::setTiming(const Timing &timing)
+{
+    m_timing = timing;
+}
+
+const SyncScheduler::Timing &SyncScheduler::timing() const
+{
+    return m_timing;
+}
+
+SyncScheduler::State SyncScheduler::state() const
+{
+    return m_state;
+}
+
+QDateTime SyncScheduler::nextSync() const
+{
+    return m_nextSync;
+}
+
+QDateTime SyncScheduler::lastSync() const
+{
+    return m_lastSync;
+}
+
+void SyncScheduler::start()
+{
+    if (m_started) {
+        return;
+    }
+    m_started = true;
+    planNext();
+    if (m_accountReady && !wantPersistent()) {
+        // Background start in sparse mode: fetch once, then follow the interval.
+        startFetch();
+    } else {
+        reconcile();
+    }
+}
+
+// ---- inputs ----
+
+void SyncScheduler::setWindowVisible(bool visible)
+{
+    if (visible == m_visible) {
+        return;
+    }
+    m_visible = visible;
+    if (visible) {
+        m_hideTimer->stop();
+        m_recentlyVisible = false;
+        // Opening the window is a good moment to retry a failed connection.
+        if (m_retryTimer->isActive()) {
+            m_retryTimer->stop();
+            m_backoff.reset();
+        }
+    } else if (m_timing.hideGraceMs > 0) {
+        m_recentlyVisible = true;
+        m_hideTimer->start(m_timing.hideGraceMs);
+    }
+    reconcile();
+}
+
+void SyncScheduler::setAccountReady(bool ready)
+{
+    if (ready == m_accountReady) {
+        return;
+    }
+    m_accountReady = ready;
+    if (ready && m_started && !wantPersistent()) {
+        startFetch();
+        return;
+    }
+    if (!ready && m_fetching) {
+        endFetch(false);
+        return;
+    }
+    reconcile();
+}
+
+void SyncScheduler::setNetwork(Sync::Network network)
+{
+    if (network == m_network) {
+        return;
+    }
+    const Sync::Network old = m_network;
+    m_network = network;
+    qCDebug(lcSync) << "network" << old << "->" << network;
+
+    const bool wentOffline = network == Sync::Network::Offline;
+    const bool cameBack = old == Sync::Network::Offline;
+    bool fetchNow = false;
+
+    if (wentOffline) {
+        m_retryTimer->stop();
+        if (m_fetching && !m_waitingForNetwork) {
+            // Give the network a short chance to come back (NetworkManager often drops it around resume).
+            m_waitingForNetwork = true;
+            const qint64 remaining = m_fetchEndMs - m_clock->monotonicMs();
+            m_fetchTimer->start(std::clamp<qint64>(remaining, 0, m_timing.networkGraceMs));
+        }
+    } else if (cameBack) {
+        m_backoff.reset();
+        m_retryTimer->stop();
+        if (m_fetching && m_waitingForNetwork) {
+            m_waitingForNetwork = false;
+            if (m_fetchEndMs == 0) {
+                m_fetchEndMs = m_clock->monotonicMs() + m_timing.fetchDeadlineMs;
+            }
+            const qint64 remaining = m_fetchEndMs - m_clock->monotonicMs();
+            if (remaining <= 0) {
+                endFetch(false);
+                return;
+            }
+            m_fetchTimer->start(remaining);
+        } else if (m_started && !m_fetching && !m_asleep && !m_suspending && !wantPersistent()) {
+            fetchNow = true;
+        }
+    }
+
+    if (m_started && wentOffline != cameBack && !m_fetching && !m_asleep && !m_suspending) {
+        // The offline stretch changes the interval.
+        planNext(true);
+    }
+    if (fetchNow) {
+        startFetch();
+    } else {
+        reconcile();
+    }
+}
+
+void SyncScheduler::networkChanged()
+{
+    if (m_retryTimer->isActive()) {
+        qCDebug(lcSync) << "network changed, retrying now";
+        m_retryTimer->stop();
+        m_backoff.reset();
+        reconcile();
+    }
+}
+
+void SyncScheduler::prepareForSleep()
+{
+    if (m_suspending || m_asleep) {
+        return;
+    }
+    qCDebug(lcSync) << "preparing for sleep";
+    m_suspending = true;
+    if (m_fetching) {
+        m_fetching = false;
+        m_waitingForNetwork = false;
+        m_fetchTimer->stop();
+        m_fetchEndMs = 0;
+        m_blocker.reset();
+        Q_EMIT fetchFinished(false);
+    }
+    m_retryTimer->stop();
+    if (m_started) {
+        ensureWakeupPlanned();
+    }
+
+    const bool linked = m_commanded != Link::None || m_coreState != "offline"_L1;
+    if (linked) {
+        // The core flushes pending sends before it reports offline.
+        sendDisconnect();
+        m_commanded = Link::None;
+        m_suspendTimer->start(m_timing.suspendGraceMs);
+        updateState();
+    } else {
+        finishSuspend();
+    }
+}
+
+void SyncScheduler::resumed()
+{
+    const qint64 now = m_clock->monotonicMs();
+    const bool wasSleeping = m_asleep || m_suspending;
+    if (!wasSleeping && m_lastResumeMs >= 0 && now - m_lastResumeMs < m_timing.resumeDedupMs) {
+        return;
+    }
+    qCDebug(lcSync) << "resumed" << (wasSleeping ? "after announced sleep" : "after unannounced sleep");
+    m_lastResumeMs = now;
+    m_suspendTimer->stop();
+    m_suspending = false;
+    m_asleep = false;
+    if (!m_started) {
+        updateState();
+        return;
+    }
+    m_backoff.reset();
+    m_retryTimer->stop();
+    if (!wasSleeping && m_commanded != Link::None) {
+        // Sleep was not announced, so the old connection is most likely dead.
+        sendDisconnect();
+        m_commanded = Link::None;
+    }
+    if (m_fetching) {
+        reconcile();
+        return;
+    }
+    startFetch();
+}
+
+void SyncScheduler::wakeupFired()
+{
+    if (!m_started || m_suspending) {
+        return;
+    }
+    if (m_asleep) {
+        // The callback can arrive before PrepareForSleep(false).
+        resumed();
+        return;
+    }
+    if (m_fetching) {
+        return;
+    }
+    startFetch();
+}
+
+void SyncScheduler::handleCoreEvent(const QString &type, const QJsonObject &payload)
+{
+    if (type == "connection"_L1) {
+        onConnection(payload);
+    } else if (type == "queue_empty"_L1) {
+        if (m_fetching) {
+            endFetch(true);
+        } else if (m_commanded == Link::Persistent) {
+            m_backoff.reset();
+            markSynced();
+            planNext();
+        }
+    } else if (type == "account_state"_L1) {
+        setAccountReady(payload.value("state"_L1).toString() == "registered"_L1);
+    }
+}
+
+void SyncScheduler::setMode(Sync::Mode mode)
+{
+    if (mode == m_mode) {
+        return;
+    }
+    m_mode = mode;
+    reconcile();
+}
+
+void SyncScheduler::setWakeIntervalMinutes(int minutes)
+{
+    minutes = std::max(0, minutes);
+    if (minutes == m_intervalMin) {
+        return;
+    }
+    m_intervalMin = minutes;
+    if (m_started && !m_fetching && !m_asleep) {
+        planNext(true);
+    }
+}
+
+void SyncScheduler::setPower(Sync::Power power)
+{
+    if (power == m_power) {
+        return;
+    }
+    m_power = power;
+    if (m_started && !m_fetching && !m_asleep) {
+        planNext(true);
+    }
+    reconcile();
+}
+
+void SyncScheduler::setNightStretch(bool enabled)
+{
+    if (enabled == m_nightStretch) {
+        return;
+    }
+    m_nightStretch = enabled;
+    if (m_started && !m_fetching && !m_asleep) {
+        planNext(true);
+    }
+}
+
+void SyncScheduler::setNightHours(int startHour, int endHour)
+{
+    m_nightStart = std::clamp(startHour, 0, 23);
+    m_nightEnd = std::clamp(endHour, 0, 23);
+    if (m_started && !m_fetching && !m_asleep) {
+        planNext(true);
+    }
+}
+
+void SyncScheduler::setLowBatteryStretch(bool enabled)
+{
+    if (enabled == m_lowBatteryStretch) {
+        return;
+    }
+    m_lowBatteryStretch = enabled;
+    if (m_started && !m_fetching && !m_asleep) {
+        planNext(true);
+    }
+    reconcile();
+}
+
+// ---- policy ----
+
+bool SyncScheduler::networkUsable() const
+{
+    return m_network != Sync::Network::Offline;
+}
+
+bool SyncScheduler::wantPersistent() const
+{
+    if (m_visible || m_recentlyVisible) {
+        return true;
+    }
+    if (m_mode != Sync::Mode::Persistent) {
+        return false;
+    }
+    const bool lowPower = m_power == Sync::Power::Low || m_power == Sync::Power::Critical;
+    return !(m_lowBatteryStretch && lowPower);
+}
+
+bool SyncScheduler::coreOnline() const
+{
+    return m_coreState == "online"_L1 || m_coreState == "draining"_L1;
+}
+
+SyncScheduler::Link SyncScheduler::desiredLink() const
+{
+    if (!m_started || !m_accountReady || m_asleep || m_suspending || !networkUsable()) {
+        return Link::None;
+    }
+    if (wantPersistent()) {
+        return Link::Persistent;
+    }
+    return m_fetching ? Link::Drain : Link::None;
+}
+
+bool SyncScheduler::isNight() const
+{
+    if (m_nightStart == m_nightEnd) {
+        return false;
+    }
+    const int h = m_clock->now().time().hour();
+    return m_nightStart < m_nightEnd ? (h >= m_nightStart && h < m_nightEnd) : (h >= m_nightStart || h < m_nightEnd);
+}
+
+qint64 SyncScheduler::effectiveIntervalMs() const
+{
+    if (m_intervalMin <= 0) {
+        return 0;
+    }
+    const qint64 base = qint64(m_intervalMin) * 60'000;
+    qint64 factor = 1;
+    if (m_nightStretch && isNight()) {
+        factor *= m_timing.nightFactor;
+    }
+    if (m_lowBatteryStretch) {
+        if (m_power == Sync::Power::Low) {
+            factor *= m_timing.lowBatteryFactor;
+        } else if (m_power == Sync::Power::Critical) {
+            factor *= m_timing.criticalBatteryFactor;
+        }
+    }
+    if (m_network == Sync::Network::Offline) {
+        factor *= m_timing.offlineFactor;
+    }
+    return std::min(base * factor, std::max(base, m_timing.maxIntervalMs));
+}
+
+void SyncScheduler::reconcile()
+{
+    const Link want = desiredLink();
+    if (want == Link::None) {
+        m_retryTimer->stop();
+    }
+    if (want != Link::None && m_retryTimer->isActive()) {
+        updateState();
+        return;
+    }
+    if (want != m_commanded) {
+        if (want == Link::None) {
+            sendDisconnect();
+        } else {
+            sendConnect(want);
+        }
+        m_commanded = want;
+    }
+    updateState();
+}
+
+void SyncScheduler::updateState()
+{
+    State s;
+    if (m_asleep) {
+        s = State::Asleep;
+    } else if (m_suspending) {
+        s = State::Suspending;
+    } else if (m_fetching) {
+        s = State::Fetching;
+    } else if (!networkUsable()) {
+        s = State::Offline;
+    } else if (m_retryTimer->isActive()) {
+        s = State::Backoff;
+    } else if (m_commanded == Link::Persistent) {
+        s = State::Connected;
+    } else {
+        s = State::Idle;
+    }
+    if (s != m_state) {
+        qCDebug(lcSync) << "state" << m_state << "->" << s;
+        m_state = s;
+        Q_EMIT stateChanged(s);
+    }
+}
+
+void SyncScheduler::sendConnect(Link link)
+{
+    if (!m_core) {
+        return;
+    }
+    m_core->command(QJsonObject{
+        {u"cmd"_s, u"connect"_s},
+        {u"mode"_s, link == Link::Persistent ? u"persistent"_s : u"drain"_s},
+    });
+}
+
+void SyncScheduler::sendDisconnect()
+{
+    if (!m_core) {
+        return;
+    }
+    m_core->command(QJsonObject{{u"cmd"_s, u"disconnect"_s}});
+}
+
+void SyncScheduler::onConnection(const QJsonObject &payload)
+{
+    m_coreState = payload.value("state"_L1).toString();
+    if (m_coreState != "offline"_L1) {
+        updateState();
+        return;
+    }
+    if (m_suspending) {
+        finishSuspend();
+        return;
+    }
+    if (m_commanded == Link::None) {
+        updateState();
+        return;
+    }
+    // Lost or failed while a connection was wanted.
+    qCDebug(lcSync) << "connection lost:" << payload.value("error"_L1).toString();
+    m_commanded = Link::None;
+    if (desiredLink() != Link::None) {
+        scheduleRetry();
+    }
+    reconcile();
+}
+
+void SyncScheduler::scheduleRetry()
+{
+    const qint64 delay = m_backoff.next();
+    qCDebug(lcSync) << "retry in" << delay << "ms";
+    m_retryTimer->start(delay);
+}
+
+// ---- fetch ----
+
+void SyncScheduler::startFetch()
+{
+    if (!m_started || m_fetching || m_asleep || m_suspending) {
+        return;
+    }
+    if (!m_accountReady) {
+        planNext();
+        return;
+    }
+    if (m_commanded == Link::Persistent && coreOnline()) {
+        // A live connection delivers on its own; nothing to fetch.
+        markSynced();
+        planNext();
+        updateState();
+        return;
+    }
+    qCDebug(lcSync) << "fetch starts";
+    m_fetching = true;
+    if (m_sleep) {
+        m_blocker = m_sleep->blockSleep(u"Fetching messages"_s);
+    }
+    m_retryTimer->stop();
+    m_backoff.reset();
+    if (networkUsable()) {
+        m_waitingForNetwork = false;
+        m_fetchEndMs = m_clock->monotonicMs() + m_timing.fetchDeadlineMs;
+        m_fetchTimer->start(m_timing.fetchDeadlineMs);
+    } else {
+        m_waitingForNetwork = true;
+        m_fetchEndMs = 0;
+        m_fetchTimer->start(m_timing.networkGraceMs);
+    }
+    reconcile();
+}
+
+void SyncScheduler::onFetchTimeout()
+{
+    if (m_fetching) {
+        qCDebug(lcSync) << (m_waitingForNetwork ? "no network for fetch" : "fetch deadline reached");
+        endFetch(false);
+    }
+}
+
+void SyncScheduler::endFetch(bool complete)
+{
+    m_fetching = false;
+    m_waitingForNetwork = false;
+    m_fetchTimer->stop();
+    m_fetchEndMs = 0;
+    if (complete) {
+        markSynced();
+        m_backoff.reset();
+        if (m_commanded == Link::Drain) {
+            // The core closes a drain connection by itself after queue_empty.
+            m_commanded = Link::None;
+        }
+    }
+    // Plan the next wakeup before the system may sleep again.
+    planNext();
+    m_blocker.reset();
+    reconcile();
+    qCDebug(lcSync) << "fetch finished, complete:" << complete;
+    Q_EMIT fetchFinished(complete);
+}
+
+void SyncScheduler::markSynced()
+{
+    m_lastSync = m_clock->now();
+    Q_EMIT lastSyncChanged(m_lastSync);
+}
+
+void SyncScheduler::planNext(bool keepBase)
+{
+    if (!m_started) {
+        return;
+    }
+    const qint64 interval = effectiveIntervalMs();
+    const QDateTime now = m_clock->now();
+    if (interval <= 0) {
+        m_plannedAt = {};
+        m_nextSync = {};
+        if (m_wakeup) {
+            m_wakeup->clearWakeup();
+        }
+        m_tickTimer->stop();
+        Q_EMIT nextSyncChanged(m_nextSync);
+        return;
+    }
+    if (!keepBase || !m_plannedAt.isValid()) {
+        m_plannedAt = now;
+    }
+    QDateTime next = m_plannedAt.addMSecs(interval);
+    if (now.msecsTo(next) < MinLeadMs) {
+        next = now.addMSecs(MinLeadMs);
+    }
+    m_nextSync = next;
+
+    const qint64 ms = now.msecsTo(m_nextSync);
+    const bool rtc = m_wakeup && m_wakeup->isWakeupAvailable();
+    if (rtc) {
+        m_wakeup->scheduleWakeup(m_nextSync);
+    }
+    // Own timer: the only source without scheduled wakeups, a safety net otherwise.
+    m_tickTimer->start(ms + (rtc ? m_timing.fallbackSlackMs : 0));
+    qCDebug(lcSync) << "next sync" << m_nextSync << (rtc ? "(scheduled wakeup)" : "(own timer only)");
+    Q_EMIT nextSyncChanged(m_nextSync);
+}
+
+void SyncScheduler::ensureWakeupPlanned()
+{
+    if (!m_nextSync.isValid() || m_clock->now().msecsTo(m_nextSync) < PlannedWakeupMarginMs) {
+        planNext();
+    }
+}
+
+void SyncScheduler::finishSuspend()
+{
+    m_suspendTimer->stop();
+    if (!m_suspending) {
+        return;
+    }
+    m_suspending = false;
+    m_asleep = true;
+    updateState();
+    if (m_sleep) {
+        m_sleep->releaseSleepDelay();
+    }
+}
