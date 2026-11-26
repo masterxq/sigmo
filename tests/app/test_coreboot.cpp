@@ -5,9 +5,12 @@
 
 #include <QDir>
 #include <QFile>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+
+#include <unistd.h>
 
 using namespace Qt::StringLiterals;
 
@@ -47,6 +50,69 @@ class TestCoreBoot : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    // Existing databases never get a new key: not with --no-keychain, not by falling back to a key file.
+    void noNewKeyForExistingDatabases_data()
+    {
+        QTest::addColumn<QString>("database");
+        QTest::newRow("timeline") << u"sigmo.db"_s;
+        QTest::newRow("protocol") << u"presage.db"_s;
+    }
+    void noNewKeyForExistingDatabases()
+    {
+        QFETCH(QString, database);
+        QTemporaryDir tmp;
+        const QString dir = tmp.filePath(u"sigmo"_s);
+        QDir().mkpath(dir);
+        writeFile(dir + u'/' + database, "encrypted");
+        FakeCore core;
+        CoreBoot boot(dir, false, core.hooks());
+        QSignalSpy key(&boot, &CoreBoot::keyFailed);
+        boot.start();
+        QTRY_COMPARE(key.count(), 1);
+        QVERIFY2(key.first().first().toString().contains(u"--no-keychain"_s), qPrintable(key.first().first().toString()));
+        QVERIFY(!QFile::exists(dir + u"/database.key"_s));
+        QVERIFY(core.keys.isEmpty());
+    }
+
+    // First start without wallet: a random key in a file only the user can read, on disk before the core starts.
+    void newKeyFile()
+    {
+        QTemporaryDir tmp;
+        const QString dir = tmp.filePath(u"sigmo"_s);
+        FakeCore core;
+        CoreBoot boot(dir, false, core.hooks());
+        QSignalSpy started(&boot, &CoreBoot::coreStarted);
+        boot.start();
+        QTRY_COMPARE(started.count(), 1);
+        QFile file(dir + u"/database.key"_s);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QString key = QString::fromLatin1(file.readAll());
+        QVERIFY(QRegularExpression(u"^[0-9a-f]{64}$"_s).match(key).hasMatch());
+        QCOMPARE(core.keys, QStringList{key});
+        QCOMPARE(file.permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther | QFileDevice::WriteGroup | QFileDevice::WriteOther),
+                 QFileDevice::Permissions());
+        QCOMPARE(QDir(dir).entryList(QDir::Files), QStringList{u"database.key"_s});
+    }
+
+    // The key file cannot be written: no key, no core (it would create databases nobody can open again).
+    void keyFileNotWritable()
+    {
+        if (::geteuid() == 0)
+            QSKIP("root ignores directory permissions");
+        QTemporaryDir tmp;
+        const QString dir = tmp.filePath(u"sigmo"_s);
+        QDir().mkpath(dir);
+        QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        FakeCore core;
+        CoreBoot boot(dir, false, core.hooks());
+        QSignalSpy key(&boot, &CoreBoot::keyFailed);
+        boot.start();
+        QTRY_COMPARE(key.count(), 1);
+        QVERIFY(core.keys.isEmpty());
+        QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        QCOMPARE(QDir(dir).entryList(QDir::Files), QStringList());
+    }
+
     // A key that cannot be read is a key error; the databases are not touched and nothing offers a reset.
     void keyErrorIsNoDatabaseError()
     {
