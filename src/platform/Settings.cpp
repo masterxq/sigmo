@@ -6,13 +6,14 @@
 #include <QFile>
 #include <QLoggingCategory>
 #include <QSaveFile>
+#include <QRandomGenerator>
 #include <QStandardPaths>
 
 #include <algorithm>
 #include <climits>
 #include <cstdlib>
 
-Q_LOGGING_CATEGORY(lcSettings, "sigmo.platform.settings")
+#include "log/LogCategories.h"
 
 using namespace Qt::StringLiterals;
 
@@ -23,6 +24,8 @@ constexpr auto GroupContacts = "Contacts";
 constexpr auto GroupNotifications = "Notifications";
 constexpr auto GroupWindow = "Window";
 constexpr auto GroupGeneral = "General";
+constexpr auto GroupMedia = "Media";
+constexpr auto GroupDiagnostics = "Diagnostics";
 
 QString modeName(Sync::Mode mode)
 {
@@ -86,7 +89,10 @@ bool Settings::write(const char *group, const char *key, const T &value)
         return false;
     }
     g.writeEntry(key, value);
-    m_config->sync();
+    if (!m_config->sync()) {
+        qCWarning(lcSettings) << "cannot save setting" << group << key;
+        Q_EMIT saveFailed();
+    }
     return true;
 }
 
@@ -101,16 +107,6 @@ void Settings::setSyncMode(Sync::Mode mode)
         write(GroupSync, "Mode", modeName(mode));
         Q_EMIT syncModeChanged();
     }
-}
-
-bool Settings::sparseSync() const
-{
-    return syncMode() == Sync::Mode::Sparse;
-}
-
-void Settings::setSparseSync(bool sparse)
-{
-    setSyncMode(sparse ? Sync::Mode::Sparse : Sync::Mode::Persistent);
 }
 
 int Settings::wakeInterval() const
@@ -225,6 +221,19 @@ void Settings::setDefaultCallingCode(const QString &code)
     }
 }
 
+bool Settings::notificationsEnabled() const
+{
+    return read(GroupNotifications, "Enabled", true);
+}
+
+void Settings::setNotificationsEnabled(bool enabled)
+{
+    if (enabled != notificationsEnabled()) {
+        write(GroupNotifications, "Enabled", enabled);
+        Q_EMIT notificationsEnabledChanged();
+    }
+}
+
 Settings::Preview Settings::notificationPreview() const
 {
     const QString v = read(GroupNotifications, "Preview", u"name"_s);
@@ -292,11 +301,67 @@ bool Settings::runInBackground() const
 
 void Settings::setRunInBackground(bool enabled)
 {
-    if (enabled != runInBackground()) {
-        write(GroupGeneral, "RunInBackground", enabled);
-        writeAutostartEntry(enabled);
-        Q_EMIT runInBackgroundChanged();
+    if (enabled == runInBackground()) {
+        return;
     }
+    // The entry decides what happens at the next login; without it the setting would only pretend.
+    if (!writeAutostartEntry(enabled)) {
+        Q_EMIT saveFailed();
+        return;
+    }
+    write(GroupGeneral, "RunInBackground", enabled);
+    qCInfo(lcSettings) << "run in background:" << enabled;
+    Q_EMIT runInBackgroundChanged();
+}
+
+bool Settings::autoDownloadOnMetered() const
+{
+    return read(GroupMedia, "AutoDownloadOnMetered", true);
+}
+
+void Settings::setAutoDownloadOnMetered(bool enabled)
+{
+    if (enabled != autoDownloadOnMetered()) {
+        write(GroupMedia, "AutoDownloadOnMetered", enabled);
+        Q_EMIT autoDownloadOnMeteredChanged();
+    }
+}
+
+Log::Level Settings::logLevel() const
+{
+    return Log::levelFromString(read(GroupDiagnostics, "LogLevel", Log::levelName(Log::Level::Normal)));
+}
+
+void Settings::setLogLevel(Log::Level level)
+{
+    if (level != logLevel()) {
+        write(GroupDiagnostics, "LogLevel", Log::levelName(level));
+        Q_EMIT logLevelChanged();
+    }
+}
+
+bool Settings::logToFile() const
+{
+    return read(GroupDiagnostics, "LogToFile", false);
+}
+
+void Settings::setLogToFile(bool enabled)
+{
+    if (enabled != logToFile()) {
+        write(GroupDiagnostics, "LogToFile", enabled);
+        Q_EMIT logToFileChanged();
+    }
+}
+
+QByteArray Settings::logSalt()
+{
+    QByteArray salt = QByteArray::fromHex(read(GroupDiagnostics, "Salt", QString()).toLatin1());
+    if (salt.size() < 16) {
+        salt.resize(16);
+        QRandomGenerator::system()->fillRange(reinterpret_cast<quint32 *>(salt.data()), salt.size() / int(sizeof(quint32)));
+        write(GroupDiagnostics, "Salt", QString::fromLatin1(salt.toHex()));
+    }
+    return salt;
 }
 
 void Settings::setAutostartDirectory(const QString &dir)
@@ -309,17 +374,17 @@ QString Settings::autostartEntryPath() const
     return m_autostartDir + u"/org.sigmo.Sigmo.desktop"_s;
 }
 
-void Settings::writeAutostartEntry(bool enabled)
+bool Settings::writeAutostartEntry(bool enabled)
 {
     // A user entry with the same name overrides the one in /etc/xdg/autostart (if installed).
     if (!QDir().mkpath(m_autostartDir)) {
-        qCWarning(lcSettings) << "cannot create" << m_autostartDir;
-        return;
+        qCWarning(lcSettings) << "cannot create the autostart directory";
+        return false;
     }
     QSaveFile f(autostartEntryPath());
     if (!f.open(QIODevice::WriteOnly)) {
-        qCWarning(lcSettings) << "cannot write" << f.fileName();
-        return;
+        qCWarning(lcSettings) << "cannot write the autostart entry:" << f.errorString();
+        return false;
     }
     QByteArray content =
         "[Desktop Entry]\n"
@@ -332,6 +397,8 @@ void Settings::writeAutostartEntry(bool enabled)
     content += enabled ? "X-GNOME-Autostart-enabled=true\n" : "Hidden=true\nX-GNOME-Autostart-enabled=false\n";
     f.write(content);
     if (!f.commit()) {
-        qCWarning(lcSettings) << "cannot write" << f.fileName();
+        qCWarning(lcSettings) << "cannot write the autostart entry:" << f.errorString();
+        return false;
     }
+    return true;
 }

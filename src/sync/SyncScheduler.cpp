@@ -8,7 +8,7 @@
 
 #include <algorithm>
 
-Q_LOGGING_CATEGORY(lcSync, "sigmo.sync")
+#include "log/LogCategories.h"
 
 using namespace Qt::StringLiterals;
 
@@ -93,6 +93,16 @@ QDateTime SyncScheduler::nextSync() const
 QDateTime SyncScheduler::lastSync() const
 {
     return m_lastSync;
+}
+
+bool SyncScheduler::syncing() const
+{
+    return m_fetching || m_awaitingQueue;
+}
+
+QDateTime SyncScheduler::retryAt() const
+{
+    return m_retryAt;
 }
 
 void SyncScheduler::start()
@@ -214,6 +224,32 @@ void SyncScheduler::networkChanged()
     }
 }
 
+void SyncScheduler::mediumChanged()
+{
+    if (m_retryTimer->isActive()) {
+        networkChanged();
+        return;
+    }
+    if (m_commanded == Link::Persistent && coreOnline()) {
+        qCInfo(lcSync) << "network medium changed, connecting anew";
+        sendDisconnect();
+        sendConnect(Link::Persistent);
+    }
+}
+
+void SyncScheduler::fetchNow()
+{
+    if (!m_started) {
+        return;
+    }
+    qCInfo(lcSync) << "fetch requested";
+    if (m_asleep) {
+        resumed();
+        return;
+    }
+    startFetch();
+}
+
 void SyncScheduler::prepareForSleep()
 {
     if (m_suspending || m_asleep) {
@@ -297,6 +333,8 @@ void SyncScheduler::handleCoreEvent(const QString &type, const QJsonObject &payl
     if (type == "connection"_L1) {
         onConnection(payload);
     } else if (type == "queue_empty"_L1) {
+        qCDebug(lcSync) << "queue empty";
+        setAwaitingQueue(false);
         if (m_fetching) {
             endFetch(true);
         } else if (m_commanded == Link::Persistent) {
@@ -314,6 +352,7 @@ void SyncScheduler::setMode(Sync::Mode mode)
     if (mode == m_mode) {
         return;
     }
+    qCInfo(lcSync) << "mode" << mode;
     m_mode = mode;
     reconcile();
 }
@@ -335,6 +374,7 @@ void SyncScheduler::setPower(Sync::Power power)
     if (power == m_power) {
         return;
     }
+    qCDebug(lcSync) << "power" << power;
     m_power = power;
     if (m_started && !m_fetching && !m_asleep) {
         planNext(true);
@@ -355,8 +395,13 @@ void SyncScheduler::setNightStretch(bool enabled)
 
 void SyncScheduler::setNightHours(int startHour, int endHour)
 {
-    m_nightStart = std::clamp(startHour, 0, 23);
-    m_nightEnd = std::clamp(endHour, 0, 23);
+    startHour = std::clamp(startHour, 0, 23);
+    endHour = std::clamp(endHour, 0, 23);
+    if (startHour == m_nightStart && endHour == m_nightEnd) {
+        return;
+    }
+    m_nightStart = startHour;
+    m_nightEnd = endHour;
     if (m_started && !m_fetching && !m_asleep) {
         planNext(true);
     }
@@ -480,10 +525,30 @@ void SyncScheduler::updateState()
     } else {
         s = State::Idle;
     }
-    if (s != m_state) {
-        qCDebug(lcSync) << "state" << m_state << "->" << s;
+    if (!m_retryTimer->isActive()) {
+        m_retryAt = {};
+    }
+    const bool stateChanged = s != m_state;
+    if (stateChanged) {
+        qCInfo(lcSync) << "state" << m_state << "->" << s;
         m_state = s;
-        Q_EMIT stateChanged(s);
+    }
+    const bool statusDiffers = syncing() != m_publishedSyncing || m_retryAt != m_publishedRetryAt;
+    m_publishedSyncing = syncing();
+    m_publishedRetryAt = m_retryAt;
+    if (stateChanged) {
+        Q_EMIT this->stateChanged(s);
+    }
+    if (statusDiffers) {
+        Q_EMIT statusChanged();
+    }
+}
+
+void SyncScheduler::setAwaitingQueue(bool awaiting)
+{
+    if (awaiting != m_awaitingQueue) {
+        m_awaitingQueue = awaiting;
+        updateState();
     }
 }
 
@@ -492,6 +557,7 @@ void SyncScheduler::sendConnect(Link link)
     if (!m_core) {
         return;
     }
+    qCDebug(lcSync) << "connect" << (link == Link::Persistent ? "persistent" : "drain");
     m_core->command(QJsonObject{
         {u"cmd"_s, u"connect"_s},
         {u"mode"_s, link == Link::Persistent ? u"persistent"_s : u"drain"_s},
@@ -503,21 +569,33 @@ void SyncScheduler::sendDisconnect()
     if (!m_core) {
         return;
     }
+    qCDebug(lcSync) << "disconnect";
+    ++m_expectedOffline;
     m_core->command(QJsonObject{{u"cmd"_s, u"disconnect"_s}});
 }
 
 void SyncScheduler::onConnection(const QJsonObject &payload)
 {
     m_coreState = payload.value("state"_L1).toString();
+    if (m_coreState == "connecting"_L1) {
+        // A new connection: whatever disconnect came before has been overtaken.
+        m_expectedOffline = 0;
+        setAwaitingQueue(true);
+        return;
+    }
     if (m_coreState != "offline"_L1) {
         updateState();
         return;
     }
+    const bool expected = m_expectedOffline > 0;
+    m_expectedOffline = std::max(0, m_expectedOffline - 1);
+    setAwaitingQueue(false);
     if (m_suspending) {
         finishSuspend();
         return;
     }
-    if (m_commanded == Link::None) {
+    if (m_commanded == Link::None || (expected && !payload.contains("error"_L1))) {
+        // Our own disconnect; a connection asked for meanwhile announces itself with "connecting".
         updateState();
         return;
     }
@@ -533,8 +611,10 @@ void SyncScheduler::onConnection(const QJsonObject &payload)
 void SyncScheduler::scheduleRetry()
 {
     const qint64 delay = m_backoff.next();
-    qCDebug(lcSync) << "retry in" << delay << "ms";
+    qCInfo(lcSync) << "retry in" << delay << "ms";
     m_retryTimer->start(delay);
+    m_retryAt = m_clock->now().addMSecs(delay);
+    updateState();
 }
 
 // ---- fetch ----
@@ -555,7 +635,7 @@ void SyncScheduler::startFetch()
         updateState();
         return;
     }
-    qCDebug(lcSync) << "fetch starts";
+    qCInfo(lcSync) << "fetch starts";
     m_fetching = true;
     if (m_sleep) {
         m_blocker = m_sleep->blockSleep(u"Fetching messages"_s);
@@ -600,7 +680,7 @@ void SyncScheduler::endFetch(bool complete)
     planNext();
     m_blocker.reset();
     reconcile();
-    qCDebug(lcSync) << "fetch finished, complete:" << complete;
+    qCInfo(lcSync) << "fetch finished, complete:" << complete;
     Q_EMIT fetchFinished(complete);
 }
 

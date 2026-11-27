@@ -2,6 +2,8 @@
 #include "Fakes.h"
 #include "platform/AddressBook.h"
 #include "platform/NetworkMonitor.h"
+#include "platform/ContactDirectory.h"
+#include "platform/MessageText.h"
 #include "platform/Notifier.h"
 #include "platform/PhoneNumbers.h"
 #include "platform/PowerState.h"
@@ -116,13 +118,17 @@ private Q_SLOTS:
 
     void bodyAndNameText()
     {
-        QCOMPARE(Notifier::bodyText(u"image/jpeg"_s), u"📷 Photo"_s);
-        QCOMPARE(Notifier::bodyText(u"audio/aac"_s), u"🎤 Voice message"_s);
-        QCOMPARE(Notifier::bodyText(u"application/pdf"_s), u"📎 File"_s);
-        QCOMPARE(Notifier::bodyText(u"Hi there"_s), u"Hi there"_s);
-        QCOMPARE(Notifier::bodyText(u"and/or"_s), u"and/or"_s);
-        QCOMPARE(Notifier::nameText(u"7a10c001-5e1f-4a2b-9c3d-a1b2c3d41eef"_s), u"Unknown"_s);
-        QCOMPARE(Notifier::nameText(u"Alice"_s), u"Alice"_s);
+        QCOMPARE(MessageText::snippet(u"image/jpeg"_s), u"📷 Photo"_s);
+        QCOMPARE(MessageText::snippet(u"audio/aac"_s), u"🎤 Voice message"_s);
+        QCOMPARE(MessageText::snippet(u"application/pdf"_s), u"📎 File"_s);
+        QCOMPARE(MessageText::snippet(u"Hi there"_s), u"Hi there"_s);
+        QCOMPARE(MessageText::snippet(u"and/or"_s), u"and/or"_s);
+        // Names: a bare ACI is no name.
+        ContactDirectory contacts(nullptr);
+        QCOMPARE(contacts.displayName(u"7a10c001-5e1f-4a2b-9c3d-a1b2c3d41eef"_s, u"7a10c001-5e1f-4a2b-9c3d-a1b2c3d41eef"_s), u"Unknown"_s);
+        QCOMPARE(contacts.displayName(u"x"_s, u"Alice"_s), u"Alice"_s);
+        QCOMPARE(contacts.displayName(u"x"_s, u"+4915112345678"_s), u"+49 151 12345678"_s);
+        QCOMPARE(contacts.threadTitle(u"n:self"_s, QString()), u"Note to Self"_s);
     }
 
     void composeKeepsLastLines()
@@ -172,8 +178,8 @@ private Q_SLOTS:
             QVERIFY(s.runInBackground());
 
             QSignalSpy modeSpy(&s, &Settings::syncModeChanged);
-            s.setSparseSync(true);
-            s.setSparseSync(true);
+            s.setSyncMode(Sync::Mode::Sparse);
+            s.setSyncMode(Sync::Mode::Sparse);
             QCOMPARE(modeSpy.size(), 1);
             QSignalSpy intervalSpy(&s, &Settings::wakeIntervalChanged);
             s.setWakeInterval(20); // snaps to the nearest choice
@@ -292,7 +298,6 @@ private Q_SLOTS:
         QCOMPARE(book.nameFor(u"+491511111111"_s), u"Alice"_s);
         QCOMPARE(book.nameFor(u"+49302222222"_s), u"Alice"_s);
         QCOMPARE(book.nameFor(u"+491603333333"_s), u"Bob"_s);
-        QCOMPARE(book.photoFor(u"+491603333333"_s), QUrl(u"image://kpeople-avatar/Bob"_s));
         QVERIFY(book.nameFor(u"+4900000000"_s).isEmpty());
 
         // Entries: one per number, sorted by name, then number.
@@ -303,8 +308,6 @@ private Q_SLOTS:
         QCOMPARE(entries.at(1).number, u"+49302222222"_s);
         QCOMPARE(entries.at(2).name, u"Bob"_s);
         QCOMPARE(entries.at(2).personUri, u"vcard:/Bob"_s);
-        QCOMPARE(book.entryList().size(), 3);
-        QCOMPARE(book.entryList().at(2).toMap().value(u"number"_s).toString(), u"+491603333333"_s);
 
         // Photos: only real images count, not icons.
         QVERIFY(!book.hasPhoto(u"+491603333333"_s));

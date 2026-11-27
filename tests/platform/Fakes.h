@@ -123,29 +123,10 @@ public:
         : m_log(log)
     {
     }
-    qint64 command(const QJsonObject &cmd) override
-    {
-        commands.append(cmd);
-        QString entry = cmd.value(QLatin1String("cmd")).toString();
-        if (cmd.contains(QLatin1String("mode"))) {
-            entry += QLatin1Char(':') + cmd.value(QLatin1String("mode")).toString();
-        }
-        m_log->append(entry);
-        return commands.size();
-    }
-    QJsonValue query(const QJsonObject &q) override
-    {
-        queries.append(q);
-        return queryReply;
-    }
-    bool shutdown() override
-    {
-        return true;
-    }
     void emitEvent(const QString &type, QJsonObject payload = {})
     {
         payload.insert(QLatin1String("ev"), type);
-        Q_EMIT event(type, payload);
+        deliver(payload);
     }
     void connection(const QString &state, const QString &error = {})
     {
@@ -159,6 +140,27 @@ public:
     QList<QJsonObject> commands;
     QList<QJsonObject> queries;
     QJsonValue queryReply;
+
+protected:
+    qint64 sendCommand(const QJsonObject &cmd) override
+    {
+        commands.append(cmd);
+        QString entry = cmd.value(QLatin1String("cmd")).toString();
+        if (cmd.contains(QLatin1String("mode"))) {
+            entry += QLatin1Char(':') + cmd.value(QLatin1String("mode")).toString();
+        }
+        m_log->append(entry);
+        return commands.size();
+    }
+    QJsonValue runQuery(const QJsonObject &q) override
+    {
+        queries.append(q);
+        return queryReply;
+    }
+    bool stopCore() override
+    {
+        return true;
+    }
 
 private:
     QStringList *m_log;

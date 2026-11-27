@@ -25,6 +25,8 @@ class ContactModel : public QAbstractListModel, public QQmlParserStatus
     Q_PROPERTY(QString firstPhoneBookSection READ firstPhoneBookSection NOTIFY countChanged)
     Q_PROPERTY(QStringList selected READ selected NOTIFY selectedChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    // Signal contacts left out because nothing identifies them (no name, number or user name).
+    Q_PROPERTY(int hiddenCount READ hiddenCount NOTIFY hiddenCountChanged)
 
 public:
     enum Roles {
@@ -58,6 +60,7 @@ public:
     int count() const { return int(m_rows.size()); }
     int contactCount() const { return int(m_rows.size()) - m_phoneBookCount; }
     int phoneBookCount() const { return m_phoneBookCount; }
+    int hiddenCount() const { return m_hiddenCount; }
     QString firstPhoneBookSection() const;
 
     Q_INVOKABLE void reload();
@@ -66,6 +69,7 @@ public:
     Q_INVOKABLE QVariantMap get(int row) const;
 
 Q_SIGNALS:
+    void hiddenCountChanged();
     void filterTextChanged();
     void excludedChanged();
     void includeBlockedChanged();
@@ -82,4 +86,5 @@ private:
     bool m_includeBlocked = false;
     bool m_includePhoneBook = false;
     int m_phoneBookCount = 0;
+    int m_hiddenCount = 0;
 };

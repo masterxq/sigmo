@@ -7,7 +7,7 @@ add_library(sigmo_app STATIC
     UiSettings.cpp UiSettings.h
     CoreBoot.cpp CoreBoot.h
 )
-target_link_libraries(sigmo_app PUBLIC sigmo_common sigmo_platform sigmo_sync sigmo_bridge Qt6::Quick
+target_link_libraries(sigmo_app PUBLIC sigmo_common sigmo_platform sigmo_sync sigmo_bridge sigmo_models Qt6::Quick
                       PRIVATE KF6::WindowSystem KF6::ConfigCore KF6::I18n)
 target_compile_definitions(sigmo_app PRIVATE TRANSLATION_DOMAIN="sigmo")
 

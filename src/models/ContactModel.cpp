@@ -2,12 +2,10 @@
 #include "ContactModel.h"
 
 #include "SigmoApi.h"
-#include "PhoneBookModel.h"
 #include "SigmoModels.h"
-#include "bridge/CoreBackend.h"
+#include "platform/ContactDirectory.h"
+#include "platform/PhoneNumbers.h"
 
-#include <QJsonArray>
-#include <QRegularExpression>
 
 #include <algorithm>
 
@@ -16,7 +14,6 @@ ContactModel::ContactModel(QObject *parent)
 {
     if (auto *api = SigmoApi::instance()) {
         connect(api, &SigmoApi::contactsChanged, this, &ContactModel::reload);
-        connect(api, &SigmoApi::phoneBookChanged, this, &ContactModel::reload);
     }
     connect(this, &ContactModel::includeBlockedChanged, this, &ContactModel::reload);
     connect(this, &ContactModel::includePhoneBookChanged, this, &ContactModel::reload);
@@ -116,55 +113,56 @@ void ContactModel::reload()
 {
     beginResetModel();
     m_rows.clear();
+    int hidden = 0;
     auto *api = SigmoApi::instance();
-    if (api && api->core()) {
+    ContactDirectory *dir = api ? api->contacts() : nullptr;
+    if (dir) {
         // Filtered here rather than by the core: the shown name may come from the phone book.
-        const QJsonObject q{{QStringLiteral("q"), QStringLiteral("contacts")}};
         const QString self = api->aci();
         const QString filter = m_filter.trimmed();
-        QString digits = filter;
-        digits.remove(QRegularExpression(QStringLiteral("[^0-9]")));
-        if (digits.startsWith(QLatin1Char('0')))
-            digits.remove(0, 1);
-        for (const auto &v : api->core()->query(q).toArray()) {
-            auto c = v.toObject().toVariantMap();
-            const QString aci = c.value(QStringLiteral("aci")).toString();
-            if (aci == self || m_excluded.contains(aci))
+        for (const ContactDirectory::Contact &c : dir->contacts()) {
+            if (c.aci == self || m_excluded.contains(c.aci))
                 continue;
-            if (!m_includeBlocked && c.value(QStringLiteral("blocked")).toBool())
+            if (!m_includeBlocked && c.blocked)
                 continue;
-            const QString coreName = c.value(QStringLiteral("name")).toString();
             // Nothing to recognise the person by (only the ACI is known): not offered for new chats.
-            if ((coreName.isEmpty() || SigmoApi::looksLikeUuid(coreName)) && c.value(QStringLiteral("number")).toString().isEmpty()
-                && c.value(QStringLiteral("username")).toString().isEmpty())
+            if ((c.name.isEmpty() || ContactDirectory::looksLikeUuid(c.name)) && c.number.isEmpty() && c.username.isEmpty()) {
+                ++hidden;
                 continue;
-            c.insert(QStringLiteral("name"), api->contactName(aci, coreName));
-            c.insert(QStringLiteral("avatar"), api->contactAvatar(aci, c.value(QStringLiteral("avatar")).toString()));
+            }
+            const QString name = dir->displayName(c.aci, c.name);
             if (!filter.isEmpty()) {
-                const bool hit = c.value(QStringLiteral("name")).toString().contains(filter, Qt::CaseInsensitive)
-                    || (!coreName.isEmpty() && coreName.contains(filter, Qt::CaseInsensitive))
-                    || c.value(QStringLiteral("username")).toString().contains(filter, Qt::CaseInsensitive)
-                    || (digits.size() >= 3 && c.value(QStringLiteral("number")).toString().contains(digits));
+                const bool hit = name.contains(filter, Qt::CaseInsensitive) || c.name.contains(filter, Qt::CaseInsensitive)
+                    || c.username.contains(filter, Qt::CaseInsensitive) || PhoneNumbers::matchesDigits(c.number, filter);
                 if (!hit)
                     continue;
             }
-            m_rows.append(c);
+            m_rows.append(QVariantMap{{QStringLiteral("aci"), c.aci},
+                                      {QStringLiteral("name"), name},
+                                      {QStringLiteral("number"), c.number},
+                                      {QStringLiteral("username"), c.username},
+                                      {QStringLiteral("avatar"), dir->avatar(c.aci, c.avatar)},
+                                      {QStringLiteral("blocked"), c.blocked}});
         }
         std::sort(m_rows.begin(), m_rows.end(), [](const auto &a, const auto &b) {
             return QString::localeAwareCompare(a.value(QStringLiteral("name")).toString(), b.value(QStringLiteral("name")).toString()) < 0;
         });
     }
     m_phoneBookCount = 0;
-    if (m_includePhoneBook && api && api->phoneBookActive()) {
-        for (auto e : PhoneBookModel::collect(m_filter, PhoneBookModel::signalNumbers())) {
+    if (m_includePhoneBook && dir && dir->phoneBookActive()) {
+        for (auto e : dir->phoneBookEntries(m_filter, true)) {
             e.insert(QStringLiteral("kind"), QStringLiteral("phonebook"));
-            e.insert(QStringLiteral("avatar"), api->phoneBookPhoto(e.value(QStringLiteral("number")).toString()));
+            e.insert(QStringLiteral("avatar"), dir->phoneBookPhotoUrl(e.value(QStringLiteral("number")).toString()));
             m_rows.append(e);
             ++m_phoneBookCount;
         }
     }
     endResetModel();
     Q_EMIT countChanged();
+    if (hidden != m_hiddenCount) {
+        m_hiddenCount = hidden;
+        Q_EMIT hiddenCountChanged();
+    }
 }
 
 void ContactModel::toggleSelected(const QString &aci)

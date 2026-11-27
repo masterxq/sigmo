@@ -7,7 +7,7 @@
 
 #include <time.h>
 
-Q_LOGGING_CATEGORY(lcClockJump, "sigmo.platform.clockjump")
+#include "log/LogCategories.h"
 
 namespace
 {

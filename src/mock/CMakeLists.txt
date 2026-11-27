@@ -7,4 +7,4 @@ add_library(sigmo_mock STATIC
     MockSettings.h
 )
 target_include_directories(sigmo_mock PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(sigmo_mock PUBLIC sigmo_common sigmo_bridge Qt6::Core Qt6::Gui)
+target_link_libraries(sigmo_mock PUBLIC sigmo_common sigmo_backend Qt6::Core Qt6::Gui)

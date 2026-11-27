@@ -3,10 +3,10 @@
 # dbus-run-session with fake services, everything else uses fakes.
 include(ECMAddTests)
 
-# CoreBackend's meta object, compiled here so the tests do not depend on the full bridge library.
-add_library(sigmo_test_corebackend STATIC ${PROJECT_SOURCE_DIR}/src/bridge/CoreBackend.h Fakes.h)
+# Fakes (FakeCore and friends) on top of the core interface.
+add_library(sigmo_test_corebackend STATIC Fakes.h)
 set_target_properties(sigmo_test_corebackend PROPERTIES LINKER_LANGUAGE CXX)
-target_link_libraries(sigmo_test_corebackend PUBLIC sigmo_common sigmo_sync Qt6::Core)
+target_link_libraries(sigmo_test_corebackend PUBLIC sigmo_common sigmo_backend sigmo_sync Qt6::Core)
 
 # Keep tests away from the user's configuration; notifyrc is found through XDG_DATA_DIRS.
 set(_xdg ${CMAKE_CURRENT_BINARY_DIR}/xdg)

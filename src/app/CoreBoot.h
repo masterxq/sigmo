@@ -9,8 +9,9 @@
 class DatabaseKey;
 
 // Brings the core up: reads the database key (wallet or key file), opens the databases and starts the core.
-// Failures are kept apart: a key that cannot be read (wallet locked, prompt cancelled, no answer) can be retried
-// without touching any data; only a database that does not open with its key offers to start over.
+// Failures are kept apart: a key that cannot be read (wallet locked, prompt cancelled, no answer) and other start
+// errors (storage full, I/O) can be retried without touching any data; only data that does not open with its key
+// (wrong key, corrupt database) offers to start over.
 class CoreBoot : public QObject
 {
     Q_OBJECT
@@ -19,8 +20,9 @@ public:
         Idle,
         LoadingKey,
         Running,
-        KeyFailed, // the key could not be read; retryKey() tries again
-        DatabaseFailed, // the databases did not open with the key; resetData() starts over
+        KeyFailed, // the key could not be read; retry() tries again
+        StartFailed, // the core did not start for another reason (storage full, I/O); retry() tries again
+        DatabaseFailed, // the databases do not open with the key; resetData() starts over
     };
     Q_ENUM(State)
 
@@ -37,19 +39,23 @@ public:
     State state() const;
     QString dataDir() const;
 
-    // First start. Ends with coreStarted(), keyFailed() or databaseFailed(); each attempt ends with attemptFinished().
+    // First start. Ends with coreStarted() or failed(); each attempt ends with attemptFinished().
     void start();
-    // Reads the key again after keyFailed(). No-op in any other state.
-    void retryKey();
+    // Reads the key and starts again after KeyFailed or StartFailed. No-op in any other state.
+    void retry();
     // Starts over after databaseFailed(): stops the core, moves the data directory aside (never deletes it, the
     // name is "<dataDir>.backup-<time>[-n]") and starts with an empty one. When the core does not stop or the
-    // directory cannot be moved, nothing else happens and databaseFailed() tells why.
+    // directory cannot be moved, nothing else happens and failed() tells why.
     void resetData();
+    QString error() const;
+
+    // State for a start error of RustCore::start ("wrong_key: ...", "io: ...").
+    static State classify(const QString &startError);
 
 Q_SIGNALS:
     void coreStarted();
-    void keyFailed(const QString &message);
-    void databaseFailed(const QString &message);
+    // state is KeyFailed, StartFailed or DatabaseFailed.
+    void failed(CoreBoot::State state, const QString &message);
     // An attempt (start, retry, reset) begins / is over, with whatever result.
     void attemptStarted();
     void attemptFinished();
@@ -59,11 +65,13 @@ private:
     void onKey(const QString &key);
     void onKeyFailed(const QString &message);
     void setState(State state);
+    void fail(State state, const QString &message);
     QString backupPath() const;
 
     QString m_dataDir;
     bool m_useKeychain;
     Core m_core;
     State m_state = State::Idle;
+    QString m_error;
     QPointer<DatabaseKey> m_key;
 };

@@ -34,7 +34,7 @@ MessageModel::MessageModel(QObject *parent)
 {
     if (auto *api = SigmoApi::instance()) {
         connect(api, &SigmoApi::coreEvent, this, &MessageModel::onEvent);
-        connect(api, &SigmoApi::phoneBookChanged, this, [this] {
+        connect(api, &SigmoApi::contactsChanged, this, [this] {
             if (!m_rows.isEmpty())
                 Q_EMIT dataChanged(index(0), index(int(m_rows.size()) - 1), {AuthorNameRole});
         });
@@ -206,20 +206,6 @@ void MessageModel::reload()
     Q_EMIT countChanged();
 }
 
-bool MessageModel::canFetchMore(const QModelIndex &parent) const
-{
-    // Older pages are requested by the view (loadOlder) when it reaches the top. Automatic fetchMore from a
-    // BottomToTop ListView leaves the newest delegates uninstantiated in Qt 6.11.
-    Q_UNUSED(parent)
-    return false;
-}
-
-void MessageModel::fetchMore(const QModelIndex &parent)
-{
-    if (!parent.isValid())
-        loadOlder();
-}
-
 void MessageModel::loadOlder()
 {
     auto *api = SigmoApi::instance();
@@ -275,42 +261,22 @@ int MessageModel::findMessage(const QString &author, qint64 ts)
     return -1;
 }
 
-QVariantList MessageModel::search(const QString &text, int maxPages)
+QVariantList MessageModel::search(const QString &text)
 {
     QVariantList hits;
     const QString needle = text.trimmed();
     auto *api = SigmoApi::instance();
     if (needle.isEmpty() || m_thread.isEmpty() || !api || !api->core())
         return hits;
-    auto hit = [](const QVariantMap &m) {
-        return QVariantMap{{QStringLiteral("id"), m.value(QStringLiteral("id"))},
-                           {QStringLiteral("author"), m.value(QStringLiteral("author"))},
-                           {QStringLiteral("ts"), m.value(QStringLiteral("ts"))}};
-    };
     const QJsonValue answer = api->core()->query({{QStringLiteral("q"), QStringLiteral("search")},
                                                   {QStringLiteral("thread"), m_thread},
                                                   {QStringLiteral("text"), needle},
                                                   {QStringLiteral("limit"), 200}});
-    if (answer.isArray()) {
-        for (const auto &v : answer.toArray())
-            hits.append(hit(v.toObject().toVariantMap()));
-        return hits;
-    }
-    // No search in the core: search the loaded pages, loading older ones first.
-    for (int page = 0; page < maxPages && m_hasOlder; ++page)
-        loadOlder();
-    for (const auto &m : std::as_const(m_rows)) {
-        if (m.value(QStringLiteral("deleted")).toBool() || m.value(QStringLiteral("kind"), QStringLiteral("text")).toString() != QLatin1String("text"))
-            continue;
-        bool found = m.value(QStringLiteral("body")).toString().contains(needle, Qt::CaseInsensitive);
-        // file names and captions count as well
-        for (const auto &a : m.value(QStringLiteral("attachments")).toList()) {
-            const auto am = a.toMap();
-            found = found || am.value(QStringLiteral("name")).toString().contains(needle, Qt::CaseInsensitive)
-                || am.value(QStringLiteral("caption")).toString().contains(needle, Qt::CaseInsensitive);
-        }
-        if (found)
-            hits.append(hit(m));
+    for (const auto &v : answer.toArray()) {
+        const QJsonObject m = v.toObject();
+        hits.append(QVariantMap{{QStringLiteral("id"), m.value(QStringLiteral("id")).toVariant()},
+                                {QStringLiteral("author"), m.value(QStringLiteral("author")).toString()},
+                                {QStringLiteral("ts"), m.value(QStringLiteral("ts")).toVariant()}});
     }
     return hits;
 }

@@ -9,10 +9,9 @@ add_library(sigmo_models STATIC
     GroupMemberModel.cpp GroupMemberModel.h
     PhoneBookModel.cpp PhoneBookModel.h
     PhoneBookImageProvider.cpp PhoneBookImageProvider.h
-    CountryCodes.cpp
 )
 target_include_directories(sigmo_models PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(sigmo_models
-    PUBLIC sigmo_common sigmo_bridge Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick
+    PUBLIC sigmo_common sigmo_backend sigmo_platform Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick
     PRIVATE KF6::I18n)
 target_compile_definitions(sigmo_models PRIVATE TRANSLATION_DOMAIN="sigmo")

@@ -9,7 +9,7 @@
 #include <QDBusVariant>
 #include <QLoggingCategory>
 
-Q_LOGGING_CATEGORY(lcPower, "sigmo.platform.power")
+#include "log/LogCategories.h"
 
 using namespace Qt::StringLiterals;
 

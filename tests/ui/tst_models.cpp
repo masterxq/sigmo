@@ -9,6 +9,7 @@
 #include "SigmoModels.h"
 #include "ThreadListModel.h"
 #include "platform/AddressBook.h"
+#include "platform/ContactDirectory.h"
 
 #include <QJsonArray>
 #include <QSignalSpy>
@@ -175,8 +176,8 @@ private Q_SLOTS:
         QCOMPARE(api->formatSnippet(QStringLiteral("and/or maybe")), QStringLiteral("and/or maybe"));
         QCOMPARE(api->formatSnippet(QStringLiteral("and/or")), QStringLiteral("and/or"));
         QCOMPARE(api->formatSnippet(QStringLiteral("Mietvertrag.pdf")), QStringLiteral("Mietvertrag.pdf"));
-        QVERIFY(SigmoApi::looksLikeUuid(core->selfAci()));
-        QVERIFY(!SigmoApi::looksLikeUuid(QStringLiteral("Mia Hoffmann")));
+        QVERIFY(ContactDirectory::looksLikeUuid(core->selfAci()));
+        QVERIFY(!ContactDirectory::looksLikeUuid(QStringLiteral("Mia Hoffmann")));
 
         // Own last message: empty last_author from the core, "You" in the model.
         ThreadListModel model;
@@ -201,25 +202,16 @@ private Q_SLOTS:
         QVERIFY(hits.size() >= 2);
         QVERIFY(hits.first().toMap().value(QStringLiteral("ts")).toLongLong() > hits.last().toMap().value(QStringLiteral("ts")).toLongLong());
         QVERIFY(model.search(QStringLiteral("gibt es nicht")).isEmpty());
-        // Fallback for cores without search: older pages are loaded and searched, with the same hits.
-        auto *mock = qobject_cast<MockCore *>(api->core());
-        QVERIFY(mock);
-        mock->setSearchAvailable(false);
-        MessageModel local;
-        local.setProperty("pageSize", 10);
-        local.setThread(hike);
-        QCOMPARE(local.search(QStringLiteral("treffpunkt")), hits);
-        mock->setSearchAvailable(true);
 
         // Timer from the thread (expire_timer, as the core sends it), then set through the (mock) command.
         const QString lena = threadByTitle(QStringLiteral("Lena"));
         QVERIFY(api->thread(lena).contains(QStringLiteral("expire_timer")));
-        QCOMPARE(api->expireTimer(lena), 604800);
-        QCOMPARE(api->expireTimer(mia), 0);
+        QCOMPARE(api->thread(lena).value(QStringLiteral("expire_timer")).toInt(), 604800);
+        QCOMPARE(api->thread(mia).value(QStringLiteral("expire_timer")).toInt(), 0);
         QSignalSpy finished(api, &SigmoApi::commandFinished);
         const qint64 id = api->setExpiry(mia, 3600);
         QTRY_VERIFY(std::any_of(finished.cbegin(), finished.cend(), [id](const auto &args) { return args.at(0).toLongLong() == id && args.at(1).toBool(); }));
-        QCOMPARE(api->expireTimer(mia), 3600);
+        QCOMPARE(api->thread(mia).value(QStringLiteral("expire_timer")).toInt(), 3600);
         QCOMPARE(api->formatExpiry(3600), QStringLiteral("1 hour"));
         // Voice notes on the device carry their length, as from the core.
         bool sawVoice = false;
@@ -244,7 +236,7 @@ private Q_SLOTS:
         AddressBook book;
         book.setDefaultCallingCode(QStringLiteral("+49"));
         book.setSourceModel(MockPhoneBook::create(dir.path(), &book));
-        api->setAddressBook(&book);
+        SigmoModels::setAddressBook(&book);
 
         // Nothing changes before the user turns it on.
         ContactModel contacts;
@@ -282,7 +274,7 @@ private Q_SLOTS:
         QVERIFY(api->contactAvatar(ben).startsWith(QStringLiteral("image://sigmo-phonebook/+4915100000104/")));
         QVERIFY(!api->contactAvatar(sabine).startsWith(QStringLiteral("image:")));
         QVERIFY(!api->contactAvatar(sabine).isEmpty());
-        QVERIFY(!api->phoneBookImage(QStringLiteral("+4915100000104")).isNull());
+        QVERIFY(!api->contacts()->phoneBookImage(QStringLiteral("+4915100000104")).isNull());
 
         // Phone book rows: only numbers that are not Signal contacts (nor the own number), filter by name or digits.
         contacts.reload();
@@ -317,7 +309,7 @@ private Q_SLOTS:
         bool sawUnknown = false;
         for (int i = 0; i < messages.rowCount(); ++i) {
             const QString name = messages.index(i).data(MessageModel::AuthorNameRole).toString();
-            QVERIFY(!SigmoApi::looksLikeUuid(name));
+            QVERIFY(!ContactDirectory::looksLikeUuid(name));
             sawUnknown = sawUnknown || name == QStringLiteral("Unknown");
         }
         QVERIFY(sawUnknown);
@@ -325,7 +317,7 @@ private Q_SLOTS:
         book.setEnabled(false);
         QVERIFY(!api->phoneBookActive());
         QCOMPARE(api->thread(kaiThread).value(QStringLiteral("title")).toString(), QStringLiteral("+49 151 00000114"));
-        api->setAddressBook(nullptr);
+        SigmoModels::setAddressBook(nullptr);
     }
 };
 

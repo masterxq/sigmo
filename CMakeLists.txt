@@ -37,7 +37,7 @@ endif()
 # Common interface every C++ part links against (CoreBackend, shared helpers).
 add_library(sigmo_common INTERFACE)
 target_include_directories(sigmo_common INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(sigmo_common INTERFACE Qt6::Core)
+target_link_libraries(sigmo_common INTERFACE Qt6::Core sigmo_log)
 
 if(SIGMO_WITH_RUST_CORE)
     find_package(Corrosion REQUIRED)

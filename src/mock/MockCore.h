@@ -26,10 +26,6 @@ public:
     explicit MockCore(StartState start = StartState::Registered, QObject *parent = nullptr);
     ~MockCore() override;
 
-    qint64 command(const QJsonObject &cmd) override;
-    QJsonValue query(const QJsonObject &q) override;
-    bool shutdown() override;
-
     // Incoming messages and typing every few seconds (off by default for stable screenshots).
     void setSimulation(bool enabled);
     void setLinkDelay(int ms) { m_linkDelayMs = ms; }
@@ -40,8 +36,11 @@ public:
     QString selfAci() const { return m_selfAci; }
     // Holds sending behind a captcha challenge (captcha_required scope "send") until submit_captcha.
     void simulateSendCaptcha();
-    // Answer the "search" query like the core (default) or with null like cores without search.
-    void setSearchAvailable(bool available) { m_searchAvailable = available; }
+
+protected:
+    qint64 sendCommand(const QJsonObject &cmd) override;
+    QJsonValue runQuery(const QJsonObject &q) override;
+    bool stopCore() override;
 
 private:
     struct Contact {
@@ -117,5 +116,4 @@ private:
     int m_linkDelayMs = 8000;
     int m_simStep = 0;
     QTimer *m_simTimer = nullptr;
-    bool m_searchAvailable = true;
 };

@@ -9,17 +9,19 @@
 #include <QObject>
 #include <QPointer>
 
-class AddressBook;
+class ContactDirectory;
 class CoreBackend;
 class KNotification;
 
 // One KNotification per chat. New messages of a chat update (replace) its notification instead of stacking. Actions:
 // "Mark as Read", "Reply" and a click that opens the chat (openThread). notify_clear from the core withdraws the
-// chat's notification.
+// chat's notification. With the preview "hidden" all chats share one notification without names; its actions act on
+// every chat it counts.
 //
 // "Reply" is a plain action by default (replyRequested: open the chat with the input focused). Inline replies
 // (KNotificationReplyAction) are opt-in: Plasma Mobile 6.7 shows the field but drops the text, and its popups hide
-// all other buttons when a reply action is present.
+// all other buttons when a reply action is present. An inline reply that the core does not accept is reported with
+// a notification of its own.
 class Notifier : public QObject
 {
     Q_OBJECT
@@ -48,75 +50,73 @@ public:
     void setActiveThread(const QString &thread);
     // Use KNotificationReplyAction instead of the plain "Reply" action. Default off.
     void setInlineReply(bool enabled);
+    bool inlineReply() const;
     // When disabled, no new notifications are shown; existing ones can still be cleared.
     void setEnabled(bool enabled);
     bool isEnabled() const;
-    bool inlineReply() const;
-    // Component name for the notifyrc file (default "sigmo").
-    void setComponentName(const QString &name);
-    // Phone book for contact names (it has precedence over Signal profile names, as in the chat list). Optional.
-    void setAddressBook(AddressBook *book);
+    // Names and pictures (phone book first, as in the chat list). Optional: without it the core's names are used.
+    void setContacts(ContactDirectory *contacts);
 
-    // Readable text for a notification body: the core sends the MIME type of the first attachment when a message
-    // has no text ("image/jpeg" -> "📷 Photo"); other text is returned unchanged.
-    static QString bodyText(const QString &body);
-    // Display name as the core sent it, or "Unknown" when it is only the ACI (a UUID).
-    static QString nameText(const QString &name);
-
-    // Chats with a notification on screen.
+    // Keys of the notifications on screen: thread ids, or "*" for the shared one of the hidden preview.
     QStringList activeThreads() const;
 
     // Builds title and text. threadTitle is the chat name, group chats prefix each line with its sender.
     static Content compose(const QString &threadTitle, bool group, const QList<Entry> &entries, int total, Settings::Preview preview);
 
 public Q_SLOTS:
-    // Connected to CoreBackend::event by the constructor: handles "notify" and "notify_clear".
+    // Connected to CoreBackend::event by the constructor: handles "notify", "notify_clear" and results of replies.
     void handleCoreEvent(const QString &type, const QJsonObject &payload);
     void show(const QJsonObject &notify);
     void clearThread(const QString &thread);
     void clearAll();
-    // Something keeps Sigmo from receiving messages (e.g. the start in the background failed). One persistent
+    // Something keeps Sigmo from receiving or sending messages (start-up failed, a check is required). One persistent
     // notification (event "error"); a click emits problemActivated. Shown even when notifications are disabled.
     void showProblem(const QString &title, const QString &text);
     void clearProblem();
+    // Something the user did or expects did not work (a reply or message not sent). A click opens the chat, or the
+    // window when thread is empty. Shown even when notifications are disabled.
+    void showFailure(const QString &title, const QString &text, const QString &thread = {});
 
 Q_SIGNALS:
     // The user clicked the notification. token is an XDG activation token for raising the window (may be empty).
     void openThread(const QString &thread, const QString &activationToken);
     // Plain "Reply" action: open the chat with the message input focused.
     void replyRequested(const QString &thread, const QString &activationToken);
-    // An inline reply was sent.
-    void replied(const QString &thread, const QString &text);
-    void markedRead(const QString &thread);
     // The problem notification was clicked.
     void problemActivated(const QString &activationToken);
 
 private:
+    struct Chat {
+        qint64 lastMessageId = 0;
+        int count = 0;
+    };
     struct Note {
         QPointer<KNotification> notification;
         QList<Entry> entries;
-        int total = 0;
-        qint64 lastMessageId = 0;
-        QString thread;
+        // Chats counted in this notification (one, or several for the hidden preview), in order of arrival.
+        QHash<QString, Chat> chats;
+        QString lastThread;
         QString title;
         QString avatar;
         bool group = false;
+        int total() const;
     };
 
     void present(const QString &key, Note &note);
     void reply(const QString &key, const QString &text);
     void markRead(const QString &key);
     QString keyFor(const QString &thread) const;
-
-    QString phoneBookName(const QString &aci) const;
+    QString titleFor(const QString &thread, const QString &coreTitle) const;
+    QString senderFor(const QString &thread, const QString &coreName) const;
 
     QPointer<CoreBackend> m_core;
-    QPointer<AddressBook> m_addressBook;
+    QPointer<ContactDirectory> m_contacts;
     Settings::Preview m_preview = Settings::Preview::NameOnly;
     bool m_inlineReply = false;
     QString m_activeThread;
-    QString m_componentName;
     QHash<QString, Note> m_notes;
+    // Inline replies in flight: command id -> thread.
+    QHash<qint64, QString> m_replies;
     QPointer<KNotification> m_problem;
     bool m_enabled = true;
 };

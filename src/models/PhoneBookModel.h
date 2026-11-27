@@ -47,10 +47,6 @@ public:
     Q_INVOKABLE void reload();
     Q_INVOKABLE QVariantMap get(int row) const;
 
-    // Phone book entries [{name, number, uri}] matching filter (name part or digits), without the given numbers.
-    static QList<QVariantMap> collect(const QString &filter, const QSet<QString> &skipNumbers);
-    // Numbers of all Signal contacts (blocked ones included) and the own number.
-    static QSet<QString> signalNumbers();
 
 Q_SIGNALS:
     void filterTextChanged();

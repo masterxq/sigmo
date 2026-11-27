@@ -36,6 +36,8 @@ public:
 
     // Time the engine is kept after the window was closed, so reopening right away is instant.
     void setEngineGracePeriod(std::chrono::milliseconds period);
+    // Destroys window and engine now, visible or not (on exit, so that pages save their state while the core runs).
+    void releaseUi();
 
 public Q_SLOTS:
     void showWindow();

@@ -3,11 +3,14 @@
 
 #include "Application.h"
 #include "bridge/CoreBackend.h"
+#include "log/Log.h"
+#include "log/LogCategories.h"
+#include "models/SigmoApi.h"
 #include "platform/AddressBook.h"
 #include "platform/ClockJumpDetector.h"
+#include "platform/ContactDirectory.h"
 #include "platform/NetworkMonitor.h"
 #include "platform/Notifier.h"
-#include "platform/PhoneNumbers.h"
 #include "platform/PowerState.h"
 #include "platform/Settings.h"
 #include "platform/SleepMonitor.h"
@@ -17,7 +20,10 @@
 
 #include <KLocalizedString>
 #include <KWindowSystem>
-#include <QJsonObject>
+#include <QCoreApplication>
+#include <QMetaEnum>
+
+using namespace Qt::StringLiterals;
 
 namespace
 {
@@ -27,26 +33,34 @@ void useToken(const QString &token)
         KWindowSystem::setCurrentXdgActivationToken(token);
     }
 }
+
+qint64 msOf(const QDateTime &t)
+{
+    return t.isValid() ? t.toMSecsSinceEpoch() : 0;
+}
 }
 
-Services::Services(CoreBackend *core, Application *app, QObject *parent)
+Services::Services(CoreBackend *core, Application *app, Settings *settings, QObject *parent)
     : QObject(parent)
     , m_core(core)
     , m_app(app)
-    , m_settings(new Settings(this))
+    , m_settings(settings)
     , m_network(new NetworkMonitor(this))
     , m_sleep(new SleepMonitor(this))
     , m_wakeup(new WakeupScheduler(this))
     , m_jump(new ClockJumpDetector(nullptr, this))
     , m_power(new PowerState(this))
     , m_scheduler(new SyncScheduler(core, m_sleep, m_wakeup, nullptr, Backoff(), this))
+    , m_addressBook(new AddressBook(this))
+    , m_contacts(new ContactDirectory(core, m_addressBook, this))
     , m_notifier(new Notifier(core, this))
     , m_tray(new TrayIndicator(core, this))
-    , m_addressBook(new AddressBook(this))
 {
     // Scheduler inputs.
     connect(m_network, &NetworkMonitor::networkChanged, m_scheduler, &SyncScheduler::setNetwork);
     connect(m_network, &NetworkMonitor::changed, m_scheduler, &SyncScheduler::networkChanged);
+    connect(m_network, &NetworkMonitor::mediumChanged, m_scheduler, &SyncScheduler::mediumChanged);
+    connect(m_network, &NetworkMonitor::meteredChanged, this, &Services::sendNetworkState);
     connect(m_sleep, &SleepMonitor::aboutToSleep, m_scheduler, &SyncScheduler::prepareForSleep);
     connect(m_sleep, &SleepMonitor::resumed, m_scheduler, &SyncScheduler::resumed);
     connect(m_sleep, &SleepMonitor::resumed, m_jump, &ClockJumpDetector::rebase);
@@ -63,20 +77,18 @@ Services::Services(CoreBackend *core, Application *app, QObject *parent)
     for (auto signal : {&Settings::syncModeChanged, &Settings::wakeIntervalChanged, &Settings::nightStretchChanged,
                         &Settings::nightHoursChanged, &Settings::lowBatteryStretchChanged,
                         &Settings::notificationPreviewChanged, &Settings::inlineReplyChanged,
-                        &Settings::addressBookEnabledChanged, &Settings::defaultCallingCodeChanged,
-                        &Settings::windowReleaseDelayChanged}) {
+                        &Settings::notificationsEnabledChanged, &Settings::addressBookEnabledChanged,
+                        &Settings::defaultCallingCodeChanged, &Settings::windowReleaseDelayChanged,
+                        &Settings::logLevelChanged, &Settings::logToFileChanged}) {
         connect(m_settings, signal, this, &Services::applySettings);
     }
+    connect(m_settings, &Settings::autoDownloadOnMeteredChanged, this, &Services::sendNetworkState);
 
     // Notifications and tray open the window.
+    m_notifier->setContacts(m_contacts);
     connect(m_notifier, &Notifier::openThread, this, [this](const QString &thread, const QString &token) {
         useToken(token);
         m_app->openThread(thread);
-    });
-    connect(m_notifier, &Notifier::replyRequested, this, [this](const QString &thread, const QString &token) {
-        useToken(token);
-        m_app->openThread(thread);
-        Q_EMIT replyRequested(thread);
     });
     connect(m_notifier, &Notifier::problemActivated, this, [this](const QString &token) {
         useToken(token);
@@ -91,25 +103,57 @@ Services::Services(CoreBackend *core, Application *app, QObject *parent)
         m_app->openThread(thread);
     });
     connect(m_app, &Application::windowVisibleChanged, this, [this](bool visible) {
-        if (!visible) {
-            m_notifier->setActiveThread({});
+        if (visible) {
+            return;
+        }
+        m_notifier->setActiveThread({});
+        if (m_api) {
+            m_api->setWindowActive(false);
+        }
+        if (!m_settings->runInBackground()) {
+            qCInfo(lcMain) << "window closed, not running in the background: quitting";
+            QCoreApplication::quit();
         }
     });
 
-    m_notifier->setAddressBook(m_addressBook);
+    connect(m_scheduler, &SyncScheduler::stateChanged, this, &Services::publishSyncStatus);
+    connect(m_scheduler, &SyncScheduler::statusChanged, this, &Services::publishSyncStatus);
+    connect(m_scheduler, &SyncScheduler::lastSyncChanged, this, &Services::publishSyncStatus);
+    connect(m_scheduler, &SyncScheduler::nextSyncChanged, this, &Services::publishSyncStatus);
 
     connect(m_core, &CoreBackend::event, this, &Services::onCoreEvent);
     applySettings();
+}
+
+void Services::attachApi(SigmoApi *api)
+{
+    m_api = api;
+    // The chat on screen gets no notifications.
+    const auto updateActiveThread = [this] {
+        const QString thread = m_api->windowActive() ? m_api->activeThread() : QString();
+        m_notifier->setActiveThread(thread);
+    };
+    connect(api, &SigmoApi::activeThreadChanged, this, updateActiveThread);
+    connect(api, &SigmoApi::windowActiveChanged, this, updateActiveThread);
+    connect(api, &SigmoApi::openThreadRequested, m_app, &Application::openThread);
+    connect(api, &SigmoApi::fetchRequested, m_scheduler, &SyncScheduler::fetchNow);
+    // "Reply" from a notification: open the window on the thread, then focus the input there.
+    connect(m_notifier, &Notifier::replyRequested, this, [this](const QString &thread, const QString &token) {
+        useToken(token);
+        m_app->openThread(thread);
+        QMetaObject::invokeMethod(m_api, [this, thread] { m_api->focusComposer(thread); }, Qt::QueuedConnection);
+    });
+    publishSyncStatus();
 }
 
 void Services::start()
 {
     m_scheduler->setNetwork(m_network->network());
     m_scheduler->setPower(m_power->level());
-    const QJsonObject account = m_core->query({{QStringLiteral("q"), QStringLiteral("account")}}).toObject();
-    m_ownNumber = account.value(u"number").toString();
+    const QJsonObject account = m_core->query({{u"q"_s, u"account"_s}}).toObject();
     m_scheduler->setAccountReady(account.value(u"state").toString() == u"registered");
     applySettings();
+    sendNetworkState();
     m_scheduler->start();
 }
 
@@ -117,50 +161,78 @@ void Services::reportProblem(const QString &text)
 {
     m_tray->setProblem(text);
     if (!m_app->windowVisible()) {
-        m_notifier->showProblem(i18nc("@title notification", "Sigmo cannot receive messages"),
-                                i18n("%1 Tap to open Sigmo.", text));
+        m_notifier->showProblem(i18nc("@title notification", "Sigmo cannot receive messages"), i18n("%1 Tap to open Sigmo.", text));
     }
 }
 
 void Services::clearProblem()
 {
+    m_captchaProblem = false;
     m_tray->setProblem({});
     m_notifier->clearProblem();
 }
 
-void Services::setActiveThread(const QString &thread)
-{
-    m_notifier->setActiveThread(thread);
-    if (!thread.isEmpty()) {
-        m_notifier->clearThread(thread);
-    }
-}
-
 void Services::applySettings()
 {
+    Log::setLevel(m_settings->logLevel());
+    Log::setFileEnabled(m_settings->logToFile());
+
     m_scheduler->setMode(m_settings->syncMode());
     m_scheduler->setWakeIntervalMinutes(m_settings->wakeInterval());
     m_scheduler->setNightStretch(m_settings->nightStretch());
     m_scheduler->setNightHours(m_settings->nightStartHour(), m_settings->nightEndHour());
     m_scheduler->setLowBatteryStretch(m_settings->lowBatteryStretch());
 
+    m_notifier->setEnabled(m_settings->notificationsEnabled());
     m_notifier->setPreview(m_settings->notificationPreview());
     m_notifier->setInlineReply(m_settings->inlineReply());
 
     m_addressBook->setEnabled(m_settings->addressBookEnabled());
-    const QString code = m_settings->defaultCallingCode();
-    m_addressBook->setDefaultCallingCode(code.isEmpty() ? PhoneNumbers::callingCode(m_ownNumber) : code);
+    m_contacts->setConfiguredCallingCode(m_settings->defaultCallingCode());
 
     m_app->setEngineGracePeriod(std::chrono::seconds(m_settings->windowReleaseDelay()));
 }
 
+void Services::sendNetworkState()
+{
+    // The core keeps automatic downloads small on metered networks unless the user allows them there.
+    const bool metered = m_network->isMetered() && !m_settings->autoDownloadOnMetered();
+    m_core->command(QJsonObject{{u"cmd"_s, u"network"_s}, {u"metered"_s, metered}});
+}
+
+void Services::publishSyncStatus()
+{
+    if (!m_api) {
+        return;
+    }
+    const QString state = QString::fromLatin1(QMetaEnum::fromType<SyncScheduler::State>().valueToKey(int(m_scheduler->state()))).toLower();
+    m_api->setSyncStatus(state, m_scheduler->syncing(), msOf(m_scheduler->lastSync()), msOf(m_scheduler->nextSync()),
+                         msOf(m_scheduler->retryAt()));
+}
+
 void Services::onCoreEvent(const QString &type, const QJsonObject &payload)
 {
-    if (type == u"account_state") {
-        const QString number = payload.value(u"number").toString();
-        if (!number.isEmpty() && number != m_ownNumber) {
-            m_ownNumber = number;
-            applySettings();
+    const bool hidden = !m_app->windowVisible();
+    if (type == "captcha_required"_L1 && payload.value(u"scope").toString() == "send"_L1) {
+        // Messages wait until the user solves the check; without a window nobody would notice.
+        if (hidden) {
+            m_captchaProblem = true;
+            m_notifier->showProblem(i18nc("@title notification", "Messages are waiting"),
+                                    i18n("Signal asks you to confirm that you are not a robot. Tap to open Sigmo."));
         }
+    } else if (type == "result"_L1 && m_captchaProblem && payload.value(u"cmd").toString() == "submit_captcha"_L1
+               && payload.value(u"ok").toBool()) {
+        m_captchaProblem = false;
+        m_notifier->clearProblem();
+    } else if (type == "error"_L1) {
+        const QString scope = payload.value(u"scope").toString();
+        if (scope == "account"_L1) {
+            reportProblem(i18n("Your account could not be loaded."));
+        } else if (scope == "send"_L1 && hidden) {
+            m_notifier->showFailure(i18nc("@title notification", "Message not sent"), i18n("Open Sigmo to see which message failed."));
+        }
+    } else if (type == "account_state"_L1) {
+        // Comes after every start of the core (also a later one, after a key or start error) and after linking.
+        sendNetworkState();
     }
 }

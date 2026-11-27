@@ -51,6 +51,19 @@ struct FakeCore {
 };
 }
 
+// Failures of one kind (CoreBoot::failed with the given state), recorded like a QSignalSpy.
+class Failures : public QList<QVariantList>
+{
+public:
+    Failures(CoreBoot *boot, CoreBoot::State state)
+    {
+        QObject::connect(boot, &CoreBoot::failed, boot, [this, state](CoreBoot::State s, const QString &message) {
+            if (s == state)
+                append(QVariantList{message});
+        });
+    }
+};
+
 class TestCoreBoot : public QObject
 {
     Q_OBJECT
@@ -93,7 +106,7 @@ private Q_SLOTS:
         writeFile(dir + u'/' + database, "encrypted");
         FakeCore core;
         CoreBoot boot(dir, false, core.hooks());
-        QSignalSpy key(&boot, &CoreBoot::keyFailed);
+        Failures key(&boot, CoreBoot::State::KeyFailed);
         boot.start();
         QTRY_COMPARE(key.count(), 1);
         QVERIFY2(key.first().first().toString().contains(u"--no-keychain"_s), qPrintable(key.first().first().toString()));
@@ -132,7 +145,7 @@ private Q_SLOTS:
         QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
         FakeCore core;
         CoreBoot boot(dir, false, core.hooks());
-        QSignalSpy key(&boot, &CoreBoot::keyFailed);
+        Failures key(&boot, CoreBoot::State::KeyFailed);
         boot.start();
         QTRY_COMPARE(key.count(), 1);
         QVERIFY(core.keys.isEmpty());
@@ -148,7 +161,7 @@ private Q_SLOTS:
         const QString dir = tmp.filePath(u"sigmo"_s);
         FakeCore core;
         CoreBoot boot(dir, false, core.hooks());
-        QSignalSpy key(&boot, &CoreBoot::keyFailed);
+        Failures key(&boot, CoreBoot::State::KeyFailed);
         QSignalSpy finished(&boot, &CoreBoot::attemptFinished);
         struct rlimit old;
         ::getrlimit(RLIMIT_FSIZE, &old);
@@ -174,8 +187,8 @@ private Q_SLOTS:
         writeFile(dir + u"/database.key"_s, QByteArray());
         FakeCore core;
         CoreBoot boot(dir, false, core.hooks());
-        QSignalSpy key(&boot, &CoreBoot::keyFailed);
-        QSignalSpy db(&boot, &CoreBoot::databaseFailed);
+        Failures key(&boot, CoreBoot::State::KeyFailed);
+        Failures db(&boot, CoreBoot::State::DatabaseFailed);
         QSignalSpy finished(&boot, &CoreBoot::attemptFinished);
         boot.start();
         QTRY_COMPARE(finished.count(), 1);
@@ -193,7 +206,7 @@ private Q_SLOTS:
         // Retrying reads the key again.
         writeFile(dir + u"/database.key"_s, ValidKey.toLatin1());
         QSignalSpy started(&boot, &CoreBoot::coreStarted);
-        boot.retryKey();
+        boot.retry();
         QTRY_COMPARE(started.count(), 1);
         QCOMPARE(core.keys, QStringList{ValidKey});
         QCOMPARE(boot.state(), CoreBoot::State::Running);
@@ -207,17 +220,44 @@ private Q_SLOTS:
         QDir().mkpath(dir);
         writeFile(dir + u"/database.key"_s, ValidKey.toLatin1());
         FakeCore core;
-        core.error = u"file is not a database"_s;
+        core.error = u"wrong_key: file is not a database"_s;
         CoreBoot boot(dir, false, core.hooks());
-        QSignalSpy key(&boot, &CoreBoot::keyFailed);
-        QSignalSpy db(&boot, &CoreBoot::databaseFailed);
+        Failures key(&boot, CoreBoot::State::KeyFailed);
+        Failures db(&boot, CoreBoot::State::DatabaseFailed);
         boot.start();
         QTRY_COMPARE(db.count(), 1);
         QCOMPARE(db.first().first().toString(), core.error);
         QCOMPARE(key.count(), 0);
         QCOMPARE(boot.state(), CoreBoot::State::DatabaseFailed);
-        boot.retryKey();
+        boot.retry();
         QCOMPARE(core.keys.size(), 1);
+    }
+
+    // Other start errors (storage full) leave the data alone and can be retried; no reset is offered.
+    void startErrorIsRetried()
+    {
+        QTemporaryDir tmp;
+        const QString dir = tmp.filePath(u"sigmo"_s);
+        QDir().mkpath(dir);
+        writeFile(dir + u"/database.key"_s, ValidKey.toLatin1());
+        FakeCore core;
+        core.error = u"storage_full: database or disk is full"_s;
+        CoreBoot boot(dir, false, core.hooks());
+        Failures start(&boot, CoreBoot::State::StartFailed);
+        Failures db(&boot, CoreBoot::State::DatabaseFailed);
+        boot.start();
+        QTRY_COMPARE(start.count(), 1);
+        QCOMPARE(db.count(), 0);
+        QCOMPARE(boot.error(), core.error);
+        boot.resetData();
+        QCOMPARE(core.shutdowns, 0);
+        core.error.clear();
+        QSignalSpy started(&boot, &CoreBoot::coreStarted);
+        boot.retry();
+        QTRY_COMPARE(started.count(), 1);
+        QCOMPARE(boot.state(), CoreBoot::State::Running);
+        QCOMPARE(CoreBoot::classify(u"db_corrupt: malformed"_s), CoreBoot::State::DatabaseFailed);
+        QCOMPARE(CoreBoot::classify(u"io: permission denied"_s), CoreBoot::State::StartFailed);
     }
 
     // Starting over twice within a second keeps both old directories, each under its own name.
@@ -226,9 +266,9 @@ private Q_SLOTS:
         QTemporaryDir tmp;
         const QString dir = tmp.filePath(u"sigmo"_s);
         FakeCore core;
-        core.error = u"file is not a database"_s;
+        core.error = u"wrong_key: file is not a database"_s;
         CoreBoot boot(dir, false, core.hooks());
-        QSignalSpy db(&boot, &CoreBoot::databaseFailed);
+        Failures db(&boot, CoreBoot::State::DatabaseFailed);
         boot.start();
         QTRY_COMPARE(db.count(), 1);
         writeFile(dir + u"/sigmo.db"_s, "first");
@@ -265,9 +305,9 @@ private Q_SLOTS:
         const QString parent = tmp.filePath(u"home"_s);
         const QString dir = parent + u"/sigmo"_s;
         FakeCore core;
-        core.error = u"file is not a database"_s;
+        core.error = u"wrong_key: file is not a database"_s;
         CoreBoot boot(dir, false, core.hooks());
-        QSignalSpy db(&boot, &CoreBoot::databaseFailed);
+        Failures db(&boot, CoreBoot::State::DatabaseFailed);
         boot.start();
         QTRY_COMPARE(db.count(), 1);
         QFile::setPermissions(parent, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
@@ -286,10 +326,10 @@ private Q_SLOTS:
         QTemporaryDir tmp;
         const QString dir = tmp.filePath(u"sigmo"_s);
         FakeCore core;
-        core.error = u"file is not a database"_s;
+        core.error = u"wrong_key: file is not a database"_s;
         core.stops = false;
         CoreBoot boot(dir, false, core.hooks());
-        QSignalSpy db(&boot, &CoreBoot::databaseFailed);
+        Failures db(&boot, CoreBoot::State::DatabaseFailed);
         boot.start();
         QTRY_COMPARE(db.count(), 1);
         boot.resetData();

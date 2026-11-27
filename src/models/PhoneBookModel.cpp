@@ -3,17 +3,13 @@
 
 #include "SigmoApi.h"
 #include "SigmoModels.h"
-#include "bridge/CoreBackend.h"
+#include "platform/ContactDirectory.h"
 
-#include <QJsonArray>
-#include <QRegularExpression>
-#include <QSet>
 
 PhoneBookModel::PhoneBookModel(QObject *parent)
     : QAbstractListModel(parent)
 {
     if (auto *api = SigmoApi::instance()) {
-        connect(api, &SigmoApi::phoneBookChanged, this, &PhoneBookModel::reload);
         connect(api, &SigmoApi::contactsChanged, this, &PhoneBookModel::reload);
     }
     reload();
@@ -88,57 +84,6 @@ void PhoneBookModel::setExcludeSignalContacts(bool exclude)
     reload();
 }
 
-namespace
-{
-bool matches(const QVariantMap &entry, const QString &filter)
-{
-    const QString f = filter.trimmed();
-    if (f.isEmpty())
-        return true;
-    if (entry.value(QStringLiteral("name")).toString().contains(f, Qt::CaseInsensitive))
-        return true;
-    // Digits typed in any format match the number ("0151 23", "+49151").
-    QString digits = f;
-    digits.remove(QRegularExpression(QStringLiteral("[^0-9]")));
-    if (digits.startsWith(QLatin1Char('0')))
-        digits.remove(0, 1);
-    return digits.size() >= 3 && entry.value(QStringLiteral("number")).toString().contains(digits);
-}
-}
-
-QSet<QString> PhoneBookModel::signalNumbers()
-{
-    QSet<QString> numbers;
-    auto *api = SigmoApi::instance();
-    if (!api)
-        return numbers;
-    if (api->core()) {
-        for (const auto &v : api->core()->query({{QStringLiteral("q"), QStringLiteral("contacts")}}).toArray()) {
-            const QString n = v.toObject().value(QStringLiteral("number")).toString();
-            if (!n.isEmpty())
-                numbers.insert(n);
-        }
-    }
-    if (!api->phoneNumber().isEmpty())
-        numbers.insert(api->phoneNumber());
-    return numbers;
-}
-
-QList<QVariantMap> PhoneBookModel::collect(const QString &filter, const QSet<QString> &skipNumbers)
-{
-    QList<QVariantMap> rows;
-    auto *api = SigmoApi::instance();
-    if (!api || !api->phoneBookActive())
-        return rows;
-    for (const auto &v : api->phoneBookEntries()) {
-        const auto e = v.toMap();
-        if (skipNumbers.contains(e.value(QStringLiteral("number")).toString()) || !matches(e, filter))
-            continue;
-        rows.append(e);
-    }
-    return rows;
-}
-
 void PhoneBookModel::reload()
 {
     if (!m_complete)
@@ -146,12 +91,7 @@ void PhoneBookModel::reload()
     beginResetModel();
     auto *api = SigmoApi::instance();
     const bool active = api && api->phoneBookActive();
-    QSet<QString> skip;
-    if (active && m_excludeSignal)
-        skip = signalNumbers();
-    else if (api && !api->phoneNumber().isEmpty())
-        skip.insert(api->phoneNumber());
-    m_rows = collect(m_filter, skip);
+    m_rows = active ? api->contacts()->phoneBookEntries(m_filter, m_excludeSignal) : QList<QVariantMap>();
     endResetModel();
     Q_EMIT countChanged();
     if (active != m_active) {

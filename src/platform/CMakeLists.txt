@@ -2,8 +2,10 @@
 # Platform services: network, sleep/wakeup, power, notifications, tray, address book, settings.
 add_library(sigmo_platform STATIC
     AddressBook.cpp AddressBook.h
+    ContactDirectory.cpp ContactDirectory.h
     ClockJumpDetector.cpp ClockJumpDetector.h
     LauncherBadge.cpp LauncherBadge.h
+    MessageText.cpp MessageText.h
     NetworkMonitor.cpp NetworkMonitor.h
     Notifier.cpp Notifier.h
     PhoneNumbers.cpp PhoneNumbers.h
@@ -18,6 +20,8 @@ target_link_libraries(sigmo_platform
     PUBLIC
         sigmo_common
         sigmo_sync
+        sigmo_backend
+        KF6::I18n
         Qt6::Core
         Qt6::DBus
         Qt6::Gui
@@ -26,7 +30,6 @@ target_link_libraries(sigmo_platform
         Qt6::Network
         KF6::Notifications
         KF6::StatusNotifierItem
-        KF6::I18n
 )
 if(TARGET KF6::People)
     target_link_libraries(sigmo_platform PRIVATE KF6::People KF6::PeopleBackend)

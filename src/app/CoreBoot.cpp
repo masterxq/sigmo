@@ -14,7 +14,7 @@
 #include <cstdio>
 #include <cstring>
 
-Q_LOGGING_CATEGORY(lcBoot, "sigmo.boot")
+#include "log/LogCategories.h"
 
 using namespace Qt::StringLiterals;
 
@@ -54,13 +54,34 @@ void CoreBoot::start()
     loadKey();
 }
 
-void CoreBoot::retryKey()
+void CoreBoot::retry()
 {
-    if (m_state != State::KeyFailed) {
+    if (m_state != State::KeyFailed && m_state != State::StartFailed) {
         return;
     }
-    qCInfo(lcBoot) << "reading the database key again";
+    qCInfo(lcBoot) << "starting again";
     loadKey();
+}
+
+QString CoreBoot::error() const
+{
+    return m_error;
+}
+
+CoreBoot::State CoreBoot::classify(const QString &startError)
+{
+    // Data that does not open with its key: only starting over helps. Everything else may pass.
+    if (startError.startsWith("wrong_key"_L1) || startError.startsWith("db_corrupt"_L1)) {
+        return State::DatabaseFailed;
+    }
+    return State::StartFailed;
+}
+
+void CoreBoot::fail(State state, const QString &message)
+{
+    m_error = message;
+    setState(state);
+    Q_EMIT failed(state, message);
 }
 
 void CoreBoot::loadKey()
@@ -87,12 +108,12 @@ void CoreBoot::onKey(const QString &key)
     }
     const QString error = m_core.start ? m_core.start(m_dataDir, key) : QString();
     if (error.isEmpty()) {
+        m_error.clear();
         setState(State::Running);
         Q_EMIT coreStarted();
     } else {
-        qCWarning(lcBoot) << "databases did not open:" << error;
-        setState(State::DatabaseFailed);
-        Q_EMIT databaseFailed(error);
+        qCWarning(lcBoot) << "core did not start:" << error;
+        fail(classify(error), error);
     }
     Q_EMIT attemptFinished();
 }
@@ -104,8 +125,7 @@ void CoreBoot::onKeyFailed(const QString &message)
         m_key->deleteLater();
     }
     qCWarning(lcBoot) << "database key unavailable:" << message;
-    setState(State::KeyFailed);
-    Q_EMIT keyFailed(message);
+    fail(State::KeyFailed, message);
     Q_EMIT attemptFinished();
 }
 
@@ -126,7 +146,7 @@ void CoreBoot::resetData()
     }
     const auto refuse = [this](const QString &message) {
         qCWarning(lcBoot) << "data reset refused:" << message;
-        Q_EMIT databaseFailed(message);
+        fail(State::DatabaseFailed, message);
         Q_EMIT attemptFinished();
     };
     // Nothing may write into the directory while it is moved, and nothing may come up in the old one afterwards.
@@ -141,7 +161,7 @@ void CoreBoot::resetData()
             refuse(i18n("The old data could not be moved aside to %1: %2", backup, reason));
             return;
         }
-        qCInfo(lcBoot) << "data reset, old data kept in" << backup;
+        qCInfo(lcBoot) << "data reset, old data kept aside";
     }
     loadKey();
 }

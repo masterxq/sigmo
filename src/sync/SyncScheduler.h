@@ -35,6 +35,8 @@ class SyncScheduler : public QObject
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
     Q_PROPERTY(QDateTime nextSync READ nextSync NOTIFY nextSyncChanged)
     Q_PROPERTY(QDateTime lastSync READ lastSync NOTIFY lastSyncChanged)
+    Q_PROPERTY(bool syncing READ syncing NOTIFY statusChanged)
+    Q_PROPERTY(QDateTime retryAt READ retryAt NOTIFY statusChanged)
 
 public:
     enum class State {
@@ -77,6 +79,10 @@ public:
     State state() const;
     QDateTime nextSync() const;
     QDateTime lastSync() const;
+    // Messages are being fetched: a fetch runs, or a connection is up but has not delivered its queue yet.
+    bool syncing() const;
+    // Next connection attempt after a failure (invalid when none is planned).
+    QDateTime retryAt() const;
     // Effective wakeup interval in ms after night, battery and offline stretching (0 = no wakeups).
     qint64 effectiveIntervalMs() const;
 
@@ -92,6 +98,8 @@ public Q_SLOTS:
     void setNetwork(Sync::Network network);
     // Route, medium or address changed without a change of reachability: retry a failed connection right away.
     void networkChanged();
+    // The medium changed (WLAN <-> mobile): a live connection is bound to the old route and is built anew.
+    void mediumChanged();
 
     // logind PrepareForSleep(true).
     void prepareForSleep();
@@ -99,6 +107,8 @@ public Q_SLOTS:
     void resumed();
     // Scheduled wakeup arrived (PowerDevil callback).
     void wakeupFired();
+    // The user asked for messages now: fetch (or note the live connection as current).
+    void fetchNow();
 
     // Connected to CoreBackend::event by the constructor when a core is given.
     void handleCoreEvent(const QString &type, const QJsonObject &payload);
@@ -114,6 +124,8 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void stateChanged(SyncScheduler::State state);
+    // syncing() or retryAt() changed.
+    void statusChanged();
     void nextSyncChanged(const QDateTime &next);
     void lastSyncChanged(const QDateTime &last);
     // A fetch ended; complete is false when the deadline or the network grace ran out.
@@ -143,6 +155,7 @@ private:
     void finishSuspend();
     void onFetchTimeout();
     void onConnection(const QJsonObject &payload);
+    void setAwaitingQueue(bool awaiting);
 
     QPointer<CoreBackend> m_core;
     SleepControl *m_sleep;
@@ -179,6 +192,12 @@ private:
     Link m_commanded = Link::None;
     QString m_coreState = QStringLiteral("offline");
     qint64 m_lastResumeMs = -1;
+    // Disconnects sent whose "offline" has not arrived yet; such an "offline" is no loss of a newer connection.
+    int m_expectedOffline = 0;
+    bool m_awaitingQueue = false;
+    QDateTime m_retryAt;
+    bool m_publishedSyncing = false;
+    QDateTime m_publishedRetryAt;
 
     QDateTime m_plannedAt;
     QDateTime m_nextSync;

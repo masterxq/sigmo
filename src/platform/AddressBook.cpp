@@ -16,7 +16,7 @@
 #include <KPeopleBackend/AbstractContact>
 #endif
 
-Q_LOGGING_CATEGORY(lcAddressBook, "sigmo.platform.addressbook")
+#include "log/LogCategories.h"
 
 using namespace Qt::StringLiterals;
 
@@ -28,12 +28,10 @@ enum Role {
     PhotoRole = Qt::DecorationRole,
     PersonUriRole = Qt::UserRole,
     PhoneNumberRole = Qt::UserRole + 4,
-    PhotoImageProviderUri = Qt::UserRole + 5,
 };
 
 #if SIGMO_HAVE_KPEOPLE
 static_assert(int(KPeople::PersonsModel::PhoneNumberRole) == PhoneNumberRole);
-static_assert(int(KPeople::PersonsModel::PhotoImageProviderUri) == PhotoImageProviderUri);
 static_assert(int(KPeople::PersonsModel::PersonUriRole) == PersonUriRole);
 #endif
 
@@ -62,11 +60,6 @@ bool AddressBook::isSupported()
 bool AddressBook::isEnabled() const
 {
     return m_enabled;
-}
-
-bool AddressBook::isReady() const
-{
-    return m_model != nullptr && !m_rebuildPending;
 }
 
 void AddressBook::setDefaultCallingCode(const QString &code)
@@ -104,7 +97,7 @@ void AddressBook::setEnabled(bool enabled)
             m_ownedModel.reset(people);
             connect(people, &KPeople::PersonsModel::modelInitialized, this, [this](bool ok) {
                 if (!ok) {
-                    qCWarning(lcAddressBook) << "address book backends failed to load";
+                    qCWarning(lcContacts) << "address book backends failed to load";
                 }
                 scheduleRebuild();
             });
@@ -112,7 +105,7 @@ void AddressBook::setEnabled(bool enabled)
         }
 #else
         if (!m_model) {
-            qCInfo(lcAddressBook) << "built without KPeople, address book stays empty";
+            qCInfo(lcContacts) << "built without KPeople, address book stays empty";
         }
 #endif
         if (m_model) {
@@ -184,7 +177,7 @@ void AddressBook::rebuild()
         if (numbers.isEmpty()) {
             continue;
         }
-        Contact contact{idx.data(FormattedNameRole).toString(), idx.data(PhotoImageProviderUri).toUrl(), idx.data(PersonUriRole).toString()};
+        Contact contact{idx.data(FormattedNameRole).toString(), idx.data(PersonUriRole).toString()};
         for (const QString &raw : std::as_const(numbers)) {
             const QString e164 = PhoneNumbers::toE164(raw, m_defaultCallingCode);
             if (e164.isEmpty() || m_index.contains(e164)) {
@@ -194,23 +187,13 @@ void AddressBook::rebuild()
             m_contacts.insert(e164, contact);
         }
     }
-    qCDebug(lcAddressBook) << "address book has" << m_index.size() << "numbers";
+    qCDebug(lcContacts) << "address book has" << m_index.size() << "numbers";
     Q_EMIT changed();
-}
-
-AddressBook::Contact AddressBook::lookup(const QString &e164) const
-{
-    return m_contacts.value(e164);
 }
 
 QString AddressBook::nameFor(const QString &e164) const
 {
     return m_contacts.value(e164).name;
-}
-
-QUrl AddressBook::photoFor(const QString &e164) const
-{
-    return m_contacts.value(e164).photo;
 }
 
 QImage AddressBook::photoImage(const QString &e164) const
@@ -247,17 +230,6 @@ QList<AddressBook::Entry> AddressBook::entries() const
         return c != 0 ? c < 0 : a.number < b.number;
     });
     return list;
-}
-
-QVariantList AddressBook::entryList() const
-{
-    QVariantList out;
-    const auto list = entries();
-    out.reserve(list.size());
-    for (const Entry &e : list) {
-        out.append(QVariantMap{{u"name"_s, e.name}, {u"number"_s, e.number}, {u"uri"_s, e.personUri}});
-    }
-    return out;
 }
 
 int AddressBook::size() const

@@ -18,21 +18,26 @@ public:
     explicit RustCore(QObject *parent = nullptr);
     ~RustCore() override;
 
+    // Routes the log of the Rust core into the program's log (Log::writeRust) and lets Log::setLevel() change its
+    // filter. Call once at start-up, before the first start().
+    static void initLogging();
+
     // Opens the databases in dataDir with the given key and starts the core thread. Returns an empty string on
-    // success, otherwise the error (for example a wrong key).
+    // success, otherwise the error; it starts with a code: wrong_key, db_corrupt, storage_full, io, core_running.
     // A core that did not end on shutdown() is stopped first (waiting once more); if it still runs, the error
     // starts with "core_running".
     QString start(const QString &dataDir, const QString &dbKey);
     bool isRunning() const;
 
-    qint64 command(const QJsonObject &cmd) override;
-    QJsonValue query(const QJsonObject &q) override;
-    bool shutdown() override;
-
     // Internal: called in the main thread with one event from the core thread.
     void handleEvent(const QByteArray &json);
 
     struct Relay;
+
+protected:
+    qint64 sendCommand(const QJsonObject &cmd) override;
+    QJsonValue runQuery(const QJsonObject &q) override;
+    bool stopCore() override;
 
 private:
     std::shared_ptr<Relay> m_relay;

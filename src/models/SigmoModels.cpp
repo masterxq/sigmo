@@ -8,16 +8,17 @@
 #include "PhoneBookModel.h"
 #include "SigmoApi.h"
 #include "ThreadListModel.h"
+#include "platform/ContactDirectory.h"
 
 #include <QQmlEngine>
 
 namespace SigmoModels
 {
-SigmoApi *initialize(CoreBackend *core, QObject *settings)
+SigmoApi *initialize(CoreBackend *core, QObject *settings, ContactDirectory *contacts)
 {
     auto *instance = SigmoApi::instance();
     if (!instance) {
-        instance = new SigmoApi(core);
+        instance = new SigmoApi(core, contacts);
         constexpr const char *uri = "org.sigmo.models";
         // Not qmlRegisterSingletonInstance: that binds the instance to the first engine, and the app releases
         // its engine in the background and builds a new one later. Every engine gets the same object; C++
@@ -43,10 +44,10 @@ SigmoApi *api()
     return SigmoApi::instance();
 }
 
-void setAddressBook(QObject *addressBook)
+void setAddressBook(AddressBook *addressBook)
 {
-    if (auto *instance = SigmoApi::instance())
-        instance->setAddressBook(addressBook);
+    if (auto *instance = SigmoApi::instance(); instance && instance->contacts())
+        instance->contacts()->setAddressBook(addressBook);
 }
 
 void registerImageProviders(QQmlEngine *engine)

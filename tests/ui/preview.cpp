@@ -242,9 +242,9 @@ int main(int argc, char **argv)
             if (name == QLatin1String("captcha"))
                 core.simulateSendCaptcha();
             if (name == QLatin1String("dberror"))
-                Q_EMIT SigmoModels::api()->errorOccurred(QStringLiteral("database"), QStringLiteral("file is not a database"));
+                SigmoModels::api()->setCoreState(QStringLiteral("databaseFailed"), QStringLiteral("wrong_key: file is not a database"));
             if (name == QLatin1String("keyerror"))
-                Q_EMIT SigmoModels::api()->errorOccurred(QStringLiteral("keychain"), QStringLiteral("The wallet did not answer."));
+                SigmoModels::api()->setCoreState(QStringLiteral("keyFailed"), QStringLiteral("The wallet did not answer."));
             if (name == QLatin1String("typing")) {
                 core.simulateTyping(arg);
                 QMetaObject::invokeMethod(window, "preview", Q_ARG(QVariant, QStringLiteral("chat")), Q_ARG(QVariant, arg));

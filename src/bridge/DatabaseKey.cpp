@@ -26,7 +26,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-Q_LOGGING_CATEGORY(lcKey, "sigmo.key")
+#include "log/LogCategories.h"
 
 namespace
 {

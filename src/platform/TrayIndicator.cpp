@@ -2,6 +2,7 @@
 #include "TrayIndicator.h"
 
 #include "LauncherBadge.h"
+#include "MessageText.h"
 #include "bridge/CoreBackend.h"
 
 #include <KLocalizedString>
@@ -74,8 +75,7 @@ QString TrayIndicator::mostUnreadThread() const
     for (const QJsonValue &v : threads) {
         const QJsonObject t = v.toObject();
         // Muted chats do not count towards the unread total either.
-        const qint64 muted = t.value("muted_until"_L1).toInteger();
-        if (muted < 0 || muted > QDateTime::currentMSecsSinceEpoch()) {
+        if (MessageText::isMuted(t.value("muted_until"_L1).toInteger())) {
             continue;
         }
         const qint64 unread = t.value("unread"_L1).toInteger();

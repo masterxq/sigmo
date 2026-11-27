@@ -3,6 +3,8 @@
 #include "Services.h"
 #include "UiSettings.h"
 #include "CoreBoot.h"
+#include "log/Log.h"
+#include "log/LogCategories.h"
 #include "platform/AddressBook.h"
 #include "platform/Settings.h"
 #include "mock/MockCore.h"
@@ -19,10 +21,8 @@
 #include <KSignalHandler>
 #include <QApplication>
 #include <QCommandLineParser>
-#include <QDateTime>
-#include <QDir>
+#include <QElapsedTimer>
 #include <QIcon>
-#include <QLoggingCategory>
 #include <QQmlApplicationEngine>
 #include <QQmlExtensionPlugin>
 #include <QStandardPaths>
@@ -34,8 +34,6 @@
 #include <memory>
 
 Q_IMPORT_QML_PLUGIN(org_sigmo_uiPlugin)
-
-Q_LOGGING_CATEGORY(lcMain, "sigmo.main")
 
 using namespace Qt::StringLiterals;
 
@@ -105,6 +103,8 @@ int main(int argc, char *argv[])
     // KStatusNotifierItem builds a QMenu, so this has to be a widgets application.
     QApplication qapp(argc, argv);
     QApplication::setQuitOnLastWindowClosed(false);
+    // One log stream from the first line on; level and file follow the settings (applied by Services).
+    Log::install();
     KLocalizedString::setApplicationDomain("sigmo");
 
     KAboutData about(u"sigmo"_s,
@@ -139,11 +139,19 @@ int main(int argc, char *argv[])
 
     const Options options = parse(parser, QCoreApplication::arguments());
 
+    // The one settings store; the log level is known before anything else logs.
+    auto *settings = new Settings(&qapp);
+    Log::setSalt(settings->logSalt());
+    Log::setLevel(settings->logLevel());
+    Log::setFileEnabled(settings->logToFile());
+    qCInfo(lcMain) << "Sigmo" << SIGMO_VERSION << "starting" << (options.background ? "in the background" : "");
+
     // Backend.
     CoreBackend *core = nullptr;
 #ifdef SIGMO_WITH_RUST_CORE
     RustCore *rustCore = nullptr;
     if (!parser.isSet(u"mock"_s)) {
+        RustCore::initLogging();
         rustCore = new RustCore(&qapp);
         core = rustCore;
     }
@@ -162,31 +170,13 @@ int main(int argc, char *argv[])
         SigmoModels::registerImageProviders(&engine);
     };
     app = new Application(ui, &qapp);
-    auto *services = new Services(core, app, &qapp);
-    auto *settings = new UiSettings(services, &qapp);
-    SigmoApi *api = SigmoModels::initialize(core, settings);
+    auto *services = new Services(core, app, settings, &qapp);
+    SigmoApi *api = SigmoModels::initialize(core, nullptr, services->contacts());
+    api->setSettings(new UiSettings(settings, api, &qapp));
     // UI state of the QML pages (Settings in Main.qml); fixed, as the default file would follow the application name.
     api->setUiSettingsLocation(QUrl::fromLocalFile(
         QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + u"/sigmo.org/sigmo.conf"_s));
-    SigmoModels::setAddressBook(services->addressBook());
-
-    // UI state that the platform needs: the chat on screen gets no notifications.
-    auto updateActiveThread = [api, services] {
-        services->setActiveThread(api->windowActive() ? api->activeThread() : QString());
-    };
-    QObject::connect(api, &SigmoApi::activeThreadChanged, &qapp, updateActiveThread);
-    QObject::connect(api, &SigmoApi::windowActiveChanged, &qapp, updateActiveThread);
-    QObject::connect(api, &SigmoApi::openThreadRequested, app, &Application::openThread);
-    // "Reply" from a notification: Services already opened the window on the thread; focus the input there.
-    QObject::connect(services, &Services::replyRequested, api, &SigmoApi::focusComposer, Qt::QueuedConnection);
-    QObject::connect(app, &Application::windowVisibleChanged, &qapp, [api, services](bool visible) {
-        if (!visible) {
-            api->setWindowActive(false);
-            if (!services->settings()->runInBackground()) {
-                QCoreApplication::quit();
-            }
-        }
-    });
+    services->attachApi(api);
 
     // Further starts of the program (launcher, links, D-Bus activation).
     auto gate = std::make_shared<StartGate>();
@@ -249,20 +239,34 @@ int main(int argc, char *argv[])
                                        return rustCore->shutdown();
                                    }},
                                   &qapp);
-        // Errors are queued so that a window opened by the first attempt is loaded before the dialog is asked for.
-        // Without a window (start in the background) the tray and a notification tell that nothing is received.
-        QObject::connect(boot, &CoreBoot::keyFailed, api, [api, services](const QString &message) {
-            Q_EMIT api->errorOccurred(u"keychain"_s, message);
-            services->reportProblem(i18n("The wallet did not hand out the key for your messages."));
-        }, Qt::QueuedConnection);
-        QObject::connect(boot, &CoreBoot::databaseFailed, api, [api, services](const QString &message) {
-            Q_EMIT api->errorOccurred(u"database"_s, message);
-            services->reportProblem(i18n("Your messages cannot be opened."));
-        }, Qt::QueuedConnection);
+        // The start-up state for the UI. Without a window (start in the background) the tray and a notification
+        // tell that nothing is received.
+        QObject::connect(boot, &CoreBoot::attemptStarted, api, [api] {
+            api->setCoreState(u"starting"_s);
+        });
+        QObject::connect(boot, &CoreBoot::failed, api, [api, services](CoreBoot::State state, const QString &message) {
+            switch (state) {
+            case CoreBoot::State::KeyFailed:
+                api->setCoreState(u"keyFailed"_s, message);
+                services->reportProblem(i18n("The wallet did not hand out the key for your messages."));
+                break;
+            case CoreBoot::State::DatabaseFailed:
+                api->setCoreState(u"databaseFailed"_s, message);
+                services->reportProblem(i18n("Your messages cannot be opened."));
+                break;
+            default:
+                api->setCoreState(u"startFailed"_s, message);
+                services->reportProblem(i18n("Sigmo could not start: %1", message));
+                break;
+            }
+        });
         QObject::connect(boot, &CoreBoot::coreStarted, services, &Services::clearProblem);
         // Account state right away, not only once the core's first event arrives: requests waiting at the gate
         // (a captcha link for example) depend on it.
-        QObject::connect(boot, &CoreBoot::coreStarted, api, &SigmoApi::refresh);
+        QObject::connect(boot, &CoreBoot::coreStarted, api, [api] {
+            api->refresh();
+            api->setCoreState(u"running"_s);
+        });
         // Services and window come up after the first attempt, whatever its result. Later attempts (trying the
         // key again, starting over) close the gate while they run.
         QObject::connect(boot, &CoreBoot::attemptFinished, &qapp, [startUi, gate, started = false]() mutable {
@@ -275,8 +279,8 @@ int main(int argc, char *argv[])
         QObject::connect(boot, &CoreBoot::attemptStarted, &qapp, [gate] {
             gate->setOpen(false);
         });
-        // "Try again" after a wallet error; "Start over" after a database that does not open (old data kept aside).
-        QObject::connect(api, &SigmoApi::keyRetryRequested, boot, &CoreBoot::retryKey);
+        // "Try again" after a wallet or start error; "Start over" after data that does not open (old data kept aside).
+        QObject::connect(api, &SigmoApi::retryStartRequested, boot, &CoreBoot::retry);
         QObject::connect(api, &SigmoApi::dataResetRequested, boot, &CoreBoot::resetData);
         boot->start();
     } else
@@ -296,6 +300,14 @@ int main(int argc, char *argv[])
     });
 
     const int rc = QApplication::exec();
+    // The QML pages save what they hold (drafts) when they are destroyed: before the core stops, and the core gets a
+    // moment to store it.
+    app->releaseUi();
+    QElapsedTimer waited;
+    waited.start();
+    while (core->busyCommands().contains(u"set_draft"_s) && waited.elapsed() < 2000) {
+        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 50);
+    }
     core->shutdown();
     qCInfo(lcMain) << "core stopped, exiting";
     return rc;

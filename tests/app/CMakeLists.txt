@@ -26,3 +26,15 @@ target_include_directories(test_coreboot PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
 target_link_libraries(test_coreboot PRIVATE sigmo_app Qt6::Test)
 add_test(NAME app-coreboot COMMAND test_coreboot)
 set_tests_properties(app-coreboot PROPERTIES ENVIRONMENT "QT_LOGGING_RULES=sigmo.*.debug=false" TIMEOUT 60)
+
+# Command tracking of CoreBackend (results, time limits, stop).
+add_executable(test_corebackend test_corebackend.cpp)
+target_link_libraries(test_corebackend PRIVATE sigmo_backend Qt6::Test)
+add_test(NAME app-corebackend COMMAND test_corebackend)
+set_tests_properties(app-corebackend PROPERTIES TIMEOUT 60)
+
+# One log stream: anonymisation, levels, file size limit.
+add_executable(test_log test_log.cpp)
+target_link_libraries(test_log PRIVATE sigmo_log Qt6::Test)
+add_test(NAME app-log COMMAND test_log)
+set_tests_properties(app-log PROPERTIES TIMEOUT 60)

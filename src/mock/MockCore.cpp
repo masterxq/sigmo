@@ -62,7 +62,7 @@ MockCore::MockCore(StartState start, QObject *parent)
 
 MockCore::~MockCore() = default;
 
-bool MockCore::shutdown()
+bool MockCore::stopCore()
 {
     m_simTimer->stop();
     return true;
@@ -598,7 +598,7 @@ void MockCore::emitUnreadTotal()
 void MockCore::emitNow(const QString &type, QJsonObject payload)
 {
     payload.insert(u"ev"_s, type);
-    Q_EMIT event(type, payload);
+    deliver(payload);
 }
 
 void MockCore::emitLater(int ms, const QString &type, const QJsonObject &payload)
@@ -745,7 +745,7 @@ void MockCore::simulateStep()
 
 // ---------------------------------------------------------------- commands
 
-qint64 MockCore::command(const QJsonObject &c)
+qint64 MockCore::sendCommand(const QJsonObject &c)
 {
     const qint64 id = m_nextCommand++;
     const QString cmd = c.value(u"cmd"_s).toString();
@@ -1192,7 +1192,7 @@ qint64 MockCore::command(const QJsonObject &c)
 
 // ---------------------------------------------------------------- queries
 
-QJsonValue MockCore::query(const QJsonObject &q)
+QJsonValue MockCore::runQuery(const QJsonObject &q)
 {
     const QString name = q.value(u"q"_s).toString();
     if (name == u"account"_s)
@@ -1238,7 +1238,7 @@ QJsonValue MockCore::query(const QJsonObject &q)
         return out;
     }
     if (name == u"search"_s)
-        return m_searchAvailable ? QJsonValue(search(q)) : QJsonValue(QJsonValue::Null);
+        return search(q);
     if (name == u"message"_s) {
         if (auto *m = findMessageById(q.value(u"id"_s).toInteger()))
             return *m;

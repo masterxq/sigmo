@@ -9,7 +9,7 @@
 #include <QDBusServiceWatcher>
 #include <QLoggingCategory>
 
-Q_LOGGING_CATEGORY(lcWakeup, "sigmo.platform.wakeup")
+#include "log/LogCategories.h"
 
 using namespace Qt::StringLiterals;
 

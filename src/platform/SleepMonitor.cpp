@@ -8,7 +8,7 @@
 #include <QDBusServiceWatcher>
 #include <QLoggingCategory>
 
-Q_LOGGING_CATEGORY(lcSleep, "sigmo.platform.sleep")
+#include "log/LogCategories.h"
 
 using namespace Qt::StringLiterals;
 

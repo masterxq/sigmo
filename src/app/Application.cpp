@@ -11,7 +11,7 @@
 #include <malloc.h>
 #endif
 
-Q_LOGGING_CATEGORY(lcApp, "sigmo.app")
+#include "log/LogCategories.h"
 
 using namespace std::chrono_literals;
 
@@ -115,6 +115,20 @@ void Application::onVisibilityChanged()
     } else {
         m_releaseTimer.stop();
     }
+}
+
+void Application::releaseUi()
+{
+    m_releaseTimer.stop();
+    if (!m_engine) {
+        return;
+    }
+    if (m_window) {
+        disconnect(m_window, nullptr, this, nullptr);
+    }
+    m_window = nullptr;
+    m_visible = false;
+    m_engine.reset();
 }
 
 void Application::releaseEngine()

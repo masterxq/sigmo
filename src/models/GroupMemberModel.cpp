@@ -13,7 +13,11 @@ GroupMemberModel::GroupMemberModel(QObject *parent)
 {
     if (auto *api = SigmoApi::instance()) {
         connect(api, &SigmoApi::coreEvent, this, &GroupMemberModel::onEvent);
-        connect(api, &SigmoApi::phoneBookChanged, this, &GroupMemberModel::reload);
+        // Names and pictures only: the rows stay.
+        connect(api, &SigmoApi::contactsChanged, this, [this] {
+            if (!m_rows.isEmpty())
+                Q_EMIT dataChanged(index(0), index(int(m_rows.size()) - 1), {NameRole, AvatarRole, SubtitleRole});
+        });
     }
 }
 
@@ -54,9 +58,8 @@ QVariant GroupMemberModel::data(const QModelIndex &index, int role) const
     case SubtitleRole: {
         if (m.value(QStringLiteral("pending")).toBool())
             return i18n("Invited");
-        const auto c = api ? api->contact(aci) : QVariantMap();
-        const QString number = c.value(QStringLiteral("number")).toString();
-        return number.isEmpty() || !api ? QString() : api->formatPhone(number);
+        const QString number = api ? api->contact(aci).value(QStringLiteral("number")).toString() : QString();
+        return number.isEmpty() ? QString() : api->formatPhone(number);
     }
     }
     return {};
@@ -127,10 +130,7 @@ void GroupMemberModel::reload()
 
 void GroupMemberModel::onEvent(const QString &type, const QJsonObject &p)
 {
-    if (m_group.isEmpty() || (type != QLatin1String("group_updated") && type != QLatin1String("thread_updated")))
-        return;
-    const auto v = p.value(QStringLiteral("thread"));
-    const QString id = v.isObject() ? v.toObject().value(QStringLiteral("id")).toString() : v.toString();
-    if (id == m_group)
+    // Membership changes come as group_updated; thread_updated follows every message and changes no member.
+    if (!m_group.isEmpty() && type == QLatin1String("group_updated") && p.value(QStringLiteral("thread")).toString() == m_group)
         reload();
 }

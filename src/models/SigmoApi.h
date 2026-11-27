@@ -6,20 +6,36 @@
 #include <QHash>
 #include <QImage>
 #include <QJsonObject>
+#include <QMap>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QUrl>
 #include <QVariantMap>
 
 #include "bridge/CoreBackend.h"
+#include "platform/ContactDirectory.h"
+
 class QTimer;
 
-// QML singleton "Sigmo" (module org.sigmo.models): account, connection and unread state, commands of the core
-// as invokables, and small formatting helpers for the pages. Commands return the command id; the outcome
-// arrives as commandFinished(id, ok, error, data).
+// QML singleton "Sigmo" (module org.sigmo.models): the state of the app in one place and the commands of the core
+// as invokables.
+//
+// State: start-up of the core (coreState), account and onboarding, connection and fetching (syncState), the first
+// sync after linking (initialSync), counters, options.
+// Commands: every invokable that talks to the core returns the command id (> 0). Its outcome arrives as
+// commandFinished(id, ok, error, data); every failure also as commandFailed(id, cmd, error, text) with a readable
+// text, unless the page took the id over with claim(id) and shows the error itself. No command fails silently: a
+// core that does not answer in time yields error "timeout", a stopped core "core_stopped". busyCommands lists the
+// commands in flight.
 class SigmoApi : public QObject
 {
     Q_OBJECT
+    // Start-up of the core: "starting", "running", "keyFailed" (the wallet did not hand out the key; retryStart()),
+    // "databaseFailed" (the data does not open with its key; requestDataReset()), "startFailed" (other error, e.g.
+    // storage full; retryStart()). coreError is the reason.
+    Q_PROPERTY(QString coreState READ coreState NOTIFY coreStateChanged)
+    Q_PROPERTY(QString coreError READ coreError NOTIFY coreStateChanged)
     // Account
     Q_PROPERTY(QString accountState READ accountState NOTIFY accountChanged)
     Q_PROPERTY(bool registered READ registered NOTIFY accountChanged)
@@ -27,48 +43,69 @@ class SigmoApi : public QObject
     Q_PROPERTY(QString aci READ aci NOTIFY accountChanged)
     Q_PROPERTY(bool primaryDevice READ primaryDevice NOTIFY accountChanged)
     Q_PROPERTY(int deviceId READ deviceId NOTIFY accountChanged)
+    // The account could not be loaded (core event error, scope "account"); "" if none.
+    Q_PROPERTY(QString accountError READ accountError NOTIFY accountErrorChanged)
     // Onboarding
     Q_PROPERTY(QString provisioningUrl READ provisioningUrl NOTIFY provisioningUrlChanged)
+    // Linking failed or ended without success; "" if none.
+    Q_PROPERTY(QString linkError READ linkError NOTIFY linkErrorChanged)
     Q_PROPERTY(QString registrationStep READ registrationStep NOTIFY registrationChanged)
     Q_PROPERTY(QString registrationMessage READ registrationMessage NOTIFY registrationChanged)
+    // All fields of the last registration event (retry_after, next_sms, next_call, next_verification_attempt,
+    // time_remaining, transport, ...).
+    Q_PROPERTY(QVariantMap registrationInfo READ registrationInfo NOTIFY registrationChanged)
     Q_PROPERTY(qint64 voiceAvailableAt READ voiceAvailableAt NOTIFY registrationChanged)
     Q_PROPERTY(QString captchaToken READ captchaToken WRITE setCaptchaToken NOTIFY captchaTokenChanged)
     Q_PROPERTY(QString captchaUrl READ captchaUrl CONSTANT)
-    // Connection and counters
+    // Connection of the core and the scheduler around it
     Q_PROPERTY(QString connectionState READ connectionState NOTIFY connectionChanged)
     Q_PROPERTY(QString connectionError READ connectionError NOTIFY connectionChanged)
+    // "offline", "connected", "idle", "fetching", "backoff", "suspending", "asleep"
+    Q_PROPERTY(QString syncState READ syncState NOTIFY syncStatusChanged)
+    // The queue of the server is being fetched.
+    Q_PROPERTY(bool syncing READ syncing NOTIFY syncStatusChanged)
+    // ms since epoch, 0 = none
+    Q_PROPERTY(qint64 lastSync READ lastSync NOTIFY syncStatusChanged)
+    Q_PROPERTY(qint64 nextSync READ nextSync NOTIFY syncStatusChanged)
+    Q_PROPERTY(qint64 retryAt READ retryAt NOTIFY syncStatusChanged)
+    // First sync after linking, per kind: {contacts: {state, count, error, at}, groups: {...}, blocked, config, queue,
+    // history}; state "unknown" until the core reports.
+    Q_PROPERTY(QVariantMap initialSync READ initialSync NOTIFY initialSyncChanged)
+    // Commands in flight (names, once per running command).
+    Q_PROPERTY(QStringList busyCommands READ busyCommands NOTIFY busyChanged)
+    // Counters, profile, options
     Q_PROPERTY(int unreadTotal READ unreadTotal NOTIFY unreadTotalChanged)
     // Own profile {given_name, family_name, about, avatar, number, username} plus "name" (display name)
     Q_PROPERTY(QVariantMap profile READ profile NOTIFY profileChanged)
-    // Platform settings object (owned by the platform track); null when not provided.
+    // Settings object (UiSettings); null when not provided.
     Q_PROPERTY(QObject *settings READ settings NOTIFY settingsChanged)
-    // Thread currently shown in the window ("" if none). Written by the UI, read by the platform side to
-    // suppress notifications for the visible chat.
+    // Thread currently shown in the window ("" if none). Written by the UI; its messages raise no notifications.
     Q_PROPERTY(QString activeThread READ activeThread WRITE setActiveThread NOTIFY activeThreadChanged)
-    // Whether the main window is visible and active. Written by the app.
+    // Whether the main window is visible and active. Written by the UI.
     Q_PROPERTY(bool windowActive READ windowActive WRITE setWindowActive NOTIFY windowActiveChanged)
-    // Account options {read_receipts, typing_indicators, link_previews} (query "options", event "options").
+    // Account options {read_receipts, typing_indicators, link_previews, auto_download_max_bytes}.
     Q_PROPERTY(QVariantMap options READ options NOTIFY optionsChanged)
     // Token of an open captcha challenge for sending ("" if none); messages stay pending until it is solved.
     Q_PROPERTY(QString sendCaptchaToken READ sendCaptchaToken NOTIFY sendCaptchaChanged)
     Q_PROPERTY(QString sendCaptchaUrl READ sendCaptchaUrl CONSTANT)
-    // Last error opening the databases (errorOccurred with scope "database"); "" if none. Kept so a window
-    // opened later can still offer to start over.
-    Q_PROPERTY(QString databaseError READ databaseError NOTIFY databaseErrorChanged)
-    // Last error reading the database key from the wallet (errorOccurred with scope "keychain"); "" if none. The
-    // data is intact; retryKey() asks the wallet again.
-    Q_PROPERTY(QString keyError READ keyError NOTIFY keyErrorChanged)
     // File for the UI's own settings (QtCore Settings in Main.qml); empty means Qt's default location.
     Q_PROPERTY(QUrl uiSettingsLocation READ uiSettingsLocation NOTIFY uiSettingsLocationChanged)
-    // A phone book is attached and enabled (it has entries or is still loading).
+    // A phone book is attached and enabled.
     Q_PROPERTY(bool phoneBookActive READ phoneBookActive NOTIFY phoneBookChanged)
 
 public:
-    explicit SigmoApi(CoreBackend *core, QObject *parent = nullptr);
+    // contacts may be null: the API then keeps a directory of its own (without phone book).
+    explicit SigmoApi(CoreBackend *core, ContactDirectory *contacts = nullptr, QObject *parent = nullptr);
     ~SigmoApi() override;
 
     static SigmoApi *instance();
     CoreBackend *core() const { return m_core; }
+    ContactDirectory *contacts() const { return m_contacts; }
+
+    QString coreState() const { return m_coreState; }
+    QString coreError() const { return m_coreError; }
+    // Set by the app from the start-up of the core.
+    void setCoreState(const QString &state, const QString &error = {});
 
     QString accountState() const { return m_accountState; }
     bool registered() const { return m_accountState == QLatin1String("registered"); }
@@ -76,15 +113,27 @@ public:
     QString aci() const { return m_aci; }
     bool primaryDevice() const { return m_primary; }
     int deviceId() const { return m_deviceId; }
+    QString accountError() const { return m_accountError; }
     QString provisioningUrl() const { return m_provisioningUrl; }
+    QString linkError() const { return m_linkError; }
     QString registrationStep() const { return m_registrationStep; }
     QString registrationMessage() const { return m_registrationMessage; }
+    QVariantMap registrationInfo() const { return m_registrationInfo; }
     qint64 voiceAvailableAt() const { return m_voiceAvailableAt; }
     QString captchaToken() const { return m_captchaToken; }
     void setCaptchaToken(const QString &token);
     QString captchaUrl() const;
     QString connectionState() const { return m_connectionState; }
     QString connectionError() const { return m_connectionError; }
+    QString syncState() const { return m_syncState; }
+    bool syncing() const { return m_syncing; }
+    qint64 lastSync() const { return m_lastSync; }
+    qint64 nextSync() const { return m_nextSync; }
+    qint64 retryAt() const { return m_retryAt; }
+    // Set by the app from the scheduler.
+    void setSyncStatus(const QString &state, bool syncing, qint64 lastSync, qint64 nextSync, qint64 retryAt);
+    QVariantMap initialSync() const { return m_initialSync; }
+    QStringList busyCommands() const;
     int unreadTotal() const { return m_unreadTotal; }
     QVariantMap profile() const { return m_profile; }
     QObject *settings() const { return m_settings; }
@@ -96,22 +145,26 @@ public:
     QVariantMap options() const { return m_options; }
     QString sendCaptchaToken() const { return m_sendCaptchaToken; }
     QString sendCaptchaUrl() const;
-    QString databaseError() const { return m_databaseError; }
-    QString keyError() const { return m_keyError; }
     QUrl uiSettingsLocation() const { return m_uiSettingsLocation; }
     void setUiSettingsLocation(const QUrl &location);
-
-    // Phone book (platform AddressBook, used through its invokables nameFor/hasPhoto/photoImage/entryList, its
-    // "enabled" property and its changed() signal). Ownership stays with the caller.
-    void setAddressBook(QObject *book);
-    QObject *addressBook() const { return m_addressBook; }
     bool phoneBookActive() const;
-    // [{name, number, uri}] sorted by name; empty when no phone book is active.
-    QVariantList phoneBookEntries() const;
-    QImage phoneBookImage(const QString &e164) const;
+
+    // Command results
+    // The page shows the outcome of this command itself: no commandFailed for it.
+    Q_INVOKABLE void claim(qint64 id);
+    Q_INVOKABLE bool isBusy(const QString &cmd) const;
+    // Readable text for a failed command ("Sending failed: no connection").
+    Q_INVOKABLE QString errorText(const QString &cmd, const QString &error) const;
+
+    // Start-up
+    // After keyFailed or startFailed: read the key and start the core again.
+    Q_INVOKABLE void retryStart();
+    // After databaseFailed: keep the old data aside and start with empty data.
+    Q_INVOKABLE void requestDataReset();
 
     // Account and onboarding
     Q_INVOKABLE qint64 linkSecondary(const QString &deviceName);
+    Q_INVOKABLE qint64 cancelLinking();
     Q_INVOKABLE qint64 registerPrimary(const QString &phone, const QString &captcha, const QString &transport);
     Q_INVOKABLE qint64 confirmCode(const QString &code, const QString &pin = QString());
     Q_INVOKABLE qint64 setPin(const QString &pin);
@@ -119,6 +172,10 @@ public:
     Q_INVOKABLE qint64 requestDevices();
     Q_INVOKABLE qint64 unlinkDevice(int deviceId);
     Q_INVOKABLE void resetRegistration();
+    // what: contacts, groups, blocked, config
+    Q_INVOKABLE qint64 requestSync(const QString &what);
+    // Fetch messages now (scheduler).
+    Q_INVOKABLE void fetchNow();
 
     // Messages
     Q_INVOKABLE qint64 sendMessage(const QString &thread, const QString &body, const QVariantMap &quote = {},
@@ -129,7 +186,7 @@ public:
     Q_INVOKABLE qint64 deleteMessage(const QString &thread, const QString &targetAuthor, qint64 targetTs,
                                      bool forEveryone);
     Q_INVOKABLE qint64 markRead(const QString &thread, qint64 upToTs);
-    Q_INVOKABLE void sendTyping(const QString &thread, bool started);
+    Q_INVOKABLE qint64 sendTyping(const QString &thread, bool started);
     Q_INVOKABLE qint64 setDraft(const QString &thread, const QString &text);
     Q_INVOKABLE qint64 downloadAttachment(qint64 messageId, int index);
 
@@ -141,9 +198,6 @@ public:
     Q_INVOKABLE qint64 setBlocked(const QString &thread, bool blocked);
     // Disappearing messages: seconds, 0 = off (command thread_set_expiry).
     Q_INVOKABLE qint64 setExpiry(const QString &thread, int seconds);
-    // Current timer of a thread in seconds: thread.expire_timer if the core sends it, otherwise derived from the
-    // newest messages (last expire_timer system message, or expires_in of the newest message).
-    Q_INVOKABLE int expireTimer(const QString &thread) const;
 
     // Groups
     Q_INVOKABLE qint64 createGroup(const QString &title, const QStringList &members, const QString &avatar = {});
@@ -151,48 +205,45 @@ public:
     Q_INVOKABLE qint64 updateGroup(const QString &group, const QVariantMap &changes);
     Q_INVOKABLE qint64 addGroupMembers(const QString &group, const QStringList &members);
     Q_INVOKABLE qint64 removeGroupMember(const QString &group, const QString &member);
-    Q_INVOKABLE qint64 leaveGroup(const QString &group);
+    // newAdmin: ACI of the member who becomes admin when the last admin leaves.
+    Q_INVOKABLE qint64 leaveGroup(const QString &group, const QString &newAdmin = {});
 
     // Profile and contacts
     // changes: any of given_name, family_name, about, avatar ("" removes the avatar)
     Q_INVOKABLE qint64 setProfile(const QVariantMap &changes);
-    // phone number (E.164, digits) or username; the result data carries {aci, name}
+    // phone number (any format, completed with the default calling code) or username; result data {aci, name}
     Q_INVOKABLE qint64 lookupContact(const QString &phoneOrUsername);
     Q_INVOKABLE qint64 setVerified(const QString &aci, bool verified);
-    // changes: any of read_receipts, typing_indicators, link_previews (bool)
+    // changes: any of read_receipts, typing_indicators, link_previews (bool), auto_download_max_bytes (number)
     Q_INVOKABLE qint64 setOptions(const QVariantMap &changes);
     // Solves the open send challenge with a "signalcaptcha://…" link or a bare token.
     Q_INVOKABLE qint64 submitCaptcha(const QString &captcha);
-    // Start over after a database error: emits dataResetRequested() (the app keeps the old data aside and
-    // restarts the core) and clears databaseError.
-    Q_INVOKABLE void requestDataReset();
-    // Try reading the database key again after a wallet error: emits keyRetryRequested() and clears keyError.
-    Q_INVOKABLE void retryKey();
 
     // Queries
+    // Thread object with title and avatar resolved (see ContactDirectory) and "muted" (bool, now).
     Q_INVOKABLE QVariantMap thread(const QString &thread) const;
     Q_INVOKABLE QVariantMap group(const QString &group) const;
     Q_INVOKABLE QVariantMap identity(const QString &aci) const;
+    // {aci, name, number, username, avatar, blocked} as the core has it; empty when unknown.
     Q_INVOKABLE QVariantMap contact(const QString &aci) const;
+    // {db_bytes, attachments_bytes, avatars_bytes}
+    Q_INVOKABLE QVariantMap storageUsage() const;
     Q_INVOKABLE QString threadForContact(const QString &aci) const;
     Q_INVOKABLE QString aciOfThread(const QString &thread) const;
+    // "You" for the own ACI, else contactName().
     Q_INVOKABLE QString displayName(const QString &aci) const;
-    // Name for a contact: phone book name, then the core's name (unless it is only the ACI), then the phone
-    // number, then "Unknown". coreName is what the core delivered (thread title, author_name, ...).
+    // Phone book name, then the core's name (unless only an ACI), number, user name, "Unknown".
     Q_INVOKABLE QString contactName(const QString &aci, const QString &coreName = {}) const;
-    // Picture for a contact: the Signal profile picture (coreAvatar) first, the phone book photo as fallback.
-    // Returns a local path or an image:// URL; empty for none.
+    // Signal picture first, phone book photo as fallback; a local path or an image:// URL; empty for none.
     Q_INVOKABLE QString contactAvatar(const QString &aci, const QString &coreAvatar = {}) const;
     Q_INVOKABLE QString phoneBookName(const QString &e164) const;
     // "image://sigmo-phonebook/<e164>/<generation>" if the phone book has a photo for the number, else "".
     Q_INVOKABLE QString phoneBookPhoto(const QString &e164) const;
-    // Thread object with title and avatar resolved as above (contacts only; groups unchanged).
+    // Thread object with title, avatar and "muted" resolved.
     QVariantMap resolveThread(QVariantMap thread) const;
-    // Turns a MIME type the core sends instead of text (last_snippet, notify.body) into a readable label
-    // ("📷 Photo"); other text is returned unchanged.
+    static bool isMuted(const QVariantMap &thread);
+    // Turns a MIME type the core sends instead of text (last_snippet, notify.body) into a readable label.
     Q_INVOKABLE QString formatSnippet(const QString &snippet) const;
-    static bool looksLikeUuid(const QString &s);
-    static bool looksLikeMimeType(const QString &s);
     Q_INVOKABLE QStringList typingNames(const QString &thread) const;
 
     // Helpers
@@ -210,8 +261,9 @@ public:
     Q_INVOKABLE QString formatPhone(const QString &e164) const;
     // [{name, code ("+49"), iso ("DE")}], sorted by name; the entry for the system locale comes first.
     Q_INVOKABLE QVariantList countryCodes() const;
+    // Calling code for numbers typed without one: setting, else the own number's, else the locale's.
     Q_INVOKABLE QString defaultCountryCode() const;
-    // Joins country code and national number into E.164 (strips spaces, leading zero of the national part).
+    // E.164 from a number typed in any format; "" when it is not a plausible number.
     Q_INVOKABLE QString toE164(const QString &countryCode, const QString &number) const;
     Q_INVOKABLE QString localPath(const QUrl &url) const;
     Q_INVOKABLE QUrl fileUrl(const QString &path) const;
@@ -221,21 +273,26 @@ public:
 public Q_SLOTS:
     // Asks the UI to show this thread (e.g. from a notification).
     void openThread(const QString &thread);
-    // Opens the thread (if needed) and puts the cursor into its message field, e.g. for "Reply" in a
-    // notification.
+    // Opens the thread (if needed) and puts the cursor into its message field, e.g. for "Reply" in a notification.
     void focusComposer(const QString &thread);
     // Accepts "signalcaptcha://<token>" (from a URL handler) or a bare token. With an open send challenge on a
     // registered account it is submitted there (submit_captcha), otherwise it fills the registration captcha.
     void handleCaptchaUrl(const QString &url);
-    // Reloads account state and profile from the core.
+    // Reloads account state, profile, options, counters and the sync state from the core.
     void refresh();
 
 Q_SIGNALS:
+    void coreStateChanged();
     void accountChanged();
+    void accountErrorChanged();
     void provisioningUrlChanged();
+    void linkErrorChanged();
     void registrationChanged();
     void captchaTokenChanged();
     void connectionChanged();
+    void syncStatusChanged();
+    void initialSyncChanged();
+    void busyChanged();
     void unreadTotalChanged();
     void profileChanged();
     void settingsChanged();
@@ -243,70 +300,88 @@ Q_SIGNALS:
     void windowActiveChanged();
     void optionsChanged();
     void sendCaptchaChanged();
-    void databaseErrorChanged();
     void uiSettingsLocationChanged();
-    // The user asked to start over after a database error.
+    void contactsChanged();
+    // Phone book attached, enabled/disabled or its contents changed: names and pictures may differ.
+    void phoneBookChanged();
+    // Requests to the app.
+    void retryStartRequested();
     void dataResetRequested();
-    void keyErrorChanged();
-    // The user asked to read the database key again.
-    void keyRetryRequested();
+    void fetchRequested();
     // A send challenge was solved (ok) or rejected (error); the dialog closes or shows the error.
     void captchaSubmitted(bool ok, const QString &error);
 
     void commandFinished(qint64 id, bool ok, const QString &error, const QVariantMap &data);
+    void commandFailed(qint64 id, const QString &cmd, const QString &error, const QString &text);
     void openThreadRequested(const QString &thread);
     void composerFocusRequested(const QString &thread);
     void callIncoming(const QString &thread, bool video);
+    // Core event "error" (scope "account", "send", ...).
     void errorOccurred(const QString &scope, const QString &message);
     void identityChanged(const QString &aci);
     void typingChanged(const QString &thread);
-    void contactsChanged();
-    // Phone book attached, enabled/disabled or its contents changed: names and pictures may differ.
-    void phoneBookChanged();
 
     // Raw core events for the models.
     void coreEvent(const QString &type, const QJsonObject &payload);
-
-private Q_SLOTS:
-    void onPhoneBookChanged();
 
 private:
     qint64 run(const QString &cmd, QJsonObject fields = {});
     QJsonValue ask(const QString &q, QJsonObject fields = {}) const;
     void onEvent(const QString &type, const QJsonObject &payload);
+    void onResult(const QJsonObject &result);
     void applyAccount(const QJsonObject &o);
     void applyProfile(const QJsonObject &o);
-    void loadContacts();
+    void applySyncEntry(const QString &what, const QVariantMap &entry);
+    void setProvisioningUrl(const QString &url);
+    void setLinkError(const QString &error);
     void expireTyping();
+    void watchMute(const QJsonObject &thread);
+    void onMuteTimer();
 
     QPointer<CoreBackend> m_core;
+    QPointer<ContactDirectory> m_contacts;
     QPointer<QObject> m_settings;
-    QPointer<QObject> m_addressBook;
-    int m_phoneBookGeneration = 0;
+    // The app reports "starting" while it brings the core up; a backend given ready (MockCore, tests) runs.
+    QString m_coreState = QStringLiteral("running");
+    QString m_coreError;
     QString m_accountState = QStringLiteral("unregistered");
     QString m_number;
     QString m_aci;
     bool m_primary = false;
     int m_deviceId = 0;
+    QString m_accountError;
     QString m_provisioningUrl;
+    QString m_linkError;
     QString m_registrationStep;
     QString m_registrationMessage;
+    QVariantMap m_registrationInfo;
     qint64 m_voiceAvailableAt = 0;
     QString m_captchaToken;
     QString m_connectionState = QStringLiteral("offline");
     QString m_connectionError;
+    QString m_syncState = QStringLiteral("idle");
+    bool m_syncing = false;
+    qint64 m_lastSync = 0;
+    qint64 m_nextSync = 0;
+    qint64 m_retryAt = 0;
+    QVariantMap m_initialSync;
     int m_unreadTotal = 0;
     QVariantMap m_profile;
     QVariantMap m_options;
     QString m_sendCaptchaToken;
     qint64 m_captchaCommand = -1;
-    QString m_databaseError;
-    QString m_keyError;
     QUrl m_uiSettingsLocation;
     QString m_activeThread;
     bool m_windowActive = false;
-    QHash<QString, QVariantMap> m_contacts;
+    // Commands sent from here, and those whose failure the page shows itself.
+    QHash<qint64, QString> m_own;
+    QSet<qint64> m_claimed;
+    // A registration event arrived since the last register_primary/confirm_code was sent.
+    bool m_registrationAnswered = false;
     // thread -> author -> expiry
     QHash<QString, QHash<QString, QDateTime>> m_typing;
     QTimer *m_typingTimer = nullptr;
+    // End of temporary mutes: ms -> threads
+    QMap<qint64, QSet<QString>> m_muteEnds;
+    QTimer *m_muteTimer = nullptr;
 };

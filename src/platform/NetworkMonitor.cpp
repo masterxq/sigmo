@@ -7,7 +7,7 @@
 #include <QLoggingCategory>
 #include <QNetworkInformation>
 
-Q_LOGGING_CATEGORY(lcNetwork, "sigmo.platform.network")
+#include "log/LogCategories.h"
 
 using namespace Qt::StringLiterals;
 

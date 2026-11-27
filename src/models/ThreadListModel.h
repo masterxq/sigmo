@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QSet>
 #include <QJsonObject>
 #include <QQmlParserStatus>
 #include <QVariantMap>
@@ -57,7 +58,7 @@ public:
     QString filterText() const { return m_filter; }
     void setFilterText(const QString &text);
     int count() const { return int(m_rows.size()); }
-    int otherCount() const { return m_otherCount; }
+    int otherCount() const { return int(m_otherIds.size()); }
 
     Q_INVOKABLE void reload();
     Q_INVOKABLE int indexOf(const QString &threadId) const;
@@ -74,10 +75,11 @@ private:
     bool accepts(const QVariantMap &t) const;
     void upsert(const QVariantMap &t);
     void removeThread(const QString &id);
-    void updateOtherCount();
+    void noteOther(const QString &id, bool inOther);
 
     QList<QVariantMap> m_rows;
     bool m_archived = false;
     QString m_filter;
-    int m_otherCount = 0;
+    // Threads of the other list (archived when this one is not, and the other way round).
+    QSet<QString> m_otherIds;
 };

@@ -2,6 +2,10 @@
 #include "SigmoApi.h"
 
 #include "bridge/CoreBackend.h"
+#include "log/LogCategories.h"
+#include "platform/ContactDirectory.h"
+#include "platform/MessageText.h"
+#include "platform/PhoneNumbers.h"
 
 #include <KLocalizedString>
 
@@ -12,11 +16,14 @@
 #include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
+#include <QUuid>
 
 namespace
 {
 SigmoApi *s_instance = nullptr;
 constexpr int TypingTimeoutMs = 15000;
+const QStringList SyncKinds{QStringLiteral("contacts"), QStringLiteral("groups"), QStringLiteral("blocked"),
+                            QStringLiteral("config"), QStringLiteral("queue")};
 
 QJsonArray toArray(const QStringList &list)
 {
@@ -25,30 +32,38 @@ QJsonArray toArray(const QStringList &list)
         a.append(s);
     return a;
 }
+
+// Commands whose failures their pages show as part of their own state.
+bool showsOwnErrors(const QString &cmd)
+{
+    return cmd == QLatin1String("register_primary") || cmd == QLatin1String("confirm_code")
+        || cmd == QLatin1String("link_secondary") || cmd == QLatin1String("submit_captcha")
+        || cmd == QLatin1String("typing") || cmd == QLatin1String("set_draft");
+}
 }
 
-SigmoApi::SigmoApi(CoreBackend *core, QObject *parent)
+SigmoApi::SigmoApi(CoreBackend *core, ContactDirectory *contacts, QObject *parent)
     : QObject(parent)
     , m_core(core)
+    , m_contacts(contacts ? contacts : new ContactDirectory(core, nullptr, this))
 {
     s_instance = this;
     m_typingTimer = new QTimer(this);
     m_typingTimer->setInterval(1000);
     connect(m_typingTimer, &QTimer::timeout, this, &SigmoApi::expireTyping);
-    if (m_core)
+    m_muteTimer = new QTimer(this);
+    m_muteTimer->setSingleShot(true);
+    connect(m_muteTimer, &QTimer::timeout, this, &SigmoApi::onMuteTimer);
+    for (const QString &what : SyncKinds)
+        m_initialSync.insert(what, QVariantMap{{QStringLiteral("state"), QStringLiteral("unknown")}});
+    m_initialSync.insert(QStringLiteral("history"), QStringLiteral("unsupported"));
+    if (m_core) {
         connect(m_core, &CoreBackend::event, this, &SigmoApi::onEvent);
-    // The app reports start-up failures through errorOccurred: "database" (the databases do not open with their
-    // key) and "keychain" (the key could not be read from the wallet).
-    connect(this, &SigmoApi::errorOccurred, this, [this](const QString &scope, const QString &message) {
-        const QString text = message.isEmpty() ? QStringLiteral("?") : message;
-        if (scope == QLatin1String("database") && text != m_databaseError) {
-            m_databaseError = text;
-            Q_EMIT databaseErrorChanged();
-        } else if (scope == QLatin1String("keychain") && text != m_keyError) {
-            m_keyError = text;
-            Q_EMIT keyErrorChanged();
-        }
-    });
+        connect(m_core, &CoreBackend::busyCommandsChanged, this, &SigmoApi::busyChanged);
+    }
+    // One signal for the models (contactsChanged); phoneBookChanged notifies the property only.
+    connect(m_contacts, &ContactDirectory::changed, this, &SigmoApi::contactsChanged);
+    connect(m_contacts, &ContactDirectory::changed, this, &SigmoApi::phoneBookChanged);
     refresh();
 }
 
@@ -63,26 +78,60 @@ SigmoApi *SigmoApi::instance()
     return s_instance;
 }
 
+void SigmoApi::setCoreState(const QString &state, const QString &error)
+{
+    if (state == m_coreState && error == m_coreError)
+        return;
+    qCInfo(lcUi) << "core state" << state;
+    m_coreState = state;
+    m_coreError = error;
+    Q_EMIT coreStateChanged();
+}
+
+void SigmoApi::setSyncStatus(const QString &state, bool syncing, qint64 lastSync, qint64 nextSync, qint64 retryAt)
+{
+    if (state == m_syncState && syncing == m_syncing && lastSync == m_lastSync && nextSync == m_nextSync && retryAt == m_retryAt)
+        return;
+    m_syncState = state;
+    m_syncing = syncing;
+    m_lastSync = lastSync;
+    m_nextSync = nextSync;
+    m_retryAt = retryAt;
+    Q_EMIT syncStatusChanged();
+}
+
 void SigmoApi::refresh()
 {
     if (!m_core)
         return;
     applyAccount(ask(QStringLiteral("account")).toObject());
-    if (registered()) {
-        applyProfile(ask(QStringLiteral("profile")).toObject());
-        const QJsonValue opts = ask(QStringLiteral("options"));
-        if (opts.isObject() && !opts.toObject().contains(QStringLiteral("error"))) {
-            m_options = opts.toObject().toVariantMap();
-            Q_EMIT optionsChanged();
-        }
-        loadContacts();
-        // The core counts unmuted threads, archived ones included; the event unread_total keeps it current.
-        const QJsonValue v = ask(QStringLiteral("unread_total"));
-        const int total = v.isDouble() ? v.toInt() : m_unreadTotal;
-        if (total != m_unreadTotal) {
-            m_unreadTotal = total;
-            Q_EMIT unreadTotalChanged();
-        }
+    if (!registered())
+        return;
+    applyProfile(ask(QStringLiteral("profile")).toObject());
+    const QJsonValue opts = ask(QStringLiteral("options"));
+    if (opts.isObject()) {
+        m_options = opts.toObject().toVariantMap();
+        Q_EMIT optionsChanged();
+    }
+    // The core counts unmuted threads, archived ones included; the event unread_total keeps it current.
+    const QJsonValue v = ask(QStringLiteral("unread_total"));
+    if (v.isDouble() && v.toInt() != m_unreadTotal) {
+        m_unreadTotal = v.toInt();
+        Q_EMIT unreadTotalChanged();
+    }
+    const QJsonObject sync = ask(QStringLiteral("sync_state")).toObject();
+    for (auto it = sync.begin(); it != sync.end(); ++it) {
+        if (it->isObject())
+            applySyncEntry(it.key(), it->toObject().toVariantMap());
+        else
+            m_initialSync.insert(it.key(), it->toVariant());
+    }
+    if (!sync.isEmpty())
+        Q_EMIT initialSyncChanged();
+    // Temporary mutes end without an event from the core.
+    for (const bool archived : {false, true}) {
+        for (const QJsonValue &t : ask(QStringLiteral("threads"), {{QStringLiteral("archived"), archived}}).toArray())
+            watchMute(t.toObject());
     }
 }
 
@@ -91,7 +140,9 @@ qint64 SigmoApi::run(const QString &cmd, QJsonObject fields)
     if (!m_core)
         return -1;
     fields.insert(QStringLiteral("cmd"), cmd);
-    return m_core->command(fields);
+    const qint64 id = m_core->command(fields);
+    m_own.insert(id, cmd);
+    return id;
 }
 
 QJsonValue SigmoApi::ask(const QString &q, QJsonObject fields) const
@@ -102,41 +153,166 @@ QJsonValue SigmoApi::ask(const QString &q, QJsonObject fields) const
     return m_core->query(fields);
 }
 
+QStringList SigmoApi::busyCommands() const
+{
+    return m_core ? m_core->busyCommands() : QStringList();
+}
+
+bool SigmoApi::isBusy(const QString &cmd) const
+{
+    return busyCommands().contains(cmd);
+}
+
+void SigmoApi::claim(qint64 id)
+{
+    if (m_own.contains(id))
+        m_claimed.insert(id);
+}
+
+void SigmoApi::onResult(const QJsonObject &p)
+{
+    const qint64 id = p.value(QStringLiteral("id")).toInteger();
+    if (!m_own.contains(id))
+        return; // sent by the platform side (scheduler, notifications); logged by CoreBackend
+    const QString cmd = m_own.take(id);
+    const bool claimed = m_claimed.remove(id);
+    const bool ok = p.value(QStringLiteral("ok")).toBool();
+    const QString error = p.value(QStringLiteral("error")).toString();
+
+    if (id == m_captchaCommand) {
+        m_captchaCommand = -1;
+        if (ok && !m_sendCaptchaToken.isEmpty()) {
+            m_sendCaptchaToken.clear();
+            Q_EMIT sendCaptchaChanged();
+        }
+        Q_EMIT captchaSubmitted(ok, error);
+    }
+    if (!ok && (cmd == QLatin1String("register_primary") || cmd == QLatin1String("confirm_code")) && !m_registrationAnswered) {
+        // Failures before the server was reached (no network, invalid number, no core) come only as result.
+        m_registrationStep = QStringLiteral("failed");
+        m_registrationMessage = errorText(cmd, error);
+        m_registrationInfo = QVariantMap{{QStringLiteral("step"), m_registrationStep}, {QStringLiteral("message"), error}};
+        Q_EMIT registrationChanged();
+    }
+    if (cmd == QLatin1String("link_secondary")) {
+        setProvisioningUrl({});
+        // Cancelled by the user: no error to show.
+        setLinkError(ok || error == QLatin1String("cancelled") ? QString() : errorText(cmd, error));
+    }
+
+    Q_EMIT commandFinished(id, ok, error, p.value(QStringLiteral("data")).toObject().toVariantMap());
+    if (!ok && !claimed && !showsOwnErrors(cmd)) {
+        qCInfo(lcUi) << "command failed:" << cmd << error;
+        Q_EMIT commandFailed(id, cmd, error, errorText(cmd, error));
+    }
+}
+
+QString SigmoApi::errorText(const QString &cmd, const QString &error) const
+{
+    const QString code = error.section(QLatin1Char(':'), 0, 0).trimmed();
+    QString reason;
+    if (code == QLatin1String("core_stopped"))
+        reason = i18nc("@info command failed", "Sigmo cannot open its messages right now");
+    else if (code == QLatin1String("timeout"))
+        reason = i18nc("@info command failed", "no answer in time");
+    else if (code == QLatin1String("not_registered"))
+        reason = i18nc("@info command failed", "this device is not linked");
+    else if (code == QLatin1String("rate_limited"))
+        reason = i18nc("@info command failed", "too many attempts, please wait a while");
+    else if (code == QLatin1String("edit_window_expired"))
+        reason = i18nc("@info command failed", "messages can only be changed for 24 hours");
+    else if (code == QLatin1String("forbidden"))
+        reason = i18nc("@info command failed", "you are not allowed to do this");
+    else if (code == QLatin1String("not_member"))
+        reason = i18nc("@info command failed", "you are not a member of this group");
+    else if (code == QLatin1String("last_admin"))
+        reason = i18nc("@info command failed", "choose a new admin first");
+    else if (code == QLatin1String("not_found") || code == QLatin1String("message not found"))
+        reason = i18nc("@info command failed", "not found");
+    else if (code == QLatin1String("invalid_phone") || code == QLatin1String("invalid phone number"))
+        reason = i18nc("@info command failed", "the phone number is not valid");
+    else if (code == QLatin1String("not_supported"))
+        reason = i18nc("@info command failed", "not supported yet");
+    else if (code == QLatin1String("wrong_code") || code == QLatin1String("wrong code"))
+        reason = i18nc("@info command failed", "the code is wrong");
+    else if (code == QLatin1String("registration_lock"))
+        reason = i18nc("@info command failed", "the number is protected by a Signal PIN");
+    else if (code == QLatin1String("session_expired") || code == QLatin1String("no_registration_session"))
+        reason = i18nc("@info command failed", "the verification expired, please start again");
+    else if (code == QLatin1String("already_registered"))
+        reason = i18nc("@info command failed", "this device is already set up");
+    else if (code == QLatin1String("conflict"))
+        reason = i18nc("@info command failed", "changed meanwhile, please try again");
+    else if (code == QLatin1String("rejected"))
+        reason = i18nc("@info command failed", "the server refused it");
+    else if (code == QLatin1String("unknown_command"))
+        reason = i18nc("@info command failed", "not available in this version");
+    else
+        reason = error;
+
+    QString action;
+    if (cmd == QLatin1String("send"))
+        action = i18nc("@info failed action", "Sending failed");
+    else if (cmd == QLatin1String("react"))
+        action = i18nc("@info failed action", "Reaction failed");
+    else if (cmd == QLatin1String("edit"))
+        action = i18nc("@info failed action", "Editing failed");
+    else if (cmd == QLatin1String("delete"))
+        action = i18nc("@info failed action", "Deleting failed");
+    else if (cmd == QLatin1String("attachment_download"))
+        action = i18nc("@info failed action", "Download failed");
+    else if (cmd.startsWith(QLatin1String("group_")))
+        action = i18nc("@info failed action", "Changing the group failed");
+    else if (cmd.startsWith(QLatin1String("thread_")) || cmd == QLatin1String("block"))
+        action = i18nc("@info failed action", "Changing the chat failed");
+    else if (cmd == QLatin1String("profile_set"))
+        action = i18nc("@info failed action", "Saving the profile failed");
+    else if (cmd == QLatin1String("set_options"))
+        action = i18nc("@info failed action", "Saving the setting failed");
+    else if (cmd == QLatin1String("contact_lookup"))
+        action = i18nc("@info failed action", "Search failed");
+    else if (cmd == QLatin1String("link_secondary"))
+        action = i18nc("@info failed action", "Linking failed");
+    else if (cmd == QLatin1String("register_primary") || cmd == QLatin1String("confirm_code"))
+        action = i18nc("@info failed action", "Registration failed");
+    else
+        action = i18nc("@info failed action", "Action failed");
+    return i18nc("@info failed action: reason", "%1: %2", action, reason);
+}
+
 void SigmoApi::onEvent(const QString &type, const QJsonObject &p)
 {
     if (type == QLatin1String("result")) {
-        const qint64 id = p.value(QStringLiteral("id")).toInteger();
-        if (id == m_captchaCommand) {
-            m_captchaCommand = -1;
-            const bool ok = p.value(QStringLiteral("ok")).toBool();
-            if (ok && !m_sendCaptchaToken.isEmpty()) {
-                m_sendCaptchaToken.clear();
-                Q_EMIT sendCaptchaChanged();
-            }
-            Q_EMIT captchaSubmitted(ok, p.value(QStringLiteral("error")).toString());
-        }
-        Q_EMIT commandFinished(p.value(QStringLiteral("id")).toInteger(), p.value(QStringLiteral("ok")).toBool(),
-                               p.value(QStringLiteral("error")).toString(),
-                               p.value(QStringLiteral("data")).toObject().toVariantMap());
+        onResult(p);
     } else if (type == QLatin1String("account_state")) {
         const bool wasRegistered = registered();
         applyAccount(p);
+        if (m_accountState != QLatin1String("linking"))
+            setProvisioningUrl({});
         if (registered() && !wasRegistered) {
-            m_provisioningUrl.clear();
             m_registrationStep.clear();
-            Q_EMIT provisioningUrlChanged();
+            m_registrationInfo.clear();
+            setLinkError({});
+            if (!m_accountError.isEmpty()) {
+                m_accountError.clear();
+                Q_EMIT accountErrorChanged();
+            }
             Q_EMIT registrationChanged();
             refresh();
         }
     } else if (type == QLatin1String("provisioning_url")) {
-        m_provisioningUrl = p.value(QStringLiteral("url")).toString();
-        Q_EMIT provisioningUrlChanged();
+        setLinkError({});
+        setProvisioningUrl(p.value(QStringLiteral("url")).toString());
     } else if (type == QLatin1String("registration")) {
+        m_registrationAnswered = true;
+        m_registrationInfo = p.toVariantMap();
+        m_registrationInfo.remove(QStringLiteral("ev"));
         m_registrationStep = p.value(QStringLiteral("step")).toString();
         m_registrationMessage = p.value(QStringLiteral("message")).toString();
         if (m_registrationStep == QLatin1String("voice_available"))
             m_voiceAvailableAt =
                 QDateTime::currentMSecsSinceEpoch() + p.value(QStringLiteral("in_seconds")).toInteger() * 1000;
+        qCInfo(lcUi) << "registration step" << m_registrationStep;
         Q_EMIT registrationChanged();
     } else if (type == QLatin1String("connection")) {
         m_connectionState = p.value(QStringLiteral("state")).toString();
@@ -172,8 +348,8 @@ void SigmoApi::onEvent(const QString &type, const QJsonObject &p)
                 m_typing.remove(thread);
             Q_EMIT typingChanged(thread);
         }
-        if (!author.isEmpty() && !m_contacts.contains(author) && author != m_aci)
-            loadContacts();
+    } else if (type == QLatin1String("thread_updated")) {
+        watchMute(p.value(QStringLiteral("thread")).toObject());
     } else if (type == QLatin1String("options")) {
         QVariantMap o = p.toVariantMap();
         o.remove(QStringLiteral("ev"));
@@ -187,20 +363,32 @@ void SigmoApi::onEvent(const QString &type, const QJsonObject &p)
                 m_sendCaptchaToken = QStringLiteral("-");
             Q_EMIT sendCaptchaChanged();
         }
+    } else if (type == QLatin1String("sync")) {
+        QVariantMap entry = p.toVariantMap();
+        entry.remove(QStringLiteral("ev"));
+        applySyncEntry(entry.take(QStringLiteral("what")).toString(), entry);
+        Q_EMIT initialSyncChanged();
     } else if (type == QLatin1String("identity_changed")) {
         Q_EMIT identityChanged(p.value(QStringLiteral("aci")).toString());
     } else if (type == QLatin1String("call_incoming")) {
         Q_EMIT callIncoming(p.value(QStringLiteral("thread")).toString(), p.value(QStringLiteral("video")).toBool());
     } else if (type == QLatin1String("error")) {
-        Q_EMIT errorOccurred(p.value(QStringLiteral("scope")).toString(), p.value(QStringLiteral("message")).toString());
-    } else if (type == QLatin1String("thread_updated")) {
-        // Contacts found by lookup show up first as a thread.
-        const auto t = p.value(QStringLiteral("thread")).toObject();
-        const QString aci = aciOfThread(t.value(QStringLiteral("id")).toString());
-        if (!aci.isEmpty() && !m_contacts.contains(aci))
-            loadContacts();
+        const QString scope = p.value(QStringLiteral("scope")).toString();
+        const QString message = p.value(QStringLiteral("message")).toString();
+        qCWarning(lcUi) << "core error" << scope << message;
+        if (scope == QLatin1String("account") && message != m_accountError) {
+            m_accountError = message;
+            Q_EMIT accountErrorChanged();
+        }
+        Q_EMIT errorOccurred(scope, message);
     }
     Q_EMIT coreEvent(type, p);
+}
+
+void SigmoApi::applySyncEntry(const QString &what, const QVariantMap &entry)
+{
+    if (!what.isEmpty())
+        m_initialSync.insert(what, entry);
 }
 
 void SigmoApi::applyAccount(const QJsonObject &o)
@@ -212,6 +400,8 @@ void SigmoApi::applyAccount(const QJsonObject &o)
     m_aci = o.value(QStringLiteral("aci")).toString();
     m_deviceId = o.value(QStringLiteral("device_id")).toInt();
     m_primary = o.value(QStringLiteral("primary")).toBool();
+    if (m_contacts)
+        m_contacts->setOwnNumber(m_number);
     Q_EMIT accountChanged();
 }
 
@@ -226,14 +416,20 @@ void SigmoApi::applyProfile(const QJsonObject &o)
     Q_EMIT profileChanged();
 }
 
-void SigmoApi::loadContacts()
+void SigmoApi::setProvisioningUrl(const QString &url)
 {
-    m_contacts.clear();
-    for (const auto &c : ask(QStringLiteral("contacts")).toArray()) {
-        const auto m = c.toObject().toVariantMap();
-        m_contacts.insert(m.value(QStringLiteral("aci")).toString(), m);
-    }
-    Q_EMIT contactsChanged();
+    if (url == m_provisioningUrl)
+        return;
+    m_provisioningUrl = url;
+    Q_EMIT provisioningUrlChanged();
+}
+
+void SigmoApi::setLinkError(const QString &error)
+{
+    if (error == m_linkError)
+        return;
+    m_linkError = error;
+    Q_EMIT linkErrorChanged();
 }
 
 void SigmoApi::expireTyping()
@@ -262,6 +458,38 @@ void SigmoApi::expireTyping()
         m_typingTimer->stop();
     for (const auto &t : changed)
         Q_EMIT typingChanged(t);
+}
+
+bool SigmoApi::isMuted(const QVariantMap &thread)
+{
+    return MessageText::isMuted(thread.value(QStringLiteral("muted_until")).toLongLong());
+}
+
+void SigmoApi::watchMute(const QJsonObject &thread)
+{
+    const qint64 until = thread.value(QStringLiteral("muted_until")).toInteger();
+    const QString id = thread.value(QStringLiteral("id")).toString();
+    if (id.isEmpty() || until <= QDateTime::currentMSecsSinceEpoch())
+        return;
+    m_muteEnds[until].insert(id);
+    const qint64 first = m_muteEnds.firstKey();
+    m_muteTimer->start(int(std::clamp<qint64>(first - QDateTime::currentMSecsSinceEpoch() + 500, 0, 24 * 3600'000)));
+}
+
+void SigmoApi::onMuteTimer()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QSet<QString> ended;
+    while (!m_muteEnds.isEmpty() && m_muteEnds.firstKey() <= now)
+        ended.unite(m_muteEnds.take(m_muteEnds.firstKey()));
+    // A thread updated like any other: models and pages refresh their copy and see "muted" false.
+    for (const QString &id : std::as_const(ended)) {
+        const QJsonObject t = ask(QStringLiteral("thread"), {{QStringLiteral("thread"), id}}).toObject();
+        if (!t.isEmpty() && !isMuted(t.toVariantMap()))
+            Q_EMIT coreEvent(QStringLiteral("thread_updated"), QJsonObject{{QStringLiteral("ev"), QStringLiteral("thread_updated")}, {QStringLiteral("thread"), t}});
+    }
+    if (!m_muteEnds.isEmpty())
+        m_muteTimer->start(int(std::clamp<qint64>(m_muteEnds.firstKey() - now + 500, 0, 24 * 3600'000)));
 }
 
 void SigmoApi::setCaptchaToken(const QString &token)
@@ -315,48 +543,17 @@ void SigmoApi::focusComposer(const QString &thread)
 
 void SigmoApi::handleCaptchaUrl(const QString &url)
 {
-    QString token = url.trimmed();
-    const QString scheme = QStringLiteral("signalcaptcha://");
-    if (token.startsWith(scheme, Qt::CaseInsensitive))
-        token = token.mid(scheme.size());
-    while (token.endsWith(QLatin1Char('/')))
-        token.chop(1);
+    // The core strips the "signalcaptcha://" prefix itself.
     if (registered() && !m_sendCaptchaToken.isEmpty()) {
-        submitCaptcha(token);
+        submitCaptcha(url);
         return;
     }
-    setCaptchaToken(token);
+    setCaptchaToken(url.trimmed());
 }
 
 QString SigmoApi::sendCaptchaUrl() const
 {
     return QStringLiteral("https://signalcaptchas.org/challenge/generate.html");
-}
-
-qint64 SigmoApi::setOptions(const QVariantMap &changes)
-{
-    QJsonObject f;
-    for (const char *key : {"read_receipts", "typing_indicators", "link_previews"}) {
-        const QString k = QString::fromLatin1(key);
-        if (changes.contains(k))
-            f.insert(k, changes.value(k).toBool());
-    }
-    return run(QStringLiteral("set_options"), f);
-}
-
-qint64 SigmoApi::submitCaptcha(const QString &captcha)
-{
-    QString value = captcha.trimmed();
-    const QString scheme = QStringLiteral("signalcaptcha://");
-    if (value.startsWith(scheme, Qt::CaseInsensitive))
-        value = value.mid(scheme.size());
-    while (value.endsWith(QLatin1Char('/')))
-        value.chop(1);
-    QJsonObject f{{QStringLiteral("captcha"), value}};
-    if (!m_sendCaptchaToken.isEmpty() && m_sendCaptchaToken != QLatin1String("-"))
-        f.insert(QStringLiteral("token"), m_sendCaptchaToken);
-    m_captchaCommand = run(QStringLiteral("submit_captcha"), f);
-    return m_captchaCommand;
 }
 
 void SigmoApi::setUiSettingsLocation(const QUrl &location)
@@ -367,31 +564,55 @@ void SigmoApi::setUiSettingsLocation(const QUrl &location)
     Q_EMIT uiSettingsLocationChanged();
 }
 
-void SigmoApi::retryKey()
+void SigmoApi::retryStart()
 {
-    if (!m_keyError.isEmpty()) {
-        m_keyError.clear();
-        Q_EMIT keyErrorChanged();
-    }
-    Q_EMIT keyRetryRequested();
+    Q_EMIT retryStartRequested();
 }
 
 void SigmoApi::requestDataReset()
 {
-    if (!m_databaseError.isEmpty()) {
-        m_databaseError.clear();
-        Q_EMIT databaseErrorChanged();
-    }
     Q_EMIT dataResetRequested();
+}
+
+void SigmoApi::fetchNow()
+{
+    Q_EMIT fetchRequested();
 }
 
 // ---- commands
 
+qint64 SigmoApi::setOptions(const QVariantMap &changes)
+{
+    QJsonObject f;
+    for (const char *key : {"read_receipts", "typing_indicators", "link_previews"}) {
+        const QString k = QString::fromLatin1(key);
+        if (changes.contains(k))
+            f.insert(k, changes.value(k).toBool());
+    }
+    if (changes.contains(QStringLiteral("auto_download_max_bytes")))
+        f.insert(QStringLiteral("auto_download_max_bytes"), changes.value(QStringLiteral("auto_download_max_bytes")).toLongLong());
+    return run(QStringLiteral("set_options"), f);
+}
+
+qint64 SigmoApi::submitCaptcha(const QString &captcha)
+{
+    QJsonObject f{{QStringLiteral("captcha"), captcha.trimmed()}};
+    if (!m_sendCaptchaToken.isEmpty() && m_sendCaptchaToken != QLatin1String("-"))
+        f.insert(QStringLiteral("token"), m_sendCaptchaToken);
+    m_captchaCommand = run(QStringLiteral("submit_captcha"), f);
+    return m_captchaCommand;
+}
+
 qint64 SigmoApi::linkSecondary(const QString &deviceName)
 {
-    m_provisioningUrl.clear();
-    Q_EMIT provisioningUrlChanged();
+    setProvisioningUrl({});
+    setLinkError({});
     return run(QStringLiteral("link_secondary"), {{QStringLiteral("device_name"), deviceName}});
+}
+
+qint64 SigmoApi::cancelLinking()
+{
+    return run(QStringLiteral("cancel_linking"));
 }
 
 qint64 SigmoApi::registerPrimary(const QString &phone, const QString &captcha, const QString &transport)
@@ -399,6 +620,7 @@ qint64 SigmoApi::registerPrimary(const QString &phone, const QString &captcha, c
     QJsonObject f{{QStringLiteral("phone"), phone}, {QStringLiteral("transport"), transport}};
     if (!captcha.isEmpty())
         f.insert(QStringLiteral("captcha"), captcha);
+    m_registrationAnswered = false;
     return run(QStringLiteral("register_primary"), f);
 }
 
@@ -407,6 +629,7 @@ qint64 SigmoApi::confirmCode(const QString &code, const QString &pin)
     QJsonObject f{{QStringLiteral("code"), code}};
     if (!pin.isEmpty())
         f.insert(QStringLiteral("pin"), pin);
+    m_registrationAnswered = false;
     return run(QStringLiteral("confirm_code"), f);
 }
 
@@ -434,8 +657,14 @@ void SigmoApi::resetRegistration()
 {
     m_registrationStep.clear();
     m_registrationMessage.clear();
+    m_registrationInfo.clear();
     m_voiceAvailableAt = 0;
     Q_EMIT registrationChanged();
+}
+
+qint64 SigmoApi::requestSync(const QString &what)
+{
+    return run(QStringLiteral("request_sync"), {{QStringLiteral("what"), what}});
 }
 
 qint64 SigmoApi::sendMessage(const QString &thread, const QString &body, const QVariantMap &quote,
@@ -443,7 +672,7 @@ qint64 SigmoApi::sendMessage(const QString &thread, const QString &body, const Q
 {
     QJsonObject f{{QStringLiteral("thread"), thread},
                   {QStringLiteral("body"), body},
-                  {QStringLiteral("local_id"), QString::number(QDateTime::currentMSecsSinceEpoch())}};
+                  {QStringLiteral("local_id"), QUuid::createUuid().toString(QUuid::WithoutBraces)}};
     if (!quote.isEmpty())
         f.insert(QStringLiteral("quote"), QJsonObject{{QStringLiteral("author"), quote.value(QStringLiteral("author")).toString()},
                                                       {QStringLiteral("ts"), quote.value(QStringLiteral("ts")).toLongLong()}});
@@ -481,9 +710,9 @@ qint64 SigmoApi::markRead(const QString &thread, qint64 upToTs)
     return run(QStringLiteral("mark_read"), {{QStringLiteral("thread"), thread}, {QStringLiteral("up_to_ts"), upToTs}});
 }
 
-void SigmoApi::sendTyping(const QString &thread, bool started)
+qint64 SigmoApi::sendTyping(const QString &thread, bool started)
 {
-    run(QStringLiteral("typing"), {{QStringLiteral("thread"), thread}, {QStringLiteral("started"), started}});
+    return run(QStringLiteral("typing"), {{QStringLiteral("thread"), thread}, {QStringLiteral("started"), started}});
 }
 
 qint64 SigmoApi::setDraft(const QString &thread, const QString &text)
@@ -526,27 +755,6 @@ qint64 SigmoApi::setExpiry(const QString &thread, int seconds)
     return run(QStringLiteral("thread_set_expiry"), {{QStringLiteral("thread"), thread}, {QStringLiteral("seconds"), seconds}});
 }
 
-int SigmoApi::expireTimer(const QString &thread) const
-{
-    const QJsonObject t = ask(QStringLiteral("thread"), {{QStringLiteral("thread"), thread}}).toObject();
-    if (t.contains(QStringLiteral("expire_timer")))
-        return t.value(QStringLiteral("expire_timer")).toInt();
-    const QJsonArray list = ask(QStringLiteral("messages"), {{QStringLiteral("thread"), thread}, {QStringLiteral("limit"), 100}}).toArray();
-    static const QRegularExpression code(QStringLiteral("^expire_timer:(\\d+)$"));
-    for (qsizetype i = list.size() - 1; i >= 0; --i) {
-        const QJsonObject m = list.at(i).toObject();
-        if (m.value(QStringLiteral("kind")).toString() == QLatin1String("system")) {
-            const auto match = code.match(m.value(QStringLiteral("body")).toString());
-            if (match.hasMatch())
-                return match.captured(1).toInt();
-            continue;
-        }
-        if (m.value(QStringLiteral("kind")).toString() == QLatin1String("text") && !m.value(QStringLiteral("deleted")).toBool())
-            return m.value(QStringLiteral("expires_in")).toInt();
-    }
-    return 0;
-}
-
 qint64 SigmoApi::createGroup(const QString &title, const QStringList &members, const QString &avatar)
 {
     QJsonObject f{{QStringLiteral("title"), title}, {QStringLiteral("members"), toArray(members)}};
@@ -572,9 +780,12 @@ qint64 SigmoApi::removeGroupMember(const QString &group, const QString &member)
     return run(QStringLiteral("group_remove_member"), {{QStringLiteral("group"), group}, {QStringLiteral("member"), member}});
 }
 
-qint64 SigmoApi::leaveGroup(const QString &group)
+qint64 SigmoApi::leaveGroup(const QString &group, const QString &newAdmin)
 {
-    return run(QStringLiteral("group_leave"), {{QStringLiteral("group"), group}});
+    QJsonObject f{{QStringLiteral("group"), group}};
+    if (!newAdmin.isEmpty())
+        f.insert(QStringLiteral("new_admin"), newAdmin);
+    return run(QStringLiteral("group_leave"), f);
 }
 
 qint64 SigmoApi::setProfile(const QVariantMap &changes)
@@ -585,11 +796,9 @@ qint64 SigmoApi::setProfile(const QVariantMap &changes)
 qint64 SigmoApi::lookupContact(const QString &phoneOrUsername)
 {
     const QString s = phoneOrUsername.trimmed();
-    static const QRegularExpression phoneLike(QStringLiteral("^\\+?[0-9 ()/-]+$"));
-    if (phoneLike.match(s).hasMatch()) {
-        QString digits = s;
-        digits.remove(QRegularExpression(QStringLiteral("[^0-9+]")));
-        return run(QStringLiteral("contact_lookup"), {{QStringLiteral("phone"), digits}});
+    if (PhoneNumbers::looksLikeNumber(s)) {
+        const QString e164 = PhoneNumbers::toE164(s, defaultCountryCode());
+        return run(QStringLiteral("contact_lookup"), {{QStringLiteral("phone"), e164.isEmpty() ? s : e164}});
     }
     QString user = s;
     if (user.startsWith(QLatin1Char('@')))
@@ -621,7 +830,16 @@ QVariantMap SigmoApi::identity(const QString &aci) const
 
 QVariantMap SigmoApi::contact(const QString &aci) const
 {
-    return m_contacts.value(aci);
+    const ContactDirectory::Contact c = m_contacts ? m_contacts->contact(aci) : ContactDirectory::Contact{};
+    if (c.isEmpty())
+        return {};
+    return {{QStringLiteral("aci"), c.aci},           {QStringLiteral("name"), c.name},     {QStringLiteral("number"), c.number},
+            {QStringLiteral("username"), c.username}, {QStringLiteral("avatar"), c.avatar}, {QStringLiteral("blocked"), c.blocked}};
+}
+
+QVariantMap SigmoApi::storageUsage() const
+{
+    return ask(QStringLiteral("storage")).toObject().toVariantMap();
 }
 
 QString SigmoApi::threadForContact(const QString &aci) const
@@ -643,147 +861,48 @@ QString SigmoApi::displayName(const QString &aci) const
 
 QString SigmoApi::contactName(const QString &aci, const QString &coreName) const
 {
-    const auto c = m_contacts.value(aci);
-    const QString number = c.value(QStringLiteral("number")).toString();
-    const QString book = phoneBookName(number);
-    if (!book.isEmpty())
-        return book;
-    static const QRegularExpression e164(QStringLiteral("^\\+[0-9]{6,15}$"));
-    if (!coreName.isEmpty() && e164.match(coreName).hasMatch())
-        return formatPhone(coreName);
-    if (!coreName.isEmpty() && !looksLikeUuid(coreName))
-        return coreName;
-    const QString name = c.value(QStringLiteral("name")).toString();
-    if (!name.isEmpty() && !looksLikeUuid(name))
-        return name;
-    if (!number.isEmpty())
-        return formatPhone(number);
-    const QString user = c.value(QStringLiteral("username")).toString();
-    if (!user.isEmpty())
-        return QLatin1Char('@') + user;
-    return i18nc("contact without name or number", "Unknown");
+    return m_contacts ? m_contacts->displayName(aci, coreName) : coreName;
 }
 
 QString SigmoApi::contactAvatar(const QString &aci, const QString &coreAvatar) const
 {
-    if (!coreAvatar.isEmpty())
-        return coreAvatar;
-    const auto c = m_contacts.value(aci);
-    const QString avatar = c.value(QStringLiteral("avatar")).toString();
-    if (!avatar.isEmpty())
-        return avatar;
-    return phoneBookPhoto(c.value(QStringLiteral("number")).toString());
+    return m_contacts ? m_contacts->avatar(aci, coreAvatar) : coreAvatar;
 }
 
 QVariantMap SigmoApi::resolveThread(QVariantMap t) const
 {
-    const QString id = t.value(QStringLiteral("id")).toString();
-    const QString aci = aciOfThread(id);
-    if (aci.isEmpty() || t.isEmpty())
+    if (t.isEmpty())
         return t;
-    t.insert(QStringLiteral("title"), contactName(aci, t.value(QStringLiteral("title")).toString()));
-    t.insert(QStringLiteral("avatar"), contactAvatar(aci, t.value(QStringLiteral("avatar")).toString()));
+    const QString id = t.value(QStringLiteral("id")).toString();
+    t.insert(QStringLiteral("muted"), isMuted(t));
+    if (m_contacts)
+        t.insert(QStringLiteral("title"), m_contacts->threadTitle(id, t.value(QStringLiteral("title")).toString()));
+    const QString aci = aciOfThread(id);
+    if (!aci.isEmpty())
+        t.insert(QStringLiteral("avatar"), contactAvatar(aci, t.value(QStringLiteral("avatar")).toString()));
     return t;
-}
-
-bool SigmoApi::looksLikeUuid(const QString &s)
-{
-    static const QRegularExpression uuid(
-        QStringLiteral("^(PNI:)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"));
-    return s.size() >= 36 && uuid.match(s).hasMatch();
-}
-
-bool SigmoApi::looksLikeMimeType(const QString &s)
-{
-    static const QRegularExpression mime(QStringLiteral("^(application|audio|font|image|message|model|multipart|text|video)/[A-Za-z0-9.+_-]+$"));
-    return s.size() < 128 && mime.match(s).hasMatch();
 }
 
 QString SigmoApi::formatSnippet(const QString &snippet) const
 {
-    if (!looksLikeMimeType(snippet))
-        return snippet;
-    const QString type = snippet.section(QLatin1Char('/'), 0, 0);
-    if (snippet == QLatin1String("image/webp"))
-        return i18nc("chat list, last message is a sticker", "Sticker");
-    if (snippet == QLatin1String("image/gif"))
-        return i18nc("chat list, last message is an animation", "GIF");
-    if (type == QLatin1String("image"))
-        return i18nc("chat list, last message is a picture", "📷 Photo");
-    if (type == QLatin1String("video"))
-        return i18nc("chat list, last message is a video", "🎥 Video");
-    if (snippet == QLatin1String("audio/aac"))
-        return i18nc("chat list, last message is a voice message", "🎤 Voice message");
-    if (type == QLatin1String("audio"))
-        return i18nc("chat list, last message is an audio file", "🎵 Audio");
-    return i18nc("chat list, last message is a file", "📎 File");
+    return MessageText::snippet(snippet);
 }
 
 // ---- phone book
 
-void SigmoApi::setAddressBook(QObject *book)
-{
-    if (m_addressBook == book)
-        return;
-    if (m_addressBook)
-        disconnect(m_addressBook, nullptr, this, nullptr);
-    m_addressBook = book;
-    if (book) {
-        if (book->metaObject()->indexOfSignal("changed()") >= 0)
-            connect(book, SIGNAL(changed()), this, SLOT(onPhoneBookChanged()));
-        if (book->metaObject()->indexOfSignal("enabledChanged(bool)") >= 0)
-            connect(book, SIGNAL(enabledChanged(bool)), this, SLOT(onPhoneBookChanged()));
-        connect(book, &QObject::destroyed, this, &SigmoApi::onPhoneBookChanged);
-    }
-    onPhoneBookChanged();
-}
-
-void SigmoApi::onPhoneBookChanged()
-{
-    ++m_phoneBookGeneration;
-    Q_EMIT phoneBookChanged();
-}
-
 bool SigmoApi::phoneBookActive() const
 {
-    return m_addressBook && m_addressBook->property("enabled").toBool();
-}
-
-QVariantList SigmoApi::phoneBookEntries() const
-{
-    QVariantList list;
-    if (phoneBookActive())
-        QMetaObject::invokeMethod(m_addressBook.data(), "entryList", Qt::DirectConnection, Q_RETURN_ARG(QVariantList, list));
-    return list;
+    return m_contacts && m_contacts->phoneBookActive();
 }
 
 QString SigmoApi::phoneBookName(const QString &e164) const
 {
-    QString name;
-    if (!e164.isEmpty() && phoneBookActive())
-        QMetaObject::invokeMethod(m_addressBook.data(), "nameFor", Qt::DirectConnection, Q_RETURN_ARG(QString, name),
-                                  Q_ARG(QString, e164));
-    return name;
+    return m_contacts ? m_contacts->phoneBookName(e164) : QString();
 }
 
 QString SigmoApi::phoneBookPhoto(const QString &e164) const
 {
-    bool has = false;
-    if (!e164.isEmpty() && phoneBookActive())
-        QMetaObject::invokeMethod(m_addressBook.data(), "hasPhoto", Qt::DirectConnection, Q_RETURN_ARG(bool, has),
-                                  Q_ARG(QString, e164));
-    if (!has)
-        return {};
-    return QStringLiteral("image://sigmo-phonebook/%1/%2").arg(e164).arg(m_phoneBookGeneration);
-}
-
-QImage SigmoApi::phoneBookImage(const QString &e164) const
-{
-    QImage image;
-    if (!e164.isEmpty() && phoneBookActive())
-        QMetaObject::invokeMethod(m_addressBook.data(), "photoImage", Qt::DirectConnection, Q_RETURN_ARG(QImage, image),
-                                  Q_ARG(QString, e164));
-    return image;
+    return m_contacts ? m_contacts->phoneBookPhotoUrl(e164) : QString();
 }
 
 QStringList SigmoApi::typingNames(const QString &thread) const
@@ -900,18 +1019,7 @@ QVariantList SigmoApi::expiryChoices() const
 
 QString SigmoApi::toE164(const QString &countryCode, const QString &number) const
 {
-    QString n = number;
-    n.remove(QRegularExpression(QStringLiteral("[^0-9+]")));
-    if (n.startsWith(QLatin1Char('+')))
-        return n;
-    if (n.startsWith(QLatin1String("00")))
-        return QLatin1Char('+') + n.mid(2);
-    while (n.startsWith(QLatin1Char('0')))
-        n.remove(0, 1);
-    QString cc = countryCode.trimmed();
-    if (!cc.startsWith(QLatin1Char('+')))
-        cc.prepend(QLatin1Char('+'));
-    return cc + n;
+    return PhoneNumbers::toE164(number, countryCode);
 }
 
 QString SigmoApi::localPath(const QUrl &url) const
@@ -928,4 +1036,22 @@ void SigmoApi::copyToClipboard(const QString &text) const
 {
     if (auto *cb = QGuiApplication::clipboard())
         cb->setText(text);
+}
+
+QString SigmoApi::formatPhone(const QString &e164) const
+{
+    return PhoneNumbers::format(e164);
+}
+
+QVariantList SigmoApi::countryCodes() const
+{
+    QVariantList out;
+    for (const PhoneNumbers::Country &c : PhoneNumbers::countries())
+        out.append(QVariantMap{{QStringLiteral("name"), c.name}, {QStringLiteral("code"), c.code}, {QStringLiteral("iso"), c.iso}});
+    return out;
+}
+
+QString SigmoApi::defaultCountryCode() const
+{
+    return m_contacts ? m_contacts->defaultCallingCode() : PhoneNumbers::localeCallingCode();
 }

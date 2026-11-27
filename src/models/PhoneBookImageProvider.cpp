@@ -2,6 +2,7 @@
 #include "PhoneBookImageProvider.h"
 
 #include "SigmoApi.h"
+#include "platform/ContactDirectory.h"
 
 #include <QCoreApplication>
 #include <QThread>
@@ -16,7 +17,7 @@ QImage PhoneBookImageProvider::requestImage(const QString &id, QSize *size, cons
     QImage image;
     auto *api = SigmoApi::instance();
     if (api && QThread::currentThread() == QCoreApplication::instance()->thread())
-        image = api->phoneBookImage(id.section(QLatin1Char('/'), 0, 0));
+        image = api->contacts()->phoneBookImage(id.section(QLatin1Char('/'), 0, 0));
     if (!image.isNull() && requestedSize.width() > 0 && requestedSize.height() > 0)
         image = image.scaled(requestedSize, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
     if (size)
