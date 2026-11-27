@@ -519,13 +519,6 @@ impl Timeline {
     }
 
     /// Author and timestamp of a message (its Signal identity).
-    pub fn message_ref(&self, id: i64) -> Result<Option<(String, i64)>> {
-        Ok(self
-            .conn
-            .query_row("SELECT author, ts FROM messages WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?)
-    }
-
     /// Sets or removes a reaction. Returns the target message id when it is known.
     pub fn apply_reaction(
         &self,
@@ -614,12 +607,6 @@ impl Timeline {
     pub fn set_status(&self, id: i64, status: &str) -> Result<()> {
         self.conn
             .execute("UPDATE messages SET status = ?2 WHERE id = ?1", params![id, status])?;
-        Ok(())
-    }
-
-    pub fn set_ts_server(&self, id: i64, ts_server: i64) -> Result<()> {
-        self.conn
-            .execute("UPDATE messages SET ts_server = ?2 WHERE id = ?1", params![id, ts_server])?;
         Ok(())
     }
 

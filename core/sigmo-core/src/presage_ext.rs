@@ -13,7 +13,7 @@ use presage::libsignal_service::configuration::{ServiceConfiguration, SignalServ
 use presage::libsignal_service::groups_v2::{GroupsManager, InMemoryCredentialsCache};
 use presage::libsignal_service::messagepipe::ServiceCredentials;
 use presage::libsignal_service::prelude::phonenumber::PhoneNumber;
-use presage::libsignal_service::push_service::{PushService, ServiceIds};
+use presage::libsignal_service::push_service::PushService;
 use presage::libsignal_service::utils::TryIntoE164;
 use presage::libsignal_service::websocket::{self, SignalWebSocket};
 use presage::libsignal_service::zkgroup::profiles::ProfileKey;
@@ -83,10 +83,6 @@ pub async fn unidentified_websocket(servers: SignalServers) -> Result<SignalWebS
         .await?)
 }
 
-pub fn service_ids(manager: &Manager<SqliteStore, Registered>) -> ServiceIds {
-    manager.registration_data().service_ids.clone()
-}
-
 pub async fn groups_manager(
     manager: &Manager<SqliteStore, Registered>,
 ) -> Result<GroupsManager<InMemoryCredentialsCache>> {
@@ -101,9 +97,9 @@ pub async fn groups_manager(
     ))
 }
 
-/// presage keeps a copy of every message it receives or sends in its own store. Sigmo has its own timeline, so
-/// that copy only costs space and outlives deleted and disappearing messages. Expire timers, contacts, groups
-/// and keys live in other tables and stay.
+/// Removes presage's copy of messages, written by versions before the vendored presage stopped keeping one
+/// (it only cost space and outlived deleted and disappearing messages). Expire timers, contacts, groups and keys
+/// live in other tables and stay.
 pub async fn prune_message_store(core: &crate::core::Core) {
     use presage::store::ContentsStore;
     let mut store = core.store.clone();

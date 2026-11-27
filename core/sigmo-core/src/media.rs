@@ -36,7 +36,8 @@ fn jpeg(img: &DynamicImage, quality: u8) -> Result<Vec<u8>> {
 }
 
 /// Width and height of an encoded image without decoding the pixels.
-pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+#[cfg(test)]
+fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
 }
 
