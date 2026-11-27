@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use base64::Engine;
 use futures::channel::oneshot;
 use futures::{FutureExt, StreamExt};
@@ -14,11 +14,8 @@ use presage::libsignal_service::proto::{
     EditMessage,
 };
 use presage::libsignal_service::protocol::ServiceId;
-use presage::manager::Registered;
 use presage::model::messages::Received;
 use presage::store::Thread;
-use presage::Manager;
-use presage_store_sqlite::SqliteStore;
 use serde_json::{json, Value};
 use tokio::task::AbortHandle;
 use tracing::{info, trace, warn};
@@ -43,7 +40,7 @@ pub struct ReceiveTask {
 /// queue is already empty reports `queue_empty` again and disconnects. Reconnecting after a loss is up to the caller.
 pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let drain = cmd["mode"].as_str() == Some("drain");
-    let manager = core.manager()?;
+    let net = core.net()?;
     if core.receiving.borrow().is_some() {
         core.receive_drain.set(drain);
         if drain && core.online.get() {
@@ -69,7 +66,7 @@ pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     info!(mode = if drain { "drain" } else { "persistent" }, "connecting");
     core.emit.emit("connection", json!({"state": "connecting"}));
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
-    let task = tokio::task::spawn_local(receive_loop(core.clone(), manager, generation, stop_rx));
+    let task = tokio::task::spawn_local(receive_loop(core.clone(), net, generation, stop_rx));
     *core.receiving.borrow_mut() = Some(ReceiveTask { stop: Some(stop_tx), abort: task.abort_handle() });
     // A loop that ends by a panic does not report itself.
     let watcher = core.clone();
@@ -87,9 +84,7 @@ pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 
 /// Sends what is pending (at most two seconds), then closes the connection.
 pub async fn disconnect(core: &Rc<Core>) -> Result<Value> {
-    if core.manager.borrow().is_none() {
-        bail!("not_registered");
-    }
+    core.require_registered()?;
     let generation = core.receive_generation.get();
     if core.online.get() {
         crate::send::finish_pending(core, std::time::Duration::from_secs(2)).await;
@@ -137,11 +132,11 @@ const QUEUE_REPORT_MS: i64 = 1000;
 
 async fn receive_loop(
     core: Rc<Core>,
-    mut manager: Manager<SqliteStore, Registered>,
+    mut net: crate::net::Net,
     generation: u64,
     stop: oneshot::Receiver<()>,
 ) {
-    let stream = match manager.receive_messages_until(stop.map(|_| ())).await {
+    let stream = match net.receive(stop.map(|_| ()).boxed_local()).await {
         Ok(s) => s,
         Err(e) => {
             finish(&core, generation, Some(e.to_string()));

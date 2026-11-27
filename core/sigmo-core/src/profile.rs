@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use anyhow::{anyhow, bail, Context, Result};
-use presage::libsignal_service::profile_cipher::ProfileCipher;
 use presage::libsignal_service::profile_name::ProfileName;
 use presage::libsignal_service::proto::{sync_message, verified, Verified};
 use presage::libsignal_service::protocol::{Aci, DeviceId, IdentityKeyStore, ProtocolAddress, ServiceId};
@@ -18,15 +17,12 @@ use uuid::Uuid;
 
 use crate::core::Core;
 use crate::ids;
-use crate::presage_ext;
 use crate::service::{self, AvatarWrite};
 use crate::timeline::{now_ms, ThreadField};
 
 /// A contact's profile is fetched again at most this often while its profile key stays the same.
 pub const PROFILE_REFRESH_MS: i64 = 6 * 60 * 60 * 1000;
 
-/// Pause between two profile fetches of the queue.
-const FETCH_SPACING: std::time::Duration = std::time::Duration::from_millis(300);
 /// Pause after the server limited the rate.
 const FETCH_BACKOFF: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -53,7 +49,7 @@ pub async fn profile_set(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 }
 
 async fn profile_set_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
-    let manager = core.manager()?;
+    let net = core.net()?;
     let field =
         |k: &str| cmd[k].as_str().map(|s| s.trim().to_owned()).unwrap_or_else(|| kv(core, &format!("profile.{k}")));
     let given = field("given_name");
@@ -81,20 +77,8 @@ async fn profile_set_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         _ => AvatarWrite::Keep,
     };
     let remove = matches!(avatar, AvatarWrite::Remove);
-    let data = manager.registration_data();
     let name = ProfileName { given_name: given.as_str(), family_name: Some(family.as_str()).filter(|f| !f.is_empty()) };
-    let push = presage_ext::identified_push_service(&manager)?;
-    service::write_profile(
-        &push,
-        data.signal_servers,
-        &mut rand::rng(),
-        data.service_ids.aci(),
-        data.profile_key(),
-        name,
-        &about,
-        avatar,
-    )
-    .await?;
+    net.write_profile(name, &about, avatar).await?;
 
     let avatar_path = core.avatars_dir().join("self.img");
     let mut avatar_value = current_avatar;
@@ -164,7 +148,8 @@ pub fn schedule_profile_fetch(core: &Rc<Core>, aci: &str) {
                     debug!(%aci, error = %e, "profile fetch failed");
                 }
             }
-            tokio::time::sleep(FETCH_SPACING).await;
+            let spacing = core.net().map(|n| n.request_spacing()).unwrap_or_default();
+            tokio::time::sleep(spacing).await;
         }
         core.profile_worker.set(false);
         if fetched + failed > 0 {
@@ -194,10 +179,10 @@ fn fetch_due(marker: &str, version: &str, now: i64) -> bool {
 /// Fetches a profile when due. True when the server was asked.
 async fn fetch_profile(core: &Rc<Core>, aci: &str, epoch: u64) -> Result<bool> {
     let uuid = Uuid::parse_str(aci)?;
-    let manager = core.manager()?;
+    let net = core.net()?;
     let is_self = aci == self_aci(core);
     let key = if is_self {
-        manager.registration_data().profile_key()
+        net.profile_key()
     } else {
         match core.store.profile_key(&ServiceId::Aci(uuid.into())).await? {
             Some(key) => key,
@@ -213,8 +198,7 @@ async fn fetch_profile(core: &Rc<Core>, aci: &str, epoch: u64) -> Result<bool> {
     if !fetch_due(&kv(core, &marker_key), &version, now) {
         return Ok(false);
     }
-    let push = presage_ext::identified_push_service(&manager)?;
-    let profile = match service::fetch_profile(&push, Aci::from(uuid), key).await {
+    let profile = match net.fetch_profile(Aci::from(uuid), key).await {
         Ok(p) => p,
         Err(e) if e.to_string() == service::NOT_FOUND => {
             core.db.borrow().kv_set(&marker_key, &fetch_marker(now, &version))?;
@@ -226,7 +210,7 @@ async fn fetch_profile(core: &Rc<Core>, aci: &str, epoch: u64) -> Result<bool> {
         return Ok(true);
     }
     core.db.borrow().kv_set(&marker_key, &fetch_marker(now, &version))?;
-    let avatar = update_profile_avatar(core, aci, is_self, &profile, key).await;
+    let avatar = update_profile_avatar(core, &net, aci, is_self, &profile, key).await;
     if core.epoch.get() == epoch {
         apply_profile(core, aci, is_self, &profile, avatar);
     }
@@ -237,6 +221,7 @@ async fn fetch_profile(core: &Rc<Core>, aci: &str, epoch: u64) -> Result<bool> {
 /// unchanged or failed.
 async fn update_profile_avatar(
     core: &Core,
+    net: &crate::net::Net,
     aci: &str,
     is_self: bool,
     profile: &Profile,
@@ -252,15 +237,13 @@ async fn update_profile_avatar(
         let _ = std::fs::remove_file(&file);
         String::new()
     } else {
-        let servers = core.manager().ok()?.registration_data().signal_servers;
-        let encrypted = match service::cdn0_get(servers, &cdn_path).await {
+        let plain = match net.profile_avatar(&cdn_path, key).await {
             Ok(b) => b,
             Err(e) => {
                 debug!(error = %e, "profile avatar download failed");
                 return None;
             }
         };
-        let plain = ProfileCipher::new(key).decrypt_avatar(&encrypted).ok()?;
         std::fs::create_dir_all(core.avatars_dir()).ok()?;
         std::fs::write(&file, plain).ok()?;
         file.display().to_string()
@@ -325,32 +308,17 @@ pub async fn contact_lookup(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 }
 
 async fn contact_lookup_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
-    let mut manager = core.manager()?;
+    let net = core.net()?;
     let phone = cmd["phone"].as_str().filter(|s| !s.trim().is_empty());
     let username = cmd["username"].as_str().map(|s| s.trim().trim_start_matches('@')).filter(|s| !s.is_empty());
     let aci: Uuid = if let Some(phone) = phone {
         let number = normalize_phone(phone).ok_or_else(|| anyhow!("invalid_phone"))?;
-        let found = manager
-            .discover_contacts_by_phone_number([number.as_str()])
-            .await
-            .map_err(|e| anyhow!("contact discovery: {e}"))?;
-        let aci = found
-            .into_iter()
-            .find_map(|(_, sid)| match sid {
-                Some(ServiceId::Aci(a)) => Some(Uuid::from(a)),
-                _ => None,
-            })
-            .ok_or_else(|| anyhow!(service::NOT_FOUND))?;
+        let aci = net.find_by_phone(&number).await?.ok_or_else(|| anyhow!(service::NOT_FOUND))?;
         core.db.borrow().upsert_contact(&aci.to_string(), "", "", &number, "")?;
         core.emit.emit("contacts_changed", json!({}));
         aci
     } else if let Some(username) = username {
-        let aci = manager
-            .lookup_username(username)
-            .await
-            .map_err(|e| anyhow!("username lookup: {e}"))?
-            .ok_or_else(|| anyhow!(service::NOT_FOUND))?;
-        let aci = Uuid::from(aci);
+        let aci = net.find_by_username(username).await?.ok_or_else(|| anyhow!(service::NOT_FOUND))?;
         core.db.borrow().upsert_contact(&aci.to_string(), "", "", "", username)?;
         core.emit.emit("contacts_changed", json!({}));
         aci
@@ -409,7 +377,7 @@ async fn block_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     }
     core.emit.emit("contacts_changed", json!({}));
     let (contacts, groups) = core.db.borrow().blocked_lists()?;
-    let queued = core.manager.borrow().is_some();
+    let queued = core.registered();
     if queued {
         crate::send::queue_sync(core, sync_message::Content::Blocked(blocked_message(&contacts, &groups)))?;
     }

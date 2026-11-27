@@ -80,7 +80,7 @@ fn is_secondary(core: &Core) -> bool {
 /// `request_sync {what}`: asks the primary device again (contacts, blocked, config) or reads the storage
 /// service (groups; contacts also read it).
 pub fn request(core: &Rc<Core>, what: &str) -> Result<()> {
-    core.manager()?;
+    core.require_registered()?;
     match what {
         "contacts" | "blocked" | "config" => {
             if !is_secondary(core) {
@@ -140,30 +140,35 @@ pub fn storage(core: &Rc<Core>) {
         return;
     }
     let core = core.clone();
-    let epoch = core.epoch.get();
     tokio::task::spawn_local(async move {
-        set(&core, "groups", "running", None, None);
-        let result = match core.manager() {
-            Ok(m) => m.sync_storage_service().await.map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        };
+        read_storage(&core).await;
         core.storage_running.set(false);
-        if core.epoch.get() != epoch {
-            return;
-        }
-        match result {
-            Ok(s) => {
-                info!(groups = s.groups, new = s.groups_new, contacts = s.contacts.len(), "storage service read");
-                crate::groups::sync_all_from_store(&core).await;
-                apply_storage_contacts(&core, &s.contacts).await;
-                set(&core, "groups", "done", Some(s.groups), None);
-            }
-            Err(e) => {
-                warn!(error = %e, "cannot read the storage service");
-                set(&core, "groups", "failed", None, Some(&e));
-            }
-        }
     });
+}
+
+/// Reads the storage service: groups into the store and the timeline, contact records into the contacts.
+pub(crate) async fn read_storage(core: &Rc<Core>) {
+    let epoch = core.epoch.get();
+    set(core, "groups", "running", None, None);
+    let result = match core.net() {
+        Ok(net) => net.sync_storage_service().await.map_err(|e| format!("{e:#}")),
+        Err(e) => Err(e.to_string()),
+    };
+    if core.epoch.get() != epoch {
+        return;
+    }
+    match result {
+        Ok(s) => {
+            info!(groups = s.groups, new = s.groups_new, contacts = s.contacts.len(), "storage service read");
+            crate::groups::sync_all_from_store(core).await;
+            apply_storage_contacts(core, &s.contacts).await;
+            set(core, "groups", "done", Some(s.groups), None);
+        }
+        Err(e) => {
+            warn!(error = %e, "cannot read the storage service");
+            set(core, "groups", "failed", None, Some(&e));
+        }
+    }
 }
 
 /// A name of first and last name, without empty parts.

@@ -7,11 +7,13 @@ pub mod account;
 pub mod attachments;
 pub mod audio;
 pub mod core;
+pub mod demo;
 pub mod groups;
 pub mod identity;
 pub mod ids;
 pub mod logging;
 pub mod media;
+pub mod net;
 pub mod options;
 pub mod presage_ext;
 pub mod profile;
@@ -24,7 +26,7 @@ pub mod timeline;
 #[cfg(test)]
 mod tests;
 
-pub use crate::core::{start, Config, CoreHandle, EventSink};
+pub use crate::core::{start, start_demo, Config, CoreHandle, EventSink};
 pub use presage;
 pub use presage_store_sqlite;
 

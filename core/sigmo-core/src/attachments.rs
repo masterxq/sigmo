@@ -35,6 +35,11 @@ impl Drop for Running {
     }
 }
 
+/// Number of downloads in flight.
+pub fn downloads_running() -> usize {
+    RUNNING.with(|r| r.borrow().len())
+}
+
 fn index_of(a: &Value) -> Option<u64> {
     a["index"].as_u64()
 }
@@ -150,11 +155,11 @@ pub fn auto_download(core: &Rc<Core>, message_id: i64) {
 async fn download(core: &Rc<Core>, message_id: i64, index: u64, entry: &Value) -> Result<String> {
     let pointer = entry["_pointer"].as_str().ok_or_else(|| anyhow!("attachment has no pointer"))?;
     let pointer = AttachmentPointer::decode(base64::engine::general_purpose::STANDARD.decode(pointer)?.as_slice())?;
-    let manager = core.manager()?;
+    let net = core.net()?;
     let epoch = core.epoch.get();
     update(core, message_id, index, |a| a["state"] = json!("loading"));
     let result = async {
-        let plain = manager.get_attachment(&pointer).await.map_err(|e| anyhow!("download failed: {e}"))?;
+        let plain = net.get_attachment(&pointer).await?;
         if core.epoch.get() != epoch {
             bail!("account removed");
         }

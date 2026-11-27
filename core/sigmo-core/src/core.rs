@@ -13,8 +13,6 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use presage::libsignal_service::configuration::SignalServers;
-use presage::manager::Registered;
-use presage::Manager;
 use presage_store_sqlite::{OnNewIdentity, SqliteConnectOptions, SqliteStore};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify};
@@ -33,6 +31,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub db_key: String,
     pub servers: SignalServers,
+    /// Demo mode (`start_demo`): a local stand-in for the service, never the network.
+    pub demo: Option<crate::demo::Options>,
 }
 
 impl Config {
@@ -41,7 +41,7 @@ impl Config {
             Ok("staging") => SignalServers::Staging,
             _ => SignalServers::Production,
         };
-        Self { data_dir: data_dir.into(), db_key: db_key.into(), servers }
+        Self { data_dir: data_dir.into(), db_key: db_key.into(), servers, demo: None }
     }
 }
 
@@ -211,6 +211,16 @@ fn deliver(sink: &dyn EventSink, ev: &str, mut v: Value) {
     sink.deliver(&v.to_string());
 }
 
+/// Starts a core in demo mode (see `crate::demo`): sample account and data, no network. `data_dir` has to be
+/// empty or the directory of an earlier demo core; `options` is the JSON object of `demo::Options`.
+pub fn start_demo(data_dir: impl Into<PathBuf>, options: &str, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
+    let data_dir = data_dir.into();
+    let options = crate::demo::Options::parse(options).map_err(|e| anyhow!("io: invalid demo options: {e:#}"))?;
+    crate::demo::claim_dir(&data_dir).map_err(|e| anyhow!("io: {e:#}"))?;
+    let config = Config { data_dir, db_key: String::new(), servers: SignalServers::Staging, demo: Some(options) };
+    start(config, sink)
+}
+
 /// Starts the core thread. Errors start with a machine-readable class: `wrong_key:` (a database does not open
 /// with the key), `db_corrupt:`, `storage_full:`, `io:` (other file system errors) and `core_running:` (an
 /// earlier core of the same data directory has not ended yet).
@@ -287,8 +297,12 @@ fn start_inner(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
                         return;
                     }
                 };
+                let core = Rc::new(Core::new(config, Emitter::new(thread_sink), timeline, store));
+                // A demo account is complete before the start returns, so the first queries see it.
+                if core.demo.is_some() {
+                    Box::pin(crate::account::load_on_start(&core)).await;
+                }
                 let _ = ready_tx.send(Ok(()));
-                let core = Rc::new(Core::new(config, Emitter(thread_sink), timeline, store));
                 run(core, rx).await;
             });
             // Let in-flight tasks finish their database writes before the runtime goes away.
@@ -349,7 +363,11 @@ async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
         Ok(n) => tracing::info!(count = n, "interrupted downloads reset"),
         Err(e) => warn!(error = %e, "cannot reset interrupted downloads"),
     }
-    crate::account::load_on_start(&core).await;
+    if core.demo.is_none() {
+        crate::account::load_on_start(&core).await;
+    } else {
+        core.emit_account_state();
+    }
     // Tray and launcher badge start with the stored count, not with zero.
     core.emit_unread_total();
     tokio::task::spawn_local(crate::send::outbox_worker(core.clone()));
@@ -418,6 +436,7 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "set_options" => crate::options::set_options(core, cmd).await,
         "submit_captcha" => send::submit_captcha(core, cmd).await,
         "request_sync" => crate::sync::request(core, cmd["what"].as_str().unwrap_or_default()).map(|()| json!({})),
+        "demo" => crate::demo::command(core, cmd).await,
         "network" => {
             core.metered.set(cmd["metered"].as_bool().unwrap_or(false));
             Ok(json!({"metered": core.metered.get()}))
@@ -431,11 +450,25 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
 
 /// Sends events to the embedding application.
 #[derive(Clone)]
-pub struct Emitter(pub Arc<dyn EventSink>);
+pub struct Emitter {
+    sink: Arc<dyn EventSink>,
+    /// Holds events back (while the demo account is filled).
+    quiet: Rc<Cell<bool>>,
+}
 
 impl Emitter {
+    pub fn new(sink: Arc<dyn EventSink>) -> Self {
+        Self { sink, quiet: Rc::new(Cell::new(false)) }
+    }
+
     pub fn emit(&self, ev: &str, v: Value) {
-        deliver(&*self.0, ev, v);
+        if !self.quiet.get() {
+            deliver(&*self.sink, ev, v);
+        }
+    }
+
+    pub(crate) fn set_quiet(&self, quiet: bool) {
+        self.quiet.set(quiet);
     }
 }
 
@@ -445,7 +478,8 @@ pub struct Core {
     pub emit: Emitter,
     pub db: RefCell<Timeline>,
     pub store: SqliteStore,
-    pub manager: RefCell<Option<Manager<SqliteStore, Registered>>>,
+    /// Service connection of the registered account (`None` without an account).
+    pub net: RefCell<Option<crate::net::Net>>,
     pub registration: RefCell<Option<crate::account::RegistrationSession>>,
     pub linking: RefCell<Option<tokio::task::AbortHandle>>,
     /// Counts `link_secondary` attempts; only the latest one may change the account state.
@@ -480,16 +514,19 @@ pub struct Core {
     pub typing: RefCell<HashMap<String, Vec<String>>>,
     /// Counter per "thread|author" so that only the latest typing start expires the indicator.
     pub typing_seq: RefCell<HashMap<String, u64>>,
+    /// The local stand-in for the service in demo mode.
+    pub demo: Option<Rc<crate::demo::Server>>,
 }
 
 impl Core {
     pub(crate) fn new(config: Config, emit: Emitter, db: Timeline, store: SqliteStore) -> Self {
+        let demo = config.demo.clone().map(|o| Rc::new(crate::demo::Server::new(o, store.clone())));
         Self {
             config,
             emit,
             db: RefCell::new(db),
             store,
-            manager: RefCell::new(None),
+            net: RefCell::new(None),
             registration: RefCell::new(None),
             linking: RefCell::new(None),
             linking_attempt: Cell::new(0),
@@ -509,12 +546,26 @@ impl Core {
             flushing: Cell::new(false),
             typing: RefCell::new(HashMap::new()),
             typing_seq: RefCell::new(HashMap::new()),
+            demo,
         }
     }
 
-    /// A clone of the registered manager (clones share connections and state).
-    pub fn manager(&self) -> Result<Manager<SqliteStore, Registered>> {
-        self.manager.borrow().clone().ok_or_else(|| anyhow!("not_registered"))
+    /// The service connection of the registered account (clones share connections and state).
+    pub fn net(&self) -> Result<crate::net::Net> {
+        self.net.borrow().clone().ok_or_else(|| anyhow!("not_registered"))
+    }
+
+    /// Whether an account is registered.
+    pub fn registered(&self) -> bool {
+        self.net.borrow().is_some()
+    }
+
+    /// Fails with `not_registered` without an account.
+    pub fn require_registered(&self) -> Result<()> {
+        if !self.registered() {
+            bail!("not_registered");
+        }
+        Ok(())
     }
 
     pub fn attachments_dir(&self) -> PathBuf {

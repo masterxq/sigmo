@@ -41,13 +41,6 @@ fn thread_arg(cmd: &Value) -> Result<(String, ThreadRef)> {
     Ok((t, r))
 }
 
-fn require_registered(core: &Core) -> Result<()> {
-    if core.manager.borrow().is_none() {
-        bail!("not_registered");
-    }
-    Ok(())
-}
-
 /// Next free timestamp for our own messages ((author, ts) identifies a message).
 pub(crate) fn own_timestamp(core: &Core) -> i64 {
     let db = core.db.borrow();
@@ -124,7 +117,7 @@ fn ensure_own_thread(core: &Core, thread: &str, tref: &ThreadRef) -> Result<()> 
 }
 
 pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
-    require_registered(core)?;
+    core.require_registered()?;
     let (thread, tref) = thread_arg(cmd)?;
     let body = s(cmd, "body").to_owned();
     let files = outgoing_files(&cmd["attachments"]);
@@ -202,7 +195,7 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 }
 
 pub async fn react(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
-    require_registered(core)?;
+    core.require_registered()?;
     let (thread, _) = thread_arg(cmd)?;
     let target_author = s(cmd, "target_author").to_owned();
     let target_ts = cmd["target_ts"].as_i64().ok_or_else(|| anyhow!("missing target_ts"))?;
@@ -230,7 +223,7 @@ pub async fn react(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 }
 
 pub async fn edit(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
-    require_registered(core)?;
+    core.require_registered()?;
     let (thread, _) = thread_arg(cmd)?;
     let target_ts = cmd["target_ts"].as_i64().ok_or_else(|| anyhow!("missing target_ts"))?;
     let body = s(cmd, "body").to_owned();
@@ -263,7 +256,7 @@ pub async fn delete(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         (id, db.self_aci().to_owned())
     };
     if everyone {
-        require_registered(core)?;
+        core.require_registered()?;
         if target_author != me {
             bail!("only own messages can be deleted for everyone");
         }
@@ -286,7 +279,7 @@ pub async fn mark_read(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     core.expiry_wake.notify_one();
     core.emit_thread(&thread);
     core.emit_unread_total();
-    if !refs.is_empty() && core.manager.borrow().is_some() {
+    if !refs.is_empty() && core.registered() {
         let refs: Vec<Value> = refs.iter().map(|(a, t)| json!({"author": a, "ts": t})).collect();
         // Without read receipts only our other devices learn about it.
         let receipts = crate::options::current(core).read_receipts;
@@ -319,7 +312,7 @@ pub async fn typing(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 /// `thread_set_expiry {thread, seconds}`: disappearing messages for a chat (0 = off). One-to-one chats and the
 /// note to self get a timer update message through the queue; groups change their group state on the server.
 pub async fn thread_set_expiry(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
-    require_registered(core)?;
+    core.require_registered()?;
     let (thread, tref) = thread_arg(cmd)?;
     let seconds = cmd["seconds"].as_i64().ok_or_else(|| anyhow!("missing seconds"))?;
     let seconds = u32::try_from(seconds).map_err(|_| anyhow!("invalid seconds: {seconds}"))?;
@@ -522,8 +515,7 @@ async fn send_receipts(core: &Rc<Core>, items: Vec<OutboxItem>) -> usize {
         let result = async {
             let u = Uuid::parse_str(&author).map_err(|_| anyhow!("permanent: bad author"))?;
             let receipt = ReceiptMessage { r#type: Some(receipt_message::Type::Delivery.into()), timestamp: timestamps };
-            let mut manager = core.manager()?;
-            manager.send_message(ServiceId::Aci(Aci::from(u)), receipt, now_ms() as u64).await?;
+            core.net()?.send(ServiceId::Aci(Aci::from(u)), receipt, now_ms() as u64).await?;
             anyhow::Ok(())
         }
         .await;
@@ -662,8 +654,7 @@ pub async fn submit_captcha(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         "" => core.proof_required.borrow().clone().ok_or_else(|| anyhow!("no_challenge"))?,
         t => t.to_owned(),
     };
-    let manager = core.manager()?;
-    manager.submit_recaptcha_challenge(&token, &captcha).await.map_err(|e| anyhow!("captcha rejected: {e}"))?;
+    core.net()?.submit_recaptcha(&token, &captcha).await.map_err(|e| anyhow!("captcha rejected: {e}"))?;
     core.proof_required.borrow_mut().take();
     core.outbox_wake.notify_one();
     Ok(json!({}))
@@ -682,21 +673,15 @@ fn group_context(core: &Core, thread: &str) -> Result<GroupContextV2> {
 
 /// Sends one content to a thread (contact, group or note to self).
 async fn deliver(core: &Rc<Core>, thread: &str, body: ContentBody, ts: u64) -> Result<()> {
-    let mut manager = core.manager()?;
+    let mut net = core.net()?;
     match ids::parse_thread(thread)? {
-        ThreadRef::Contact(u) => {
-            manager.send_message(ServiceId::Aci(Aci::from(u)), body, ts).await?;
-        }
+        ThreadRef::Contact(u) => net.send(ServiceId::Aci(Aci::from(u)), body, ts).await,
         ThreadRef::SelfNote => {
-            let me = manager.registration_data().service_ids.aci();
-            manager.send_message(ServiceId::Aci(me), body, ts).await?;
+            let me = net.aci();
+            net.send(ServiceId::Aci(me), body, ts).await
         }
-        ThreadRef::Group(_) => {
-            let mk = master_key(core, thread)?;
-            manager.send_message_to_group(&mk, body, ts).await?;
-        }
+        ThreadRef::Group(_) => net.send_to_group(&master_key(core, thread)?, body, ts).await,
     }
-    Ok(())
 }
 
 /// A data message with the thread's group context and its current disappearing-messages timer. Every message
@@ -745,13 +730,7 @@ async fn upload(core: &Rc<Core>, files: &[OutgoingFile]) -> Result<Vec<Attachmen
             bytes,
         ));
     }
-    let manager = core.manager()?;
-    manager
-        .upload_attachments(specs)
-        .await?
-        .into_iter()
-        .map(|r| r.map_err(|e| anyhow!("attachment upload failed: {e}")))
-        .collect()
+    core.net()?.upload_attachments(specs).await
 }
 
 /// Attachments of a queued message: uploaded once, the pointers are kept in the item for later attempts.
@@ -788,10 +767,9 @@ fn sync_request(what: &str) -> Result<SyncMessage> {
 
 async fn send_sync(core: &Rc<Core>, message: SyncMessage) -> Result<()> {
     let message = SyncMessage { padding: SyncMessage::with_padding(&mut rand::rng()).padding, ..message };
-    let mut manager = core.manager()?;
-    let me = manager.registration_data().service_ids.aci();
-    manager.send_message(ServiceId::Aci(me), message, now_ms() as u64).await?;
-    Ok(())
+    let mut net = core.net()?;
+    let me = net.aci();
+    net.send(ServiceId::Aci(me), message, now_ms() as u64).await
 }
 
 async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
@@ -870,8 +848,8 @@ async fn send_read(core: &Rc<Core>, p: &Value) -> Result<()> {
             None => by_author.push((a.to_owned(), vec![t as u64])),
         }
     }
-    let mut manager = core.manager()?;
-    let me = manager.registration_data().service_ids.aci();
+    let mut net = core.net()?;
+    let me = net.aci();
     let now = now_ms() as u64;
     let receipts = p["receipts"].as_bool().unwrap_or(true);
     for (author, timestamps) in by_author.iter().filter(|_| receipts) {
@@ -880,7 +858,7 @@ async fn send_read(core: &Rc<Core>, p: &Value) -> Result<()> {
             continue;
         }
         let receipt = ReceiptMessage { r#type: Some(receipt_message::Type::Read.into()), timestamp: timestamps.clone() };
-        manager.send_message(ServiceId::Aci(Aci::from(u)), receipt, now).await?;
+        net.send(ServiceId::Aci(Aci::from(u)), receipt, now).await?;
     }
     let read: Vec<sync_message::Read> = by_author
         .iter()

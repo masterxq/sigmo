@@ -18,10 +18,26 @@ pub fn contact_thread(aci: &str) -> String {
     format!("c:{aci}")
 }
 
+thread_local! {
+    /// Group identifiers by master key: the derivation is elliptic curve work, needed for every group message.
+    static GROUP_IDS: std::cell::RefCell<std::collections::HashMap<[u8; 32], String>> = Default::default();
+}
+
 /// 32 byte group identifier (hex), derived from the master key.
 pub fn group_id_hex(master_key: &[u8; 32]) -> String {
+    if let Some(id) = GROUP_IDS.with(|c| c.borrow().get(master_key).cloned()) {
+        return id;
+    }
     let params = GroupSecretParams::derive_from_master_key(GroupMasterKey::new(*master_key));
-    hex::encode(params.get_group_identifier())
+    let id = hex::encode(params.get_group_identifier());
+    GROUP_IDS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= 1024 {
+            c.clear();
+        }
+        c.insert(*master_key, id.clone());
+    });
+    id
 }
 
 pub fn group_thread(master_key: &[u8; 32]) -> String {

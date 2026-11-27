@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::core::{Config, Core, Emitter, EventSink};
+use crate::net::Net;
 use crate::timeline::Timeline;
 
 struct Collect(Arc<Mutex<Vec<Value>>>);
@@ -43,7 +44,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let config = Config { data_dir: dir.path().to_owned(), db_key: String::new(), servers: SignalServers::Staging };
+        let config = Config { data_dir: dir.path().to_owned(), db_key: String::new(), servers: SignalServers::Staging, demo: None };
         let timeline = Timeline::open(&dir.path().join("sigmo.db"), "").unwrap();
         let mut store = crate::core::open_store(&config).await.unwrap();
         let me = Uuid::new_v4();
@@ -61,9 +62,9 @@ impl Fixture {
         store.save_registration_data(&data).await.unwrap();
         let manager: Manager<_, Registered> = Manager::load_registered(store.clone()).await.unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
-        let core = Rc::new(Core::new(config, Emitter(Arc::new(Collect(events.clone()))), timeline, store));
+        let core = Rc::new(Core::new(config, Emitter::new(Arc::new(Collect(events.clone()))), timeline, store));
         core.db.borrow_mut().set_self_aci(&me.to_string()).unwrap();
-        *core.manager.borrow_mut() = Some(manager);
+        *core.net.borrow_mut() = Some(Net::Signal(manager));
         Self { _dir: dir, core, events, me, bob: Uuid::new_v4() }
     }
 
@@ -308,15 +309,13 @@ fn another_account_never_sees_the_old_timeline() {
         crate::receive::ingest(&f.core, &f.text(1000, "old")).await.unwrap();
         // The timeline was written by a different account.
         f.core.db.borrow_mut().set_self_aci(&Uuid::new_v4().to_string()).unwrap();
-        let manager = f.core.manager().unwrap();
-        crate::account::activate(&f.core, manager).await;
+        crate::account::activate(&f.core, f.core.net().unwrap()).await;
         assert_eq!(f.core.db.borrow().self_aci(), f.me.to_string());
         let threads = f.query(json!({"q": "threads"}));
         assert!(threads.as_array().unwrap().iter().all(|t| t["id"] != f.bob_thread()));
         // Activating the same account again keeps its history.
         crate::receive::ingest(&f.core, &f.text(2000, "new")).await.unwrap();
-        let manager = f.core.manager().unwrap();
-        crate::account::activate(&f.core, manager).await;
+        crate::account::activate(&f.core, f.core.net().unwrap()).await;
         assert_eq!(f.query(json!({"q": "messages", "thread": f.bob_thread()}))[0]["body"], "new");
     });
 }

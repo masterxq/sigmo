@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Playing time of audio attachments, read from the container without decoding. Covers the formats Signal
 //! clients record voice messages in: AAC in ADTS frames (Android), MPEG-4 audio (iOS) and Ogg with Opus or
-//! Vorbis.
+//! Vorbis, and uncompressed WAV.
 
 /// Files larger than this are not read for their duration.
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -14,6 +14,9 @@ pub fn duration_ms(bytes: &[u8]) -> Option<u64> {
     if bytes.starts_with(b"OggS") {
         return ogg_duration_ms(bytes);
     }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
+        return wav_duration_ms(bytes);
+    }
     adts_duration_ms(skip_id3(bytes))
 }
 
@@ -24,6 +27,22 @@ pub fn file_duration_ms(path: &str) -> Option<u64> {
         return None;
     }
     duration_ms(&std::fs::read(path).ok()?)
+}
+
+/// RIFF/WAVE: size of the `data` chunk divided by the byte rate of the `fmt ` chunk.
+fn wav_duration_ms(b: &[u8]) -> Option<u64> {
+    let (mut at, mut byte_rate) = (12usize, None);
+    while at + 8 <= b.len() {
+        let id = &b[at..at + 4];
+        let len = le_u32(b, at + 4)? as usize;
+        match id {
+            b"fmt " => byte_rate = le_u32(b, at + 16).filter(|r| *r > 0),
+            b"data" => return Some(len as u64 * 1000 / u64::from(byte_rate?)),
+            _ => {}
+        }
+        at = at.checked_add(8 + len + (len & 1))?;
+    }
+    None
 }
 
 fn be_u32(b: &[u8], at: usize) -> Option<u32> {

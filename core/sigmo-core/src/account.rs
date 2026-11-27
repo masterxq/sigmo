@@ -21,7 +21,7 @@ use presage::libsignal_service::websocket::registration::{
 };
 use presage::libsignal_service::websocket::{self, SignalWebSocket};
 use presage::libsignal_service::zkgroup::profiles::ProfileKey;
-use presage::manager::{Linking, Registered, RegistrationType};
+use presage::manager::Linking;
 use presage::store::{ContentsStore, StateStore, Store};
 use presage::Manager;
 use presage_store_sqlite::SqliteStore;
@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use tracing::{info, warn};
 
 use crate::core::Core;
+use crate::net::Net;
 use crate::presage_ext::{self, USER_AGENT};
 
 /// A verification session of a primary registration in progress.
@@ -50,10 +51,24 @@ fn set_state(core: &Core, state: &str) {
 
 /// Called once when the core starts: loads a registered account if there is one. Never touches the network.
 pub async fn load_on_start(core: &Rc<Core>) {
+    if let Some(demo) = core.demo.clone() {
+        let known = core.db.borrow().kv_get("state").ok().flatten().as_deref() == Some("registered");
+        if known || demo.options().registered {
+            if !known {
+                if let Err(e) = crate::demo::provision(core, &demo).await {
+                    warn!(error = %e, "cannot set up the demo account");
+                }
+            }
+            activate(core, Net::Demo(demo)).await;
+            return;
+        }
+        set_state(core, "unregistered");
+        return;
+    }
     if core.store.is_registered().await {
         match Manager::load_registered(core.store.clone()).await {
             Ok(manager) => {
-                activate(core, manager).await;
+                activate(core, Net::Signal(manager)).await;
                 return;
             }
             Err(e) => {
@@ -76,10 +91,10 @@ fn remove_account_files(core: &Core) {
     }
 }
 
-/// Makes a registered manager the active account and publishes its state. Local only (no network).
-pub(crate) async fn activate(core: &Rc<Core>, manager: Manager<SqliteStore, Registered>) {
-    let data = manager.registration_data();
-    let aci = data.service_ids.aci.to_string();
+/// Makes a registered account the active one and publishes its state. Local only (no network).
+pub(crate) async fn activate(core: &Rc<Core>, net: Net) {
+    let account = net.account();
+    let aci = account.aci.service_id_string();
     let previous = core.db.borrow().self_aci().to_owned();
     if !previous.is_empty() && previous != aci {
         // The timeline belongs to another account (for example after the protocol store was lost and a
@@ -90,10 +105,8 @@ pub(crate) async fn activate(core: &Rc<Core>, manager: Manager<SqliteStore, Regi
         }
         remove_account_files(core);
     }
-    let number = data.phone_number.to_string();
-    let device_id = u32::from(manager.device_id());
-    let primary = manager.registration_type() == RegistrationType::Primary;
-    let own_key = match manager.store().aci_protocol_store().get_identity_key_pair().await {
+    let (number, device_id, primary) = (account.number, account.device_id, account.primary);
+    let own_key = match core.store.aci_protocol_store().get_identity_key_pair().await {
         Ok(kp) => Some(hex::encode(kp.identity_key().serialize())),
         Err(e) => {
             warn!(error = %e, "cannot read the own identity key");
@@ -118,7 +131,7 @@ pub(crate) async fn activate(core: &Rc<Core>, manager: Manager<SqliteStore, Regi
         core.emit_error("account", format!("cannot store account: {e}"));
     }
     info!(primary, device_id, "account loaded");
-    *core.manager.borrow_mut() = Some(manager);
+    *core.net.borrow_mut() = Some(net);
     // Versions before the presage change kept a copy of every message there.
     crate::presage_ext::prune_message_store(core).await;
     core.emit_account_state();
@@ -126,6 +139,9 @@ pub(crate) async fn activate(core: &Rc<Core>, manager: Manager<SqliteStore, Regi
     // Our own name and avatar, possibly changed on another device.
     if !aci.is_empty() {
         crate::profile::schedule_profile_fetch(core, &aci);
+    }
+    if let Some(demo) = core.demo.clone() {
+        Box::pin(crate::demo::after_activate(core, &demo)).await;
     }
 }
 
@@ -153,7 +169,7 @@ fn linking_error(e: &presage::Error<presage_store_sqlite::SqliteStoreError>) -> 
 }
 
 pub async fn link_secondary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
-    if core.manager.borrow().is_some() {
+    if core.registered() {
         bail!("already_registered");
     }
     let device_name = cmd["device_name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Sigmo").to_owned();
@@ -161,11 +177,19 @@ pub async fn link_secondary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     set_state(core, "linking");
 
     let (tx, rx) = oneshot::channel();
-    let store = core.store.clone();
-    let servers = core.config.servers;
-    let task = tokio::task::spawn_local(async move {
-        Manager::<SqliteStore, Linking>::link_secondary_device(store, servers, device_name, tx).await
-    });
+    let task = if core.demo.is_some() {
+        let core = core.clone();
+        tokio::task::spawn_local(async move { crate::demo::link(&core, tx).await })
+    } else {
+        let store = core.store.clone();
+        let servers = core.config.servers;
+        tokio::task::spawn_local(async move {
+            Manager::<SqliteStore, Linking>::link_secondary_device(store, servers, device_name, tx)
+                .await
+                .map(Net::Signal)
+                .map_err(|e| linking_error(&e))
+        })
+    };
     *core.linking.borrow_mut() = Some(task.abort_handle());
 
     let emit = core.emit.clone();
@@ -183,14 +207,13 @@ pub async fn link_secondary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         core.linking.borrow_mut().take();
     }
     match res {
-        Ok(Ok(manager)) => {
+        Ok(Ok(net)) => {
             info!("linked as secondary device");
-            activate(core, manager).await;
+            activate(core, net).await;
             crate::sync::after_linking(core);
             Ok(json!({}))
         }
-        Ok(Err(e)) => {
-            let err = linking_error(&e);
+        Ok(Err(err)) => {
             warn!(error = %err, "linking failed");
             if current {
                 set_state(core, "unregistered");
@@ -208,7 +231,7 @@ pub async fn link_secondary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 
 /// `cancel_linking`: ends a running `link_secondary` (it answers `cancelled`).
 pub fn cancel_linking(core: &Rc<Core>) -> Result<Value> {
-    if core.manager.borrow().is_some() {
+    if core.registered() {
         bail!("already_registered");
     }
     let running = core.linking.borrow().is_some();
@@ -257,7 +280,7 @@ async fn session_for(core: &Core, phone: &PhoneNumber) -> Result<(RegistrationSe
 }
 
 pub async fn register_primary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
-    if core.manager.borrow().is_some() {
+    if core.registered() {
         bail!("already_registered");
     }
     let phone = PhoneNumber::from_str(cmd["phone"].as_str().unwrap_or_default()).context("invalid phone number")?;
@@ -268,45 +291,56 @@ pub async fn register_primary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         c.strip_suffix('/').unwrap_or(c).to_owned()
     });
     set_state(core, "registering");
+    let result = match &core.demo {
+        Some(demo) => demo.request_code(&phone.to_string(), captcha.as_deref()).ok_or(RegError::Captcha),
+        None => request_in_session(core, &phone, captcha.as_deref(), voice).await,
+    };
+    match result {
+        Ok(meta) => {
+            let mut info = session_info(&meta);
+            info["transport"] = json!(if voice { "voice" } else { "sms" });
+            let v = emit_step(core, "code_sent", info);
+            if let Some(n) = meta.next_call {
+                emit_step(core, "voice_available", json!({"in_seconds": n}));
+            }
+            Ok(v)
+        }
+        Err(RegError::Captcha) => Ok(emit_step(core, "captcha_required", json!({}))),
+        Err(RegError::VoiceLater(n)) => Ok(emit_step(core, "voice_available", json!({"in_seconds": n}))),
+        Err(RegError::Failed(msg, extra)) => {
+            let mut extra = extra;
+            extra["message"] = json!(msg.clone());
+            emit_step(core, "failed", extra);
+            Err(anyhow!(msg))
+        }
+        Err(RegError::SessionGone) => {
+            emit_step(core, "failed", json!({"message": "verification session expired"}));
+            Err(anyhow!("session_expired"))
+        }
+    }
+}
 
-    // One retry with a fresh session when the server forgot ours.
-    for attempt in 0..2 {
-        let (mut session, created) = session_for(core, &phone).await?;
-        let result = request_code(&mut session, created, captcha.as_deref(), voice).await;
-        match result {
-            Err(RegError::SessionGone) if attempt == 0 => continue,
+/// Requests a code in the verification session of `phone`, which is kept for the next call (one retry with a
+/// fresh session when the server forgot ours).
+async fn request_in_session(
+    core: &Core,
+    phone: &PhoneNumber,
+    captcha: Option<&str>,
+    voice: bool,
+) -> std::result::Result<RegistrationSessionMetadataResponse, RegError> {
+    let mut retried = false;
+    loop {
+        let (mut session, created) =
+            session_for(core, phone).await.map_err(|e| RegError::Failed(format!("{e:#}"), json!({})))?;
+        match request_code(&mut session, created, captcha, voice).await {
+            Err(RegError::SessionGone) if !retried => retried = true,
+            Err(RegError::SessionGone) => return Err(RegError::SessionGone),
             other => {
-                let keep = !matches!(other, Err(RegError::SessionGone));
-                if keep {
-                    *core.registration.borrow_mut() = Some(session);
-                }
-                return match other {
-                    Ok(meta) => {
-                        let mut info = session_info(&meta);
-                        info["transport"] = json!(if voice { "voice" } else { "sms" });
-                        let v = emit_step(core, "code_sent", info);
-                        if let Some(n) = meta.next_call {
-                            emit_step(core, "voice_available", json!({"in_seconds": n}));
-                        }
-                        Ok(v)
-                    }
-                    Err(RegError::Captcha) => Ok(emit_step(core, "captcha_required", json!({}))),
-                    Err(RegError::VoiceLater(n)) => Ok(emit_step(core, "voice_available", json!({"in_seconds": n}))),
-                    Err(RegError::Failed(msg, extra)) => {
-                        let mut extra = extra;
-                        extra["message"] = json!(msg.clone());
-                        emit_step(core, "failed", extra);
-                        Err(anyhow!(msg))
-                    }
-                    Err(RegError::SessionGone) => {
-                        emit_step(core, "failed", json!({"message": "verification session expired"}));
-                        Err(anyhow!("session_expired"))
-                    }
-                };
+                *core.registration.borrow_mut() = Some(session);
+                return other;
             }
         }
     }
-    unreachable!("loop returns")
 }
 
 enum RegError {
@@ -377,6 +411,25 @@ pub async fn confirm_code(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let code: String = cmd["code"].as_str().unwrap_or_default().chars().filter(|c| c.is_ascii_digit()).collect();
     if code.is_empty() {
         bail!("missing code");
+    }
+    if let Some(demo) = core.demo.clone() {
+        return match demo.confirm_code(&code) {
+            Ok(()) => {
+                crate::demo::provision(core, &demo).await?;
+                info!("registered as primary device");
+                activate(core, Net::Demo(demo.clone())).await;
+                Ok(json!({"aci": demo.me().service_id_string()}))
+            }
+            Err("wrong_code") => {
+                emit_step(core, "failed", json!({"message": "wrong code"}));
+                bail!("wrong_code")
+            }
+            Err("registration_lock") => {
+                emit_step(core, "failed", json!({"message": "registration_lock", "time_remaining": 86_400_000}));
+                bail!("registration_lock")
+            }
+            Err(other) => bail!(other),
+        };
     }
     let mut session = core.registration.borrow_mut().take().ok_or_else(|| anyhow!("no_registration_session"))?;
     if session.ws.is_closed() {
@@ -477,7 +530,7 @@ pub async fn confirm_code(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     store.save_registration_data(&data).await?;
     let manager = Manager::load_registered(store).await?;
     info!("registered as primary device");
-    activate(core, manager).await;
+    activate(core, Net::Signal(manager)).await;
     Ok(json!({"aci": aci.to_string()}))
 }
 
@@ -489,19 +542,19 @@ pub async fn set_pin(_core: &Rc<Core>, _cmd: &Value) -> Result<Value> {
 // ------------------------------------------------------------------------------------------------- devices
 
 pub async fn devices(core: &Rc<Core>) -> Result<Value> {
-    let manager = core.manager()?;
-    let list = manager.devices().await?;
-    let own = u32::from(manager.device_id());
-    let devices: Vec<Value> = list
+    let net = core.net()?;
+    let own = net.account().device_id;
+    let devices: Vec<Value> = net
+        .devices()
+        .await?
         .into_iter()
         .map(|d| {
-            let id = u32::from(d.id);
             json!({
-                "id": id,
-                "name": d.name.unwrap_or_default(),
-                "created": d.created_at.timestamp_millis(),
-                "last_seen": d.last_seen.timestamp_millis(),
-                "this_device": id == own,
+                "id": d.id,
+                "name": d.name,
+                "created": d.created,
+                "last_seen": d.last_seen,
+                "this_device": d.id == own,
             })
         })
         .collect();
@@ -509,10 +562,9 @@ pub async fn devices(core: &Rc<Core>) -> Result<Value> {
 }
 
 pub async fn unlink_device(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
-    let manager = core.manager()?;
+    let net = core.net()?;
     let id = cmd["device_id"].as_u64().ok_or_else(|| anyhow!("missing device_id"))?;
-    let id = u32::try_from(id)?;
-    manager.unlink_secondary(id).await?;
+    net.unlink_device(u32::try_from(id)?).await?;
     Ok(json!({}))
 }
 
@@ -524,12 +576,10 @@ pub async fn logout(core: &Rc<Core>) -> Result<Value> {
     crate::receive::stop_and_wait(core, std::time::Duration::from_secs(2)).await;
     next_linking_attempt(core);
     core.registration.borrow_mut().take();
-    let manager = core.manager.borrow_mut().take();
-    if let Some(m) = &manager {
-        if m.registration_type() == RegistrationType::Secondary {
-            if let Err(e) = m.unlink_self().await {
-                warn!(error = %e, "unlinking this device failed");
-            }
+    let net = core.net.borrow_mut().take();
+    if let Some(net) = &net {
+        if let Err(e) = net.unlink_self().await {
+            warn!(error = %e, "unlinking this device failed");
         }
     }
     let mut store = core.store.clone();

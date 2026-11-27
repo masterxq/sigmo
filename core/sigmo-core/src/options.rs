@@ -105,7 +105,7 @@ pub async fn set_options(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     }
     let changed = store(core, &changes)?;
     let primary = core.db.borrow().kv_get("primary")?.as_deref() == Some("1");
-    if changed && primary && core.manager.borrow().is_some() {
+    if changed && primary && core.registered() {
         let o = current(core);
         crate::send::queue_sync(
             core,

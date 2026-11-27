@@ -11,6 +11,10 @@ mod ffi {
         /// Starts the core thread; fails when the databases cannot be opened (for example a wrong key).
         fn sigmo_core_start(data_dir: &str, db_key: &str, sink: UniquePtr<EventSink>) -> Result<Box<CoreHandle>>;
 
+        /// Starts a core in demo mode: sample account and data, never the network. `data_dir` has to be empty or
+        /// the directory of an earlier demo core; `options` is a JSON object (see docs/schnittstelle.md).
+        fn sigmo_core_start_demo(data_dir: &str, options: &str, sink: UniquePtr<EventSink>) -> Result<Box<CoreHandle>>;
+
         /// Queues a command (JSON object with "cmd"); returns its id. The outcome arrives as event "result".
         fn command(self: &CoreHandle, json: &str) -> u64;
 
@@ -70,6 +74,17 @@ fn sigmo_core_start(
 ) -> Result<Box<CoreHandle>, String> {
     sigmo_core::init_logging();
     sigmo_core::start(Config::new(data_dir, db_key), Box::new(Sink(sink)))
+        .map(|h| Box::new(CoreHandle(h)))
+        .map_err(|e| format!("{e:#}"))
+}
+
+fn sigmo_core_start_demo(
+    data_dir: &str,
+    options: &str,
+    sink: cxx::UniquePtr<ffi::EventSink>,
+) -> Result<Box<CoreHandle>, String> {
+    sigmo_core::init_logging();
+    sigmo_core::start_demo(data_dir, options, Box::new(Sink(sink)))
         .map(|h| Box::new(CoreHandle(h)))
         .map_err(|e| format!("{e:#}"))
 }

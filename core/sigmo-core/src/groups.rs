@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Groups v2: mirror of presage's group cache into the timeline, and group management through
-//! libsignal-service's GroupsManager (presage has no API for it).
+//! Groups v2: mirror of presage's group cache into the timeline, and group management through the group
+//! server (`net::Groups`; presage has no API for it).
 //!
 //! Every change is a signed `GroupChange` from the group server; it goes to the members inside a
 //! `GroupContextV2`, then the new group state is fetched into presage's store (presage itself only refetches
@@ -10,21 +10,17 @@ use std::rc::Rc;
 
 use anyhow::{anyhow, bail, Context, Result};
 use presage::libsignal_service::groups_v2::{
-    decrypt_group, AccessControl, AccessRequired, GroupMemberCandidate, GroupOperations, GroupsManager,
-    InMemoryCredentialsCache, Role,
+    AccessControl, AccessRequired, GroupMemberCandidate, GroupOperations, Role,
 };
 use presage::libsignal_service::prelude::{GroupMasterKey, GroupSecretParams, ProtobufMessage};
 use presage::libsignal_service::proto::group_change::Actions;
 use presage::libsignal_service::proto::{DataMessage, GroupContextV2};
 use presage::libsignal_service::protocol::{Aci, Pni, ServiceId};
-use presage::libsignal_service::push_service::{PushService, ServiceError};
+use presage::libsignal_service::push_service::ServiceError;
 use presage::libsignal_service::zkgroup::ServerPublicParams;
-use presage::manager::Registered;
 use presage::model::groups::Group;
 use presage::model::ServiceIdType;
 use presage::store::ContentsStore;
-use presage::Manager;
-use presage_store_sqlite::SqliteStore;
 use rand::rngs::ThreadRng;
 use rand::Rng;
 use serde_json::{json, Value};
@@ -32,16 +28,13 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::core::Core;
+use crate::net::{Groups, Net};
 use crate::ids;
-use crate::presage_ext;
-use crate::service;
 use crate::timeline::{now_ms, ThreadField};
 
 /// Signal's limits for group attributes (characters).
 pub const TITLE_MAX: usize = 32;
 pub const DESCRIPTION_MAX: usize = 480;
-
-type Gm = GroupsManager<InMemoryCredentialsCache>;
 
 /// `group_create {title, members, avatar}` -> `{thread}`.
 pub async fn create(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
@@ -51,31 +44,26 @@ pub async fn create(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 
 async fn create_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let title = validate_title(cmd["title"].as_str().unwrap_or_default())?;
-    let manager = core.manager()?;
-    let data = manager.registration_data();
-    let self_aci = data.service_ids.aci();
-    let servers = data.signal_servers;
-    let own_key = data.profile_key();
+    let net = core.net()?;
+    let self_aci = net.aci();
     let members = parse_acis(&cmd["members"], self_aci)?;
     let avatar = avatar_arg(cmd).await?;
 
     let mut rng = rand::rng();
     let master_key: [u8; 32] = rng.random();
-    let params = service::server_public_params(servers);
-    let push = presage_ext::identified_push_service(&manager)?;
-    let self_credential = service::profile_key_credential(&push, &mut rng, self_aci, own_key, &params)
-        .await
-        .context("own profile key credential")?;
+    let mut gs = net.groups().await?;
+    let params = gs.params();
+    let self_credential =
+        gs.profile_key_credential(self_aci, net.profile_key()).await.context("own profile key credential")?;
     let mut candidates = Vec::with_capacity(members.len());
     for aci in &members {
-        candidates.push(candidate(core, &push, &params, *aci, &mut rng).await);
+        candidates.push(candidate(core, &gs, *aci).await);
     }
     let invited: Vec<Aci> =
         candidates.iter().filter(|c| c.credential.is_none()).filter_map(|c| Aci::try_from(c.service_id).ok()).collect();
 
-    let mut gm = presage_ext::groups_manager(&manager).await?;
     let avatar_key = match avatar {
-        Some(Some(bytes)) => gm.upload_avatar(&mut rng, &master_key, &bytes).await.map_err(group_error)?,
+        Some(Some(bytes)) => gs.upload_avatar(&master_key, &bytes).await.map_err(group_error)?,
         _ => String::new(),
     };
     let group = operations(&master_key)
@@ -91,13 +79,12 @@ async fn create_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
             &mut rng,
         )
         .map_err(|e| anyhow!("cannot build group: {e}"))?;
-    let response = gm.create_group(&mut rng, &master_key, group).await.map_err(group_error)?;
-    match response.group {
-        Some(g) => core.store.save_group(master_key, decrypt_group(&master_key, g)?).await?,
-        None => fetch_into_store(core, &mut gm, &master_key).await?,
+    match gs.create(&master_key, group).await? {
+        Some(g) => core.store.save_group(master_key, g).await?,
+        None => fetch_into_store(core, &mut gs, &master_key).await?,
     }
     // Revision 0 without a change: members fetch the new group themselves.
-    send_update(&manager, &master_key, 0, None, &invited).await;
+    send_update(&net, &master_key, 0, None, &invited).await;
     let id = refresh_from_store(core, &master_key).await.unwrap_or_else(|| ids::group_thread(&master_key));
     system_message(core, &id, "group_update");
     Ok(json!({"thread": id}))
@@ -123,14 +110,14 @@ async fn update_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     if title.is_none() && description.is_none() && avatar.is_none() {
         bail!("nothing to change");
     }
-    let manager = core.manager()?;
-    let mut gm = presage_ext::groups_manager(&manager).await?;
+    let net = core.net()?;
+    let mut gs = net.groups().await?;
     let avatar_key = match avatar {
-        Some(Some(bytes)) => Some(gm.upload_avatar(&mut rand::rng(), &mk, &bytes).await.map_err(group_error)?),
+        Some(Some(bytes)) => Some(gs.upload_avatar(&mk, &bytes).await.map_err(group_error)?),
         Some(None) => Some(String::new()),
         None => None,
     };
-    let id = change_group(core, &manager, &mut gm, &mk, Leave::No, &[], "group_update", |ops, _group, actions, rng| {
+    let id = change_group(core, &net, &mut gs, &mk, Leave::No, &[], "group_update", |ops, _group, actions, rng| {
         if let Some(t) = &title {
             actions.modify_title = Some(ops.build_modify_title_action(t, rng));
         }
@@ -154,10 +141,10 @@ pub async fn set_expiry(core: &Rc<Core>, thread: &str, seconds: u32) -> Result<V
 
 async fn set_expiry_impl(core: &Rc<Core>, thread: &str, seconds: u32) -> Result<Value> {
     let (_, mk) = group_ref(core, &json!({"group": thread}))?;
-    let manager = core.manager()?;
-    let mut gm = presage_ext::groups_manager(&manager).await?;
+    let net = core.net()?;
+    let mut gs = net.groups().await?;
     let entry = format!("expire_timer:{seconds}");
-    let id = change_group(core, &manager, &mut gm, &mk, Leave::No, &[], &entry, |ops, _group, actions, rng| {
+    let id = change_group(core, &net, &mut gs, &mk, Leave::No, &[], &entry, |ops, _group, actions, rng| {
         actions.modify_disappearing_message_timer =
             Some(ops.build_modify_disappearing_messages_timer_action(seconds, rng));
         Ok(())
@@ -180,10 +167,8 @@ pub async fn add_members(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 
 async fn add_members_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (_, mk) = group_ref(core, cmd)?;
-    let manager = core.manager()?;
-    let data = manager.registration_data();
-    let self_aci = data.service_ids.aci();
-    let params = service::server_public_params(data.signal_servers);
+    let net = core.net()?;
+    let self_aci = net.aci();
     let group = core.store.group(mk).await?.ok_or_else(|| anyhow!("not_member"))?;
     let members: Vec<Aci> = parse_acis(&cmd["members"], self_aci)?
         .into_iter()
@@ -192,17 +177,16 @@ async fn add_members_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     if members.is_empty() {
         return Ok(json!({"added": 0, "invited": 0}));
     }
-    let push = presage_ext::identified_push_service(&manager)?;
-    let mut rng = rand::rng();
+    let mut gs = net.groups().await?;
+    let params = gs.params();
     let mut candidates = Vec::with_capacity(members.len());
     for aci in &members {
-        candidates.push(candidate(core, &push, &params, *aci, &mut rng).await);
+        candidates.push(candidate(core, &gs, *aci).await);
     }
     let invited: Vec<Aci> =
         candidates.iter().filter(|c| c.credential.is_none()).filter_map(|c| Aci::try_from(c.service_id).ok()).collect();
     let added = candidates.len() - invited.len();
-    let mut gm = presage_ext::groups_manager(&manager).await?;
-    let id = change_group(core, &manager, &mut gm, &mk, Leave::No, &invited, "group_update", |ops, _group, actions, _rng| {
+    let id = change_group(core, &net, &mut gs, &mk, Leave::No, &invited, "group_update", |ops, _group, actions, _rng| {
         add_member_actions(ops, &params, self_aci, &candidates, actions)
     })
     .await?;
@@ -218,8 +202,8 @@ pub async fn remove_member(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 async fn remove_member_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (_, mk) = group_ref(core, cmd)?;
     let member = parse_aci(cmd["member"].as_str().unwrap_or_default())?;
-    let manager = core.manager()?;
-    if member == manager.registration_data().service_ids.aci() {
+    let net = core.net()?;
+    if member == net.aci() {
         bail!("use group_leave to leave a group");
     }
     let group = core.store.group(mk).await?.ok_or_else(|| anyhow!("not_member"))?;
@@ -229,8 +213,8 @@ async fn remove_member_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     }
     // A removed member is no longer in the group; tell them directly.
     let extra: Vec<Aci> = if full { vec![member] } else { vec![] };
-    let mut gm = presage_ext::groups_manager(&manager).await?;
-    let id = change_group(core, &manager, &mut gm, &mk, Leave::No, &extra, "group_update", |ops, group, actions, _rng| {
+    let mut gs = net.groups().await?;
+    let id = change_group(core, &net, &mut gs, &mk, Leave::No, &extra, "group_update", |ops, group, actions, _rng| {
         remove_member_actions(ops, group, member, actions)
     })
     .await?;
@@ -246,8 +230,8 @@ pub async fn leave(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 
 async fn leave_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (_, mk) = group_ref(core, cmd)?;
-    let manager = core.manager()?;
-    let self_aci = manager.registration_data().service_ids.aci();
+    let net = core.net()?;
+    let self_aci = net.aci();
     let new_admin = match cmd["new_admin"].as_str().filter(|s| !s.is_empty()) {
         Some(s) => Some(parse_aci(s)?),
         None => None,
@@ -258,8 +242,8 @@ async fn leave_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     }
     // Checked before talking to the server, so the error is clean.
     leave_actions(&operations(&mk), &group, self_aci, new_admin, &mut Actions::default())?;
-    let mut gm = presage_ext::groups_manager(&manager).await?;
-    let id = change_group(core, &manager, &mut gm, &mk, Leave::Yes, &[], "group_update", |ops, group, actions, _rng| {
+    let mut gs = net.groups().await?;
+    let id = change_group(core, &net, &mut gs, &mk, Leave::Yes, &[], "group_update", |ops, group, actions, _rng| {
         leave_actions(ops, group, self_aci, new_admin, actions)
     })
     .await?;
@@ -345,16 +329,10 @@ fn group_ref(core: &Core, cmd: &Value) -> Result<(String, [u8; 32])> {
 
 /// A member candidate with an expiring profile key credential if the profile key is known and the server
 /// hands one out; otherwise the member gets invited.
-async fn candidate(
-    core: &Core,
-    push: &PushService,
-    params: &ServerPublicParams,
-    aci: Aci,
-    rng: &mut ThreadRng,
-) -> GroupMemberCandidate {
+async fn candidate(core: &Core, gs: &Groups, aci: Aci) -> GroupMemberCandidate {
     let key = core.store.profile_key(&ServiceId::Aci(aci)).await.ok().flatten();
     let credential = match key {
-        Some(key) => match service::profile_key_credential(push, rng, aci, key, params).await {
+        Some(key) => match gs.profile_key_credential(aci, key).await {
             Ok(c) => Some(c),
             Err(e) => {
                 debug!(aci = %aci.service_id_string(), error = %e, "no profile key credential, inviting");
@@ -447,7 +425,7 @@ enum Leave {
     Yes,
 }
 
-fn group_error(e: ServiceError) -> anyhow::Error {
+pub(crate) fn group_error(e: ServiceError) -> anyhow::Error {
     match e {
         ServiceError::Unauthorized => anyhow!("forbidden"),
         ServiceError::RateLimitExceeded { .. } => anyhow!("rate_limited"),
@@ -458,9 +436,9 @@ fn group_error(e: ServiceError) -> anyhow::Error {
 }
 
 /// Fetches the current group state from the server into presage's store.
-async fn fetch_into_store(core: &Core, gm: &mut Gm, mk: &[u8; 32]) -> Result<()> {
-    let encrypted = gm.fetch_encrypted_group(&mut rand::rng(), mk).await.map_err(group_error)?;
-    core.store.save_group(*mk, decrypt_group(mk, encrypted)?).await?;
+async fn fetch_into_store(core: &Core, gs: &mut Groups, mk: &[u8; 32]) -> Result<()> {
+    let group = gs.fetch(mk).await?;
+    core.store.save_group(*mk, group).await?;
     Ok(())
 }
 
@@ -469,8 +447,8 @@ async fn fetch_into_store(core: &Core, gm: &mut Gm, mk: &[u8; 32]) -> Result<()>
 /// thread id.
 async fn change_group(
     core: &Rc<Core>,
-    manager: &Manager<SqliteStore, Registered>,
-    gm: &mut Gm,
+    net: &Net,
+    gs: &mut Groups,
     mk: &[u8; 32],
     leave: Leave,
     extra: &[Aci],
@@ -485,23 +463,23 @@ async fn change_group(
         let revision = group.revision + 1;
         let mut actions = Actions { version: revision, ..Default::default() };
         build(&ops, &group, &mut actions, &mut rng)?;
-        match gm.modify_group(&mut rng, mk, actions).await {
+        match gs.modify(mk, actions).await {
             Ok(change) => break (change, revision),
             Err(ServiceError::UnhandledResponseCode { status, .. }) if status.as_u16() == 409 && !retried => {
                 debug!("group revision conflict, refetching");
                 retried = true;
-                fetch_into_store(core, gm, mk).await?;
+                fetch_into_store(core, gs, mk).await?;
             }
             Err(e) => return Err(group_error(e)),
         }
     };
     if leave == Leave::No {
-        if let Err(e) = fetch_into_store(core, gm, mk).await {
+        if let Err(e) = fetch_into_store(core, gs, mk).await {
             warn!(error = %e, "cannot fetch the changed group");
         }
     }
     // With the old state still in the store, a leave message reaches all remaining members.
-    send_update(manager, mk, revision, Some(change.encode_to_vec()), extra).await;
+    send_update(net, mk, revision, Some(change.encode_to_vec()), extra).await;
     if leave == Leave::Yes {
         core.store.mark_group_left(*mk).await?;
     }
@@ -512,7 +490,7 @@ async fn change_group(
 
 /// Sends the group context (and the signed change) to the members and to `extra` recipients.
 async fn send_update(
-    manager: &Manager<SqliteStore, Registered>,
+    net: &Net,
     mk: &[u8; 32],
     revision: u32,
     change: Option<Vec<u8>>,
@@ -528,12 +506,12 @@ async fn send_update(
         timestamp: Some(ts),
         ..Default::default()
     };
-    let mut manager = manager.clone();
-    if let Err(e) = manager.send_message_to_group(mk, message.clone(), ts).await {
+    let mut net = net.clone();
+    if let Err(e) = net.send_to_group(mk, message.clone(), ts).await {
         warn!(error = %e, "cannot send group update to the members");
     }
     for aci in extra {
-        if let Err(e) = manager.send_message(*aci, message.clone(), ts).await {
+        if let Err(e) = net.send(ServiceId::Aci(*aci), message.clone(), ts).await {
             warn!(aci = %aci.service_id_string(), error = %e, "cannot send group update");
         }
     }
@@ -659,9 +637,8 @@ async fn update_avatar(core: &Rc<Core>, mk: &[u8; 32], id: &str, key: &str, revi
         let _ = db.kv_set(&kv_key, key);
         return;
     }
-    let Ok(mut manager) = core.manager() else { return };
-    let context = GroupContextV2 { master_key: Some(mk.to_vec()), revision: Some(revision), group_change: None };
-    let result = manager.retrieve_group_avatar(context).await;
+    let Ok(net) = core.net() else { return };
+    let result = net.group_avatar(mk, revision).await;
     if core.epoch.get() != epoch {
         return;
     }

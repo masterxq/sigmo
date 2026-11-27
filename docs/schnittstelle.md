@@ -1,13 +1,15 @@
 # Schnittstelle Kern <-> Oberfläche
 
 Der Rust-Kern (`core/sigmo-ffi`) und die C++-Seite (`src/bridge/CoreBridge`) tauschen JSON aus. Das hält die
-cxx-Brücke klein und erlaubt eine Attrappe (`MockCore`) für die Oberflächenentwicklung ohne Signal-Konto.
+cxx-Brücke klein. Für Oberflächenentwicklung, Bildschirmfotos und UI-Tests ohne Signal-Konto gibt es den
+Demo-Modus des Kerns (siehe unten).
 
 ## Brücke (cxx)
 
 ```rust
 // Rust stellt bereit
 fn sigmo_core_start(data_dir: &str, db_key: &str, sink: UniquePtr<EventSink>) -> Result<Box<CoreHandle>>;
+fn sigmo_core_start_demo(data_dir: &str, options: &str, sink: UniquePtr<EventSink>) -> Result<Box<CoreHandle>>;
 impl CoreHandle {
     fn command(&self, json: &str) -> u64;   // asynchron, liefert die Befehls-ID; Ergebnis als Ereignis "result"
     fn query(&self, json: &str) -> String;  // synchron, nur lesend, aus dem Qt-Hauptthread; antwortet sofort aus der DB
@@ -101,6 +103,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `submit_captcha` | `captcha` (Token aus `signalcaptcha://…`, Präfix wird entfernt), `token` (aus `captcha_required`, optional = der offene) | löst die Server-Prüfung, danach sendet die Warteschlange weiter; Fehler `no_challenge`, `captcha rejected: …` |
 | `set_options` | `read_receipts`, `typing_indicators`, `link_previews` (je bool), `auto_download_max_bytes` (Zahl, 0 = aus), je optional, fehlt = unverändert | `data` wie Abfrage `options`; bei Änderung Ereignis `options`; auf dem Hauptgerät Sync der Schalter an gekoppelte Geräte |
 | `request_sync` | `what` `contacts`/`blocked`/`config`/`groups` | fordert beim Hauptgerät erneut an (`contacts` liest zusätzlich den Storage Service) bzw. liest den Storage Service (`groups`); Ereignisse `sync`; nur auf gekoppelten Geräten (sonst `not_supported`) |
+| `demo` | `action`, `thread`, ... | nur im Demo-Modus (sonst `unknown_command`), siehe Demo-Modus |
 | `network` | `metered` (bool) | Laufzeitzustand, nicht gespeichert: bei Volumentarif lädt der Kern nur noch Sprachnachrichten automatisch; `data {metered}` |
 
 Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung nach `:`): `not_registered`,
@@ -110,6 +113,50 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 `invalid group: …`, `invalid thread id: …`, `message not found`, `empty message`, `missing seconds`,
 `invalid seconds: …`, `provisioning_expired`, `linking_failed: …`, `cancelled`. Andere Fehler sind freier Text.
 Fehler von `sigmo_core_start` siehe Brücke.
+
+## Demo-Modus
+
+`sigmo_core_start_demo` startet denselben Kern mit einer lokalen Attrappe des Signal-Dienstes statt des Netzes:
+Senden, Empfangen, Anhänge, Profile, Gruppenserver, Geräte und Storage Service antworten aus Beispieldaten. Alles
+andere (Datenbank, Warteschlange, Empfangsverarbeitung, Gruppen- und Profillogik, Ereignisse, Abfragen) ist der
+Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf und kennt kein echtes Konto.
+
+- `data_dir` muss leer sein oder von einem früheren Demo-Kern stammen (Marke `.sigmo-demo`, legt der Kern an);
+  sonst Startfehler `io: not a demo directory: …`. Ohne Datenbankschlüssel (unverschlüsselt).
+- `options` (JSON, alles optional): `state` `registered` (Vorgabe: Beispielkonto, gekoppeltes Gerät) oder
+  `unregistered` (Einrichtung: Koppeln oder Registrieren legt dann das Beispielkonto an), `link_delay_ms` (Vorgabe
+  8000: Zeit von `provisioning_url` bis zum Abschluss des Koppelns), `simulate` (bool, Vorgabe false: solange
+  verbunden alle 9 s Tippen und eine Nachricht in einem von vier Chats).
+- Mit `state:"registered"` ist das Konto vollständig, wenn `sigmo_core_start_demo` zurückkehrt (Debug-Bau etwa
+  1,5 s, Bilder werden erzeugt): Abfragen sehen sofort alle Daten. Ereignisse aus dem Befüllen gibt es nicht; nach
+  dem Start kommen `account_state` und `unread_total` wie beim echten Kern. Nach Koppeln/Registrieren kommen nach
+  dem Befüllen `account_state`, `profile_updated`, `contacts_changed`, `thread_updated` je Chat und `unread_total`.
+- Wie echt: gesendet wird erst nach `connect` (dann `sent`, nach 0,6 s `delivered`, nach 2 s `read`); ohne
+  Verbindung bleiben Nachrichten `pending`. Die Nachricht an „Bist du noch dabei?“ (Kontakt ohne Signal-Konto)
+  wird nach dem ersten `connect` `failed` (mit `error {scope:"send"}`). Ein gekoppeltes Demo-Gerät fordert wie
+  echt Kontakte, Blockliste und Einstellungen an und bekommt sie.
+- Registrieren: `register_primary` ohne `captcha` -> `captcha_required`, mit beliebigem `captcha` -> `code_sent`
+  (und `voice_available`); `confirm_code`: 6 Ziffern gelten, beginnt der Code mit `9`, kommt die
+  Registrierungssperre (`failed`, Fehler `registration_lock`), sonst `wrong_code`.
+- `contact_lookup`: bekannte Nummern und Benutzernamen (`finn.42`) finden ihre Person, eine Nummer mit `404`
+  niemanden (`not_found`), jede andere Nummer die Beispielperson „Paula Richter“.
+- Beispieldaten (feste ACIs, Nummern `+49151000001xx`, eigene Nummer `+4915100000000`, Name Alex Berger):
+  Einzelchats mit Bildern, Sprachnachrichten (WAV, mit `duration_ms`), Sticker, Zitat, Reaktionen, bearbeiteter
+  und gelöschter Nachricht, PDF (`remote`), verschwindenden Nachrichten, `identity_changed`; Gruppen mit Admins,
+  offener Einladung, Einladungslink, Beschreibung, Bild; ungelesene, stumme, archivierte Chats, Entwurf, Notiz an
+  mich; Kontakt nur mit Nummer, nur mit Benutzername, nur mit ACI, blockiert, verifiziert; Gruppenmitglied ohne
+  Einzelchat mit Bild und Nummer (Clara Wagner); drei Geräte.
+- Befehl `demo` (Gegenseite spielen; braucht ein Konto, Wirkung wie eingehende Nachrichten erst bei Verbindung):
+
+| action | Felder | Wirkung |
+|---|---|---|
+| `receive` | `thread`, `body` (optional) | Nachricht der Person bzw. eines Gruppenmitglieds |
+| `typing` | `thread`, `started` (Vorgabe true) | Tippanzeige |
+| `call` | `thread`, `video` | eingehender Anruf (`call_incoming`) |
+| `send_captcha` | | der Dienst verlangt vor dem nächsten Senden eine Prüfung (`captcha_required`); `submit_captcha` mit beliebigem `captcha` löst sie |
+
+- Ein Neustart mit demselben Ordner behält die Datenbank; Gruppenänderungen der vorigen Sitzung kennt die
+  Attrappe dann nicht mehr.
 
 ## Ereignisse (`EventSink::deliver`)
 

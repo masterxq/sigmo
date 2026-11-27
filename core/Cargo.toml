@@ -28,6 +28,29 @@ tracing = "0.1"
 [profile.dev.package.libcrux-ml-kem]
 opt-level = 3
 
+# Image coding (thumbnails, avatars, demo pictures) is unusably slow without optimization.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+# Elliptic curve and zero-knowledge group operations (group ids, credentials) as well.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.zkgroup]
+opt-level = 3
+[profile.dev.package.poksho]
+opt-level = 3
+[profile.dev.package.zkcredential]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
@@ -43,7 +66,8 @@ libsqlite3-sys = { path = "third_party/libsqlite3-sys" }
 # between items (src/manager/pipe.rs); profile keys of incoming messages are stored at once instead of a
 # background profile fetch that replaced contacts; no copy of messages in the store; `FetchLatest` and the
 # storage service (`sync_storage_service`, groups and contact records) are left to the client; contact syncs are
-# handed out (`Received::Contacts.contacts`); debug logs without message content. The patch also applies to
+# handed out (`Received::Contacts.contacts`); debug logs without message content; `groups_manager` is public and
+# all groups managers of an account share one credentials cache (`SharedCredentialsCache`). The patch also applies to
 # presage-store-sqlite, which depends on presage by path inside the same repository.
 [patch."https://github.com/whisperfish/presage"]
 presage = { path = "vendor/presage" }

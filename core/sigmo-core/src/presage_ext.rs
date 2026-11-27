@@ -9,8 +9,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
-use presage::libsignal_service::configuration::{ServiceConfiguration, SignalServers};
-use presage::libsignal_service::groups_v2::{GroupsManager, InMemoryCredentialsCache};
+use presage::libsignal_service::configuration::SignalServers;
 use presage::libsignal_service::messagepipe::ServiceCredentials;
 use presage::libsignal_service::prelude::phonenumber::PhoneNumber;
 use presage::libsignal_service::push_service::PushService;
@@ -81,20 +80,6 @@ pub async fn unidentified_websocket(servers: SignalServers) -> Result<SignalWebS
     Ok(PushService::new(servers, None, USER_AGENT)
         .ws("/v1/websocket/", "/v1/keepalive", &[], None)
         .await?)
-}
-
-pub async fn groups_manager(
-    manager: &Manager<SqliteStore, Registered>,
-) -> Result<GroupsManager<InMemoryCredentialsCache>> {
-    let data = manager.registration_data();
-    let config: ServiceConfiguration = data.signal_servers.into();
-    Ok(GroupsManager::new(
-        data.service_ids.clone(),
-        identified_push_service(manager)?,
-        unidentified_websocket(data.signal_servers).await?,
-        InMemoryCredentialsCache::default(),
-        config.zkgroup_server_public_params,
-    ))
 }
 
 /// Removes presage's copy of messages, written by versions before the vendored presage stopped keeping one
