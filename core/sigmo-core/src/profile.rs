@@ -272,14 +272,18 @@ async fn update_profile_avatar(
 fn apply_profile(core: &Core, aci: &str, is_self: bool, profile: &Profile, avatar: Option<String>) {
     let name = profile.name.as_ref();
     if is_self {
-        {
+        let stored = (|| -> Result<()> {
             let db = core.db.borrow();
-            let _ = db.kv_set("profile.given_name", name.map(|n| n.given_name.as_str()).unwrap_or_default());
-            let _ = db.kv_set("profile.family_name", name.and_then(|n| n.family_name.as_deref()).unwrap_or_default());
-            let _ = db.kv_set("profile.about", profile.about.as_deref().unwrap_or_default());
+            db.kv_set("profile.given_name", name.map(|n| n.given_name.as_str()).unwrap_or_default())?;
+            db.kv_set("profile.family_name", name.and_then(|n| n.family_name.as_deref()).unwrap_or_default())?;
+            db.kv_set("profile.about", profile.about.as_deref().unwrap_or_default())?;
             if let Some(a) = &avatar {
-                let _ = db.kv_set("profile.avatar", a);
+                db.kv_set("profile.avatar", a)?;
             }
+            Ok(())
+        })();
+        if let Err(e) = stored {
+            warn!(error = %e, "cannot store the own profile");
         }
         emit_profile(core);
         return;
