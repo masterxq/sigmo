@@ -68,6 +68,7 @@ pub fn set(core: &Core, what: &str, state: &str, count: Option<usize>, error: Op
     if let Some(e) = error {
         v["error"] = json!(e);
     }
+    info!(what, state, count, error, "sync phase");
     if let Err(e) = core.db.borrow().kv_set(&key(what), &v.to_string()) {
         warn!(what, error = %e, "cannot store sync state");
     }
@@ -204,11 +205,15 @@ async fn apply_storage_contacts(core: &Rc<Core>, records: &[ContactRecord]) {
     let me = core.db.borrow().self_aci().to_owned();
     let mut fetch = Vec::new();
     let mut changed_threads = Vec::new();
+    let (mut applied, mut with_name, mut with_profile_name) = (0usize, 0usize, 0usize);
     for r in records {
         let Some((aci, name, profile_name, number, username, key)) = storage_contact(r) else { continue };
         if aci == me {
             continue;
         }
+        applied += 1;
+        with_name += usize::from(!name.is_empty());
+        with_profile_name += usize::from(!profile_name.is_empty());
         if let Some(k) = key {
             store_profile_key(core, &aci, k).await;
             fetch.push(aci.clone());
@@ -220,6 +225,7 @@ async fn apply_storage_contacts(core: &Rc<Core>, records: &[ContactRecord]) {
             }
         }
     }
+    info!(records = records.len(), applied, with_name, with_profile_name, "storage contacts applied");
     for t in &changed_threads {
         core.emit_thread(t);
     }

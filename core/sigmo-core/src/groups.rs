@@ -525,7 +525,8 @@ fn system_message(core: &Core, thread: &str, body: &str) {
     crate::receive::system_entry(core, thread, &me, true, ts, 0, body);
 }
 
-/// Mirrors all groups of the presage store (after linking or start).
+/// Mirrors all groups of the presage store (start, storage service read) and announces each one: groups fetched
+/// from the storage service after the chat list was loaded would otherwise only show after a restart.
 pub async fn sync_all_from_store(core: &Rc<Core>) {
     let groups = match core.store.groups().await {
         Ok(it) => it.filter_map(|g| g.ok()).collect::<Vec<_>>(),
@@ -535,17 +536,17 @@ pub async fn sync_all_from_store(core: &Rc<Core>) {
         }
     };
     for (mk, group) in groups {
-        apply_group(core, &mk, &group, false).await;
+        apply_group(core, &mk, &group).await;
     }
 }
 
 /// Mirrors one group from the presage store; returns its thread id.
 pub async fn refresh_from_store(core: &Rc<Core>, master_key: &[u8; 32]) -> Option<String> {
     let group = core.store.group(*master_key).await.ok().flatten()?;
-    Some(apply_group(core, master_key, &group, true).await)
+    Some(apply_group(core, master_key, &group).await)
 }
 
-async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group, emit: bool) -> String {
+async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group) -> String {
     let id = ids::group_thread(mk);
     let self_aci = core.db.borrow().self_aci().to_owned();
     let left = core.store.is_group_left(*mk).await.unwrap_or(false)
@@ -597,10 +598,8 @@ async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group, emit: bool) 
         let (core, mk, id, key, revision) = (core.clone(), *mk, id.clone(), group.avatar.clone(), group.revision);
         tokio::task::spawn_local(async move { update_avatar(&core, &mk, &id, &key, revision).await });
     }
-    if emit {
-        core.emit_thread(&id);
-        core.emit.emit("group_updated", json!({"thread": id}));
-    }
+    core.emit_thread(&id);
+    core.emit.emit("group_updated", json!({"thread": id}));
     id
 }
 

@@ -721,6 +721,15 @@ fn group_timer_changes_come_from_the_group_state() {
         let entries = system_bodies(&f, &thread);
         assert_eq!(entries[1], ("group_update".into(), false, f.bob.to_string()));
         assert_eq!(entries[2], ("expire_timer:0".into(), true, f.me.to_string()));
+
+        // A group the storage service brought (no message yet) reaches the loaded chat list.
+        let other = [6u8; 32];
+        store.save_group(other, group(1, None)).await.unwrap();
+        f.take_events();
+        crate::groups::sync_all_from_store(&f.core).await;
+        let ev = f.take_events();
+        let other = crate::ids::group_thread(&other);
+        assert!(ev.iter().any(|e| e["ev"] == "thread_updated" && e["thread"]["id"] == other), "{ev:?}");
     });
 }
 

@@ -51,10 +51,11 @@ AddressBook *ContactDirectory::addressBook() const
 void ContactDirectory::onCoreEvent(const QString &type, const QJsonObject &payload)
 {
     if (type == "contacts_changed"_L1) {
-        // Bundled per operation by the core; coalesce anyway, the reload is a full query.
+        // A full query that resets every contact list: profile fetches after linking announce one contact each, so
+        // changes are gathered for a moment instead of reloading once per profile.
         if (!m_reloadPending) {
             m_reloadPending = true;
-            QTimer::singleShot(0, this, &ContactDirectory::reload);
+            QTimer::singleShot(500, this, &ContactDirectory::reload);
         }
     } else if (type == "account_state"_L1) {
         setOwnNumber(payload.value(u"number").toString());
