@@ -27,14 +27,9 @@ pub struct Options {
 
 impl Options {
     pub fn load(conn: &Connection) -> Options {
-        let get = |name: &str, default: bool| -> bool {
-            conn.query_row("SELECT v FROM kv WHERE k = ?1", [format!("opt.{name}")], |r| r.get::<_, String>(0))
-                .map(|v| v == "1")
-                .unwrap_or(default)
-        };
-        let auto_download_max_bytes = conn
-            .query_row("SELECT v FROM kv WHERE k = 'opt.auto_download_max_bytes'", [], |r| r.get::<_, String>(0))
-            .ok()
+        let value = |name: &str| crate::timeline::kv_get(conn, &format!("opt.{name}")).ok().flatten();
+        let get = |name: &str, default: bool| value(name).map_or(default, |v| v == "1");
+        let auto_download_max_bytes = value("auto_download_max_bytes")
             .and_then(|v| v.parse().ok())
             .unwrap_or(AUTO_DOWNLOAD_DEFAULT);
         Options {

@@ -225,22 +225,6 @@ fn thread_of(core: &Core, content: &Content) -> Option<String> {
     }
 }
 
-/// Makes sure a thread exists; contact threads get the contact's display name.
-fn ensure_thread(core: &Core, thread: &str) -> bool {
-    let db = core.db.borrow();
-    let created = match ids::parse_thread(thread) {
-        Ok(ids::ThreadRef::Contact(u)) => {
-            let created = db.ensure_thread(thread, "contact", &db.display_name(&u.to_string()).unwrap_or_default());
-            let _ = db.refresh_contact_thread_title(&u.to_string());
-            created
-        }
-        Ok(ids::ThreadRef::Group(_)) => db.ensure_thread(thread, "group", ""),
-        Ok(ids::ThreadRef::SelfNote) => db.ensure_thread(thread, "self", ""),
-        Err(_) => Ok(false),
-    };
-    created.unwrap_or(false)
-}
-
 /// Maps one decrypted content to timeline changes and events.
 pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
     let meta = &content.metadata;
@@ -518,7 +502,7 @@ async fn data_message(
     group_timer: Option<i64>,
 ) -> Result<()> {
     let ts = dm.timestamp.map(|t| t as i64).unwrap_or(fallback_ts);
-    let created = ensure_thread(core, thread);
+    let created = core.db.borrow().ensure_thread_of(thread).unwrap_or(false);
 
     if let Some(data_message::Delete { target_sent_timestamp: Some(t) }) = &dm.delete {
         let id = core.db.borrow().apply_remote_delete(author, *t as i64)?;

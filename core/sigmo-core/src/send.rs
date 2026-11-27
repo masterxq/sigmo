@@ -101,18 +101,10 @@ pub(crate) fn outgoing_files(v: &Value) -> Vec<OutgoingFile> {
 /// Creates the thread of an outgoing action if needed (groups must exist).
 fn ensure_own_thread(core: &Core, thread: &str, tref: &ThreadRef) -> Result<()> {
     let db = core.db.borrow();
-    if db.thread_exists(thread)? {
-        return Ok(());
+    if matches!(tref, ThreadRef::Group(_)) && !db.thread_exists(thread)? {
+        bail!("unknown group");
     }
-    let kind = match tref {
-        ThreadRef::Contact(_) => "contact",
-        ThreadRef::Group(_) => bail!("unknown group"),
-        ThreadRef::SelfNote => "self",
-    };
-    db.ensure_thread(thread, kind, "")?;
-    if let ThreadRef::Contact(u) = tref {
-        db.refresh_contact_thread_title(&u.to_string())?;
-    }
+    db.ensure_thread_of(thread)?;
     Ok(())
 }
 

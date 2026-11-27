@@ -37,8 +37,9 @@ fn key(what: &str) -> String {
 }
 
 fn read(conn: &Connection, what: &str) -> Value {
-    conn.query_row("SELECT v FROM kv WHERE k = ?1", [key(what)], |r| r.get::<_, String>(0))
+    crate::timeline::kv_get(conn, &key(what))
         .ok()
+        .flatten()
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_else(|| json!({"state": "none", "at": 0}))
 }

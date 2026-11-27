@@ -894,7 +894,22 @@ impl Timeline {
         Ok(())
     }
 
-    /// Display name: contact name, profile name, number, or the ACI.
+    /// Creates the thread `id` ("c:", "g:", "n:self") if missing; a contact thread gets the contact's display
+    /// name. Returns whether it was created.
+    pub fn ensure_thread_of(&self, id: &str) -> Result<bool> {
+        let created = match crate::ids::parse_thread(id)? {
+            crate::ids::ThreadRef::Contact(u) => {
+                let created = self.ensure_thread(id, "contact", "")?;
+                self.refresh_contact_thread_title(&u.to_string())?;
+                created
+            }
+            crate::ids::ThreadRef::Group(_) => self.ensure_thread(id, "group", "")?,
+            crate::ids::ThreadRef::SelfNote => self.ensure_thread(id, "self", "")?,
+        };
+        Ok(created)
+    }
+
+    /// Display name: contact name, profile name, number, username, or the ACI.
     pub fn display_name(&self, aci: &str) -> Result<String> {
         display_name(&self.conn, aci)
     }
@@ -1023,7 +1038,7 @@ impl ThreadField {
 
 // ------------------------------------------------------------------------------------------------- read side
 
-fn kv_get(conn: &Connection, k: &str) -> Result<Option<String>> {
+pub(crate) fn kv_get(conn: &Connection, k: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row("SELECT v FROM kv WHERE k = ?1", [k], |r| r.get(0))
         .optional()?)
@@ -1062,13 +1077,12 @@ fn display_name(conn: &Connection, aci: &str) -> Result<String> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    Ok(match row {
-        Some((n, _, _, _)) if !n.is_empty() => n,
-        Some((_, p, _, _)) if !p.is_empty() => p,
-        Some((_, _, num, _)) if !num.is_empty() => num,
-        Some((_, _, _, u)) if !u.is_empty() => u,
-        _ => aci.to_owned(),
-    })
+    Ok(row.and_then(|(n, p, num, u)| pick_name(n, p, num, u)).unwrap_or_else(|| aci.to_owned()))
+}
+
+/// The name to show of a contact: address book name, profile name, number, username, in that order.
+fn pick_name(name: String, profile: String, number: String, username: String) -> Option<String> {
+    [name, profile, number, username].into_iter().find(|s| !s.is_empty())
 }
 
 const THREAD_COLS: &str = "id, kind, title, avatar, last_ts, last_snippet, last_author, unread, muted_until, archived,
@@ -1292,22 +1306,15 @@ fn contacts_json(conn: &Connection, filter: &str) -> Result<Value> {
     let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
     let mut stmt = conn.prepare(
         "SELECT aci, name, profile_name, number, username, avatar, blocked, about, about_emoji FROM contacts
-         WHERE aci <> ?1 AND (name <> '' OR profile_name <> '' OR number <> '' OR username <> '')
-         ORDER BY CASE WHEN name <> '' THEN name WHEN profile_name <> '' THEN profile_name ELSE number END COLLATE NOCASE",
+         WHERE aci <> ?1",
     )?;
     let f = filter.to_lowercase();
-    let rows = stmt
+    let mut rows: Vec<Value> = stmt
         .query_map([self_aci], |r| {
-            let name: String = r.get(1)?;
-            let profile: String = r.get(2)?;
             let number: String = r.get(3)?;
             let username: String = r.get(4)?;
-            let display = if !name.is_empty() {
-                name
-            } else if !profile.is_empty() {
-                profile
-            } else {
-                number.clone()
+            let Some(display) = pick_name(r.get(1)?, r.get(2)?, number.clone(), username.clone()) else {
+                return Ok(Value::Null);
             };
             Ok(json!({
                 "aci": r.get::<_, String>(0)?,
@@ -1321,6 +1328,7 @@ fn contacts_json(conn: &Connection, filter: &str) -> Result<Value> {
             }))
         })?
         .filter_map(|r| r.ok())
+        .filter(|c| !c.is_null())
         .filter(|c| {
             f.is_empty()
                 || ["name", "number", "username"]
@@ -1328,6 +1336,7 @@ fn contacts_json(conn: &Connection, filter: &str) -> Result<Value> {
                     .any(|k| c[*k].as_str().unwrap_or_default().to_lowercase().contains(&f))
         })
         .collect();
+    rows.sort_by_key(|c| c["name"].as_str().unwrap_or_default().to_lowercase());
     Ok(Value::Array(rows))
 }
 
@@ -1674,6 +1683,13 @@ mod tests {
         assert_eq!(t.thread_json(&format!("c:{BOB}")).unwrap().unwrap()["title"], "Bob B.");
         let c = t.query(&json!({"q": "contacts", "filter": "bob"})).unwrap();
         assert_eq!(c.as_array().unwrap().len(), 1);
+        // A contact known only by its username is listed under it, in the same order as the other names.
+        t.upsert_contact(ME, "", "", "", "self").unwrap();
+        t.upsert_contact("33333333-3333-3333-3333-333333333333", "", "", "", "anna.1").unwrap();
+        t.upsert_contact("44444444-4444-4444-4444-444444444444", "", "", "", "").unwrap();
+        let c = t.query(&json!({"q": "contacts"})).unwrap();
+        let names: Vec<&str> = c.as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["anna.1", "Bob B."]);
 
         assert!(!t.set_identity(BOB, &[1, 2, 3]).unwrap());
         t.set_verified(BOB, true).unwrap();
