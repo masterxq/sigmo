@@ -184,9 +184,48 @@ fn deliver(sink: &dyn EventSink, ev: &str, mut v: Value) {
     sink.deliver(&v.to_string());
 }
 
-/// Starts the core thread. Fails when the databases cannot be opened (for example a wrong key), and with
-/// `core_running` while an earlier core of the same data directory has not ended yet.
+/// Starts the core thread. Errors start with a machine-readable class: `wrong_key:` (a database does not open
+/// with the key), `db_corrupt:`, `storage_full:`, `io:` (other file system errors) and `core_running:` (an
+/// earlier core of the same data directory has not ended yet).
 pub fn start(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
+    start_inner(config, sink).map_err(|e| {
+        let class = start_error_class(&e);
+        let e = if format!("{e}").starts_with("core_running:") { e } else { anyhow!("{class}: {e:#}") };
+        warn!(error = %e, "core start failed");
+        e
+    })
+}
+
+/// Class of a start error (see `start`).
+fn start_error_class(e: &anyhow::Error) -> &'static str {
+    use rusqlite::ErrorCode;
+    for cause in e.chain() {
+        if let Some(rusqlite::Error::SqliteFailure(f, _)) = cause.downcast_ref::<rusqlite::Error>() {
+            match f.code {
+                ErrorCode::NotADatabase => return "wrong_key",
+                ErrorCode::DatabaseCorrupt => return "db_corrupt",
+                ErrorCode::DiskFull => return "storage_full",
+                _ => {}
+            }
+        }
+        if cause.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::StorageFull) {
+            return "storage_full";
+        }
+    }
+    // The protocol store (sqlx) only reports text.
+    let text = format!("{e:#}").to_lowercase();
+    if text.contains("file is not a database") {
+        "wrong_key"
+    } else if text.contains("malformed") || text.contains("corrupt") {
+        "db_corrupt"
+    } else if text.contains("database or disk is full") || text.contains("no space left") {
+        "storage_full"
+    } else {
+        "io"
+    }
+}
+
+fn start_inner(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
     std::fs::create_dir_all(&config.data_dir).context("cannot create data directory")?;
     let dir_lock = DirLock::acquire(&config.data_dir)?;
     restrict_permissions(&config.data_dir);

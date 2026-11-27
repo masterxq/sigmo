@@ -498,12 +498,24 @@ fn damaged_protocol_store_fails_the_start() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("presage.db"), vec![0x42u8; 32 * 1024]).unwrap();
     let r = crate::core::start(Config::new(dir.path(), "0123"), Box::new(Nop));
-    assert!(r.is_err());
+    let e = r.err().expect("damaged store").to_string();
+    assert!(e.starts_with("wrong_key:") || e.starts_with("db_corrupt:"), "{e}");
+    // Started once and stopped for good (debug builds derive the key slowly, one shutdown may time out).
+    let started = |dir: &std::path::Path| {
+        let core = crate::core::start(Config::new(dir, "right"), Box::new(Nop)).unwrap();
+        while !core.shutdown() {}
+    };
     // An encrypted store opened with the wrong key as well.
     let dir = tempfile::tempdir().unwrap();
-    drop(crate::core::start(Config::new(dir.path(), "right"), Box::new(Nop)).unwrap());
+    started(dir.path());
     std::fs::remove_file(dir.path().join("sigmo.db")).unwrap();
-    assert!(crate::core::start(Config::new(dir.path(), "wrong"), Box::new(Nop)).is_err());
+    let e = crate::core::start(Config::new(dir.path(), "wrong"), Box::new(Nop)).err().expect("wrong key").to_string();
+    assert!(e.starts_with("wrong_key:"), "{e}");
+    // The timeline with a wrong key.
+    let dir = tempfile::tempdir().unwrap();
+    started(dir.path());
+    let e = crate::core::start(Config::new(dir.path(), "wrong"), Box::new(Nop)).err().expect("wrong key").to_string();
+    assert!(e.starts_with("wrong_key:"), "{e}");
 }
 
 #[test]

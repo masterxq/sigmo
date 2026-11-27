@@ -10,6 +10,7 @@ pub mod core;
 pub mod groups;
 pub mod identity;
 pub mod ids;
+pub mod logging;
 pub mod media;
 pub mod options;
 pub mod presage_ext;
@@ -26,14 +27,4 @@ pub use crate::core::{start, Config, CoreHandle, EventSink};
 pub use presage;
 pub use presage_store_sqlite;
 
-/// Logs to stderr, filtered by `SIGMO_LOG` (default: warnings, info for sigmo). Safe to call repeatedly.
-pub fn init_logging() {
-    use tracing_subscriber::EnvFilter;
-    let filter = EnvFilter::try_from_env("SIGMO_LOG").unwrap_or_else(|_| EnvFilter::new("warn,sqlx=error,sigmo_core=info"));
-    let ansi = std::io::IsTerminal::is_terminal(&std::io::stderr());
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_ansi(ansi)
-        .with_writer(std::io::stderr)
-        .try_init();
-}
+pub use crate::logging::{init_logging, init_logging_with, set_filter as set_log_filter, LogWriter};

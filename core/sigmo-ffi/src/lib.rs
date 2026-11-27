@@ -20,6 +20,13 @@ mod ffi {
         /// Stops the core thread, blocking for at most two seconds; no events follow. Returns whether the thread
         /// has ended (false: it still runs and a new start for the same data directory fails until it ends).
         fn shutdown(self: &CoreHandle) -> bool;
+
+        /// Sends the log of the core to `sink` from now on, filtered by `filter` (EnvFilter directives; empty or
+        /// invalid = default). Call once, before `sigmo_core_start`; without it the core logs to stderr.
+        fn sigmo_log_init(sink: UniquePtr<LogSink>, filter: &str);
+
+        /// Changes the log filter at run time. False when invalid or when the environment (SIGMO_LOG) set it.
+        fn sigmo_log_set_filter(filter: &str) -> bool;
     }
 
     unsafe extern "C++" {
@@ -29,12 +36,20 @@ mod ffi {
         type EventSink;
 
         fn deliver(self: &EventSink, json: &str);
+
+        /// Implemented in C++; `write` is called from any thread (level 1 = error .. 5 = trace).
+        type LogSink;
+
+        fn write(self: &LogSink, level: u8, target: &str, message: &str);
     }
 }
 
 // The C++ implementation only copies the string and posts it to the Qt main thread.
 unsafe impl Send for ffi::EventSink {}
 unsafe impl Sync for ffi::EventSink {}
+// The C++ implementation is thread safe.
+unsafe impl Send for ffi::LogSink {}
+unsafe impl Sync for ffi::LogSink {}
 
 struct Sink(cxx::UniquePtr<ffi::EventSink>);
 
@@ -53,7 +68,7 @@ fn sigmo_core_start(
     db_key: &str,
     sink: cxx::UniquePtr<ffi::EventSink>,
 ) -> Result<Box<CoreHandle>, String> {
-    init_logging();
+    sigmo_core::init_logging();
     sigmo_core::start(Config::new(data_dir, db_key), Box::new(Sink(sink)))
         .map(|h| Box::new(CoreHandle(h)))
         .map_err(|e| format!("{e:#}"))
@@ -73,6 +88,20 @@ impl CoreHandle {
     }
 }
 
-fn init_logging() {
-    sigmo_core::init_logging();
+struct Log(cxx::UniquePtr<ffi::LogSink>);
+
+impl sigmo_core::LogWriter for Log {
+    fn write(&self, level: u8, target: &str, message: &str) {
+        if let Some(sink) = self.0.as_ref() {
+            sink.write(level, target, message);
+        }
+    }
+}
+
+fn sigmo_log_init(sink: cxx::UniquePtr<ffi::LogSink>, filter: &str) {
+    sigmo_core::init_logging_with(Box::new(Log(sink)), filter);
+}
+
+fn sigmo_log_set_filter(filter: &str) -> bool {
+    sigmo_core::set_log_filter(filter)
 }

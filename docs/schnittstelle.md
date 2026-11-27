@@ -13,8 +13,11 @@ impl CoreHandle {
     fn query(&self, json: &str) -> String;  // synchron, nur lesend, aus dem Qt-Hauptthread; antwortet sofort aus der DB
     fn shutdown(&self) -> bool;             // sauber beenden (blockiert höchstens 2 s), true = Kern-Thread beendet
 }
+fn sigmo_log_init(sink: UniquePtr<LogSink>, filter: &str); // einmal, vor sigmo_core_start
+fn sigmo_log_set_filter(filter: &str) -> bool;              // zur Laufzeit
 // C++ stellt bereit
 class EventSink { void deliver(rust::Str json) const; };  // wird aus dem Kern-Thread gerufen
+class LogSink { void write(std::uint8_t level, rust::Str target, rust::Str message) const; };  // beliebige Threads
 ```
 
 `EventSink::deliver` darf nur kopieren und per `QMetaObject::invokeMethod(..., Qt::QueuedConnection)` in den
@@ -25,6 +28,26 @@ gesendete Befehle). Rückgabe `false` heißt: der Kern-Thread lief nach 2 s noch
 bis dahin die Datenbanken offen); ein erneuter Aufruf wartet noch einmal bis zu 2 s und meldet dann `true`, sobald
 er beendet ist. Pro Prozess und Datenordner läuft höchstens ein Kern: `sigmo_core_start` schlägt mit
 `core_running: …` fehl, solange ein früherer Kern-Thread desselben Ordners (gleicher Pfad) noch läuft.
+
+Fehler von `sigmo_core_start` beginnen mit einer Klasse: `wrong_key:` (eine Datenbank öffnet mit dem Schlüssel
+nicht; SQLCipher unterscheidet das nicht von einer zerstörten Datei), `db_corrupt:`, `storage_full:`, `io:` (andere
+Dateisystemfehler), `core_running:`.
+
+### Logging
+
+Ein Log-Strom: `sigmo_log_init` leitet alle `tracing`-Ausgaben des Kerns an `LogSink::write` (Stufe 1 = error,
+2 = warn, 3 = info, 4 = debug, 5 = trace; `target` = Rust-Modulpfad; `message` = Text mit Feldern als
+` key=value`, ohne Zeitstempel). Die C++-Seite ergänzt Zeit, führt das Log mit dem eigenen zusammen, ersetzt
+Kennungen durch Pseudonyme und speichert. Ohne `sigmo_log_init` schreibt der Kern nach stderr (Tests, `sigmo-cli`).
+
+- `filter`: `EnvFilter`-Direktiven, z. B. `warn,sqlx=error,sigmo_core=info` (Vorgabe, auch bei leerem oder
+  ungültigem Filter). Ist `SIGMO_LOG` gesetzt, gilt dessen Wert und `sigmo_log_set_filter` liefert `false`.
+- presage und libsignal loggen nie unterhalb von `info`, unabhängig vom Filter (sie geben auf `debug` Inhalte
+  von Sync-Nachrichten und Schlüssel aus).
+- Der Kern loggt keine Nachrichteninhalte, Namen, Telefonnummern, Schlüssel oder Dateipfade. Kennungen (ACI,
+  Thread-IDs `c:…`/`g:…`) stehen im Klartext im Text; das Pseudonymisieren übernimmt die C++-Seite.
+- `info` = Meilensteine mit Zahlen (Start, Verbindung, Warteschlange, Syncs, Senden), `debug` = einzelne
+  Vorgänge, `trace` = Einzelheiten je Nachricht.
 
 ## Bezeichner
 
