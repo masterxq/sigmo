@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: sigmo\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-27 09:15+0100\n"
+"POT-Creation-Date: 2026-11-27 09:25+0100\n"
 "PO-Revision-Date: 2026-11-26 12:00+0100\n"
 "Last-Translator: Sigmo contributors\n"
 "Language-Team: German\n"
@@ -131,7 +131,7 @@ msgctxt "@info %1 is a name"
 msgid "Reply to %1"
 msgstr "Antwort an %1"
 
-#: components/Composer.qml:166 components/MessageDelegate.qml:327
+#: components/Composer.qml:166 components/MessageDelegate.qml:330
 #, kde-format
 msgid "Attachment"
 msgstr "Anhang"
@@ -369,45 +369,45 @@ msgstr "%1 hat das Profil geändert."
 msgid "Chat settings were changed."
 msgstr "Die Chat-Einstellungen wurden geändert."
 
-#: components/MessageDelegate.qml:318
+#: components/MessageDelegate.qml:321
 #, kde-format
 msgctxt "quote author"
 msgid "You"
 msgstr "Du"
 
-#: components/MessageDelegate.qml:405
+#: components/MessageDelegate.qml:408
 #, kde-format
 msgctxt "image download"
 msgid "Failed, tap to retry"
 msgstr "Fehlgeschlagen, zum Wiederholen tippen"
 
-#: components/MessageDelegate.qml:406
+#: components/MessageDelegate.qml:409
 #, kde-format
 msgctxt "image download"
 msgid "Loading…"
 msgstr "Wird geladen…"
 
-#: components/MessageDelegate.qml:524
+#: components/MessageDelegate.qml:527
 #, kde-format
 msgid "File"
 msgstr "Datei"
 
-#: components/MessageDelegate.qml:544
+#: components/MessageDelegate.qml:547
 #, kde-format
 msgid "You deleted this message."
 msgstr "Du hast diese Nachricht gelöscht."
 
-#: components/MessageDelegate.qml:544
+#: components/MessageDelegate.qml:547
 #, kde-format
 msgid "This message was deleted."
 msgstr "Diese Nachricht wurde gelöscht."
 
-#: components/MessageDelegate.qml:572
+#: components/MessageDelegate.qml:575
 #, kde-format
 msgid "Disappears %1 after it was seen"
 msgstr "Verschwindet %1 nach dem Lesen"
 
-#: components/MessageDelegate.qml:576
+#: components/MessageDelegate.qml:579
 #, kde-format
 msgctxt "message was edited"
 msgid "edited"
@@ -688,7 +688,7 @@ msgctxt "group role"
 msgid "Invited"
 msgstr "Eingeladen"
 
-#: pages/ChatDetailsPage.qml:143 pages/GroupMembersPage.qml:67
+#: pages/ChatDetailsPage.qml:143 pages/GroupMembersPage.qml:68
 #, kde-format
 msgctxt "group role"
 msgid "Admin"
@@ -2579,7 +2579,8 @@ msgstr "Ohne Fenster starten und im Hintergrund weiterlaufen."
 #: ../src/app/main.cpp:130
 #, kde-format
 msgid "Show sample data instead of a Signal account; nothing is stored."
-msgstr "Beispieldaten statt eines Signal-Kontos anzeigen; nichts wird gespeichert."
+msgstr ""
+"Beispieldaten statt eines Signal-Kontos anzeigen; nichts wird gespeichert."
 
 #: ../src/app/main.cpp:131
 #, kde-format
@@ -2668,10 +2669,8 @@ msgstr "Die Schlüsseldatei %1 ist leer."
 #, kde-format
 msgid ""
 "The messages on this device are protected by a key in the wallet. Start "
-"Sigmo without --no-keychain."
-msgstr ""
-"Die Nachrichten auf diesem Gerät sind mit einem Schlüssel aus dem "
-"Passwortspeicher geschützt. Starte Sigmo ohne --no-keychain."
+"Sigmo without --no-wallet."
+msgstr "Die Nachrichten auf diesem Gerät sind mit einem Schlüssel aus dem Passwortspeicher geschützt. Starte Sigmo ohne --no-wallet."
 
 #: ../src/bridge/DatabaseKey.cpp:159 ../src/bridge/DatabaseKey.cpp:166
 #, kde-format
@@ -3056,42 +3055,66 @@ msgctxt "sender: message in a group notification"
 msgid "%1: %2"
 msgstr "%1: %2"
 
-#: ../src/platform/Notifier.cpp:180
+#: ../src/platform/Notifier.cpp:182
 #, kde-format
 msgctxt "@title notification"
 msgid "Reply not sent"
 msgstr "Antwort nicht gesendet"
 
-#: ../src/platform/Notifier.cpp:180
+#: ../src/platform/Notifier.cpp:182
 #, kde-format
 msgid "Open the chat to try again."
 msgstr "Öffne den Chat, um es erneut zu versuchen."
 
-#: ../src/platform/Notifier.cpp:227 ../src/platform/Notifier.cpp:338
+#: ../src/platform/Notifier.cpp:229 ../src/platform/Notifier.cpp:295
+#: ../src/platform/Notifier.cpp:362
 #, kde-format
 msgctxt "@action open the chat"
 msgid "Open"
 msgstr "Öffnen"
 
-#: ../src/platform/Notifier.cpp:235
+#: ../src/platform/Notifier.cpp:237
 #, kde-format
 msgctxt "@action mark the chat as read"
 msgid "Mark as Read"
 msgstr "Als gelesen markieren"
 
-#: ../src/platform/Notifier.cpp:240 ../src/platform/Notifier.cpp:253
+#: ../src/platform/Notifier.cpp:242 ../src/platform/Notifier.cpp:255
 #, kde-format
 msgctxt "@action reply to a message"
 msgid "Reply"
 msgstr "Antworten"
 
-#: ../src/platform/Notifier.cpp:241
+#: ../src/platform/Notifier.cpp:243
 #, kde-format
 msgctxt "@info:placeholder"
 msgid "Write a reply…"
 msgstr "Antwort schreiben…"
 
-#: ../src/platform/Notifier.cpp:289
+#: ../src/platform/Notifier.cpp:291
+#, kde-format
+msgctxt "@title notification"
+msgid "Incoming video call"
+msgstr "Eingehender Videoanruf"
+
+#: ../src/platform/Notifier.cpp:291
+#, kde-format
+msgctxt "@title notification"
+msgid "Incoming call"
+msgstr "Eingehender Anruf"
+
+#: ../src/platform/Notifier.cpp:293
+#, kde-format
+msgctxt "@title notification: kind of call, caller"
+msgid "%1 from %2"
+msgstr "%1 von %2"
+
+#: ../src/platform/Notifier.cpp:294
+#, kde-format
+msgid "Sigmo cannot take calls yet. Answer on your phone or another device."
+msgstr "Sigmo kann noch keine Anrufe annehmen. Nimm ihn auf deinem Telefon oder einem anderen Gerät an."
+
+#: ../src/platform/Notifier.cpp:313
 #, kde-format
 msgctxt "@action open the app"
 msgid "Open"
