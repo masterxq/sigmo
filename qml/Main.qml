@@ -73,10 +73,12 @@ Kirigami.ApplicationWindow {
         function onCommandFailed(id, cmd, error, text) {
             root.showPassiveNotification(text, "long");
         }
-        // Calls are not supported; a short hint instead of a dialog that interrupts whatever the user does.
+        // Calls are not supported. The system notification says where to answer, except for the chat on screen:
+        // there a short hint does, instead of a dialog that interrupts whatever the user does.
         function onCallIncoming(thread, video) {
-            root.showPassiveNotification(i18n("%1 is calling. Calls are not supported in Sigmo yet, please answer on another device.",
-                                              Sigmo.thread(thread).title || ""), "long");
+            if (Sigmo.windowActive && thread === Sigmo.activeThread)
+                root.showPassiveNotification(i18n("%1 is calling. Calls are not supported in Sigmo yet, please answer on another device.",
+                                                  Sigmo.thread(thread).title || ""), "long");
         }
         function onErrorOccurred(scope, message) {
             root.showPassiveNotification(message, "long");
@@ -328,7 +330,9 @@ Kirigami.ApplicationWindow {
         if (!Sigmo.registered)
             resetStack();
         if (Sigmo.registered) {
-            if (pageStack.depth > 1 && state !== "chat" && state !== "menu" && state !== "details" && state !== "person" && state !== "reactions" && state !== "search")
+            if (chatListPage)
+                chatListPage.showArchive = state === "archive";
+            if (pageStack.depth > 1 && state !== "chat" && state !== "menu" && state !== "details" && state !== "person" && state !== "incoming-call" && state !== "reactions" && state !== "search")
                 closeThread();
         }
         switch (state) {
@@ -397,6 +401,7 @@ Kirigami.ApplicationWindow {
             openCaptchaDialog();
             return true;
         case "incoming-call":
+            openThread(arg);
             Sigmo.callIncoming(arg, false);
             return true;
         case "starting":
