@@ -12,7 +12,7 @@ use rand::{
     distr::{Alphanumeric, SampleString},
     rng, RngCore,
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 use url::Url;
 
 use crate::manager::registered::RegistrationData;
@@ -94,7 +94,7 @@ impl<S: Store> Manager<S, Linking> {
             ),
             async move {
                 if let Some(SecondaryDeviceProvisioning::Url(url)) = rx.next().await {
-                    debug!("generating qrcode from provisioning link: {}", &url);
+                    debug!("provisioning link received");
                     if provisioning_link_channel.send(url).is_err() {
                         return Err(Error::LinkingError);
                     }
@@ -179,10 +179,7 @@ impl<S: Store> Manager<S, Linking> {
                     state: Registered::with_data(registration_data),
                 };
 
-                if let Err(error) = Box::pin(manager.sync_groups_from_storage_service()).await {
-                    warn!(%error, "failed to sync groups from the storage service");
-                }
-
+                // Sigmo: the client reads the storage service after linking (with progress), not here.
                 Ok(manager)
             }
             Err(e) => {

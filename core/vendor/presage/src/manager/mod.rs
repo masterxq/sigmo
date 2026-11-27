@@ -2,6 +2,8 @@
 
 mod confirmation;
 mod linking;
+// Sigmo: acknowledgement after processing.
+mod pipe;
 mod registered;
 mod registration;
 
@@ -9,7 +11,7 @@ use std::fmt;
 
 pub use self::confirmation::Confirmation;
 pub use self::linking::Linking;
-pub use self::registered::{Registered, RegistrationData, RegistrationType};
+pub use self::registered::{Registered, RegistrationData, RegistrationType, StorageSync};
 pub use self::registration::{Registration, RegistrationOptions};
 
 /// Signal manager

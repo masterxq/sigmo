@@ -1,7 +1,6 @@
-use libsignal_service::{
-    prelude::{Content, Uuid},
-    protocol::ServiceId,
-};
+use libsignal_service::{prelude::Content, protocol::ServiceId};
+
+use crate::model::contacts::Contact;
 
 #[derive(Debug)]
 pub enum Received {
@@ -14,9 +13,9 @@ pub enum Received {
     Contacts {
         /// Whether the primary device sent all its contacts.
         complete: bool,
-        /// The contacts saved, or `None` if the list couldn't be read, parsed or saved in full.
-        /// Entries without an ACI are skipped.
-        saved: Option<Vec<Uuid>>,
+        /// Sigmo: the contacts of the sync (also saved in the store), or `None` when the list could not be
+        /// downloaded or read. Entries without an ACI or that do not parse are skipped (and logged).
+        contacts: Option<Vec<Contact>>,
     },
 
     // Failed to receive a message from the specified service ID.
