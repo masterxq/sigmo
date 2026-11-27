@@ -66,10 +66,10 @@ Kirigami.ApplicationWindow {
             root.requestActivate();
             root.openThread(thread);
         }
+        // Calls are not supported; a short hint instead of a dialog that interrupts whatever the user does.
         function onCallIncoming(thread, video) {
-            callDialog.thread = thread;
-            callDialog.video = video;
-            callDialog.open();
+            root.showPassiveNotification(i18n("%1 is calling. Calls are not supported in Sigmo yet, please answer on another device.",
+                                              Sigmo.thread(thread).title || ""), "long");
         }
         function onErrorOccurred(scope, message) {
             // Database and wallet errors get their own dialogs (Sigmo.databaseError, Sigmo.keyError).
@@ -294,6 +294,32 @@ Kirigami.ApplicationWindow {
         listMode = "full";
     }
 
+    // Asks before the history of a chat is deleted on this device; closes the chat if it is open.
+    function confirmDeleteThread(thread) {
+        deleteThreadDialog.thread = thread;
+        deleteThreadDialog.open();
+    }
+
+    Kirigami.PromptDialog {
+        id: deleteThreadDialog
+        property string thread
+        title: i18nc("@title:dialog", "Delete chat?")
+        subtitle: i18n("All messages of this chat will be deleted from this device. Your other devices keep them.")
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                text: i18nc("@action:button", "Delete")
+                icon.name: "edit-delete"
+                onTriggered: {
+                    deleteThreadDialog.close();
+                    if (Sigmo.activeThread === deleteThreadDialog.thread)
+                        root.closeThread();
+                    Sigmo.deleteThread(deleteThreadDialog.thread);
+                }
+            }
+        ]
+    }
+
     function openDetails(thread) {
         return openLayer("pages/ChatDetailsPage.qml", { threadId: thread });
     }
@@ -317,21 +343,14 @@ Kirigami.ApplicationWindow {
         uiSettings.recentEmojis = list.slice(0, 24);
     }
 
-    Kirigami.PromptDialog {
-        id: callDialog
-        property string thread
-        property bool video
-        title: video ? i18nc("@title:dialog", "Incoming video call") : i18nc("@title:dialog", "Incoming call")
-        subtitle: i18n("%1 is calling. Calls are not supported in Sigmo yet, they will come in a later version. Please answer on another device.",
-                       Sigmo.thread(thread).title || "")
-        standardButtons: Kirigami.Dialog.Ok
-    }
-
-    // ---- Preview hooks for the screenshot tool (tests/ui). Not used by the app.
+    // ---- Preview hooks for the screenshot tool (tests/ui), which sets previewHooks on a window over MockCore. Off
+    // in the app: some states run real commands (registration, linking).
+    property bool previewHooks: false
     function preview(state, arg) {
+        if (!previewHooks)
+            return false;
         if (chatPage)
             chatPage.closePopups();
-        callDialog.close();
         captchaDialog.close();
         databaseDialog.close();
         keyDialog.close();
@@ -363,6 +382,9 @@ Kirigami.ApplicationWindow {
             openThread(arg);
             openDetails(arg);
             return true;
+        case "members":
+            openLayer("pages/GroupMembersPage.qml", { threadId: arg });
+            return true;
         case "profile":
             openLayer("pages/ProfilePage.qml");
             return true;
@@ -380,10 +402,6 @@ Kirigami.ApplicationWindow {
             return true;
         case "devices":
             openLayer("pages/LinkedDevicesPage.qml");
-            return true;
-        case "calls":
-            if (chatListPage)
-                chatListPage.showCalls = true;
             return true;
         case "archive":
             if (chatListPage)
@@ -405,8 +423,7 @@ Kirigami.ApplicationWindow {
             keyDialog.open();
             return true;
         case "incoming-call":
-            callDialog.thread = arg;
-            callDialog.open();
+            Sigmo.callIncoming(arg, false);
             return true;
         case "welcome":
         case "register":

@@ -35,7 +35,6 @@ Item {
 
     property bool isGroup: false
     property real maxBubbleWidth: Kirigami.Units.gridUnit * 20
-    property bool highlighted: false
     property bool selected: false
     // Search text to mark in the body ("" for none).
     property string highlightText: ""
@@ -341,10 +340,14 @@ Item {
                                     Layout.preferredWidth: implicitWidth
                                     Layout.preferredHeight: implicitHeight
 
+                                    // The full file once downloaded; until then the thumbnail (if any) and a download badge.
+                                    readonly property string state: modelData.state || "remote"
+                                    readonly property bool ready: state === "ready" && (modelData.file || "").length > 0
+
                                     Image {
                                         id: img
                                         anchors.fill: parent
-                                        source: Sigmo.fileUrl(imageItem.modelData.thumb || imageItem.modelData.file)
+                                        source: Sigmo.fileUrl(imageItem.modelData.thumb || (imageItem.ready ? imageItem.modelData.file : ""))
                                         fillMode: Image.PreserveAspectCrop
                                         asynchronous: true
                                         sourceSize.width: Math.round(imageItem.maxW * 2)
@@ -352,7 +355,6 @@ Item {
                                     }
                                     Kirigami.ShadowedTexture {
                                         anchors.fill: parent
-                                        visible: img.status === Image.Ready
                                         source: img
                                         radius: root.imageOnly ? Style.bubbleRadius : Kirigami.Units.smallSpacing * 2
                                         corners.topLeftRadius: root.imageOnly ? bubble.corners.topLeftRadius : radius
@@ -361,13 +363,52 @@ Item {
                                         corners.bottomRightRadius: root.imageOnly ? bubble.corners.bottomRightRadius : radius
                                         color: Style.incomingBubble(Kirigami.Theme)
                                     }
-                                    QQC2.BusyIndicator {
+                                    // Download state: badge with size, spinner while loading, error with retry.
+                                    Rectangle {
                                         anchors.centerIn: parent
-                                        running: img.status === Image.Loading
-                                        visible: running
+                                        visible: !imageItem.ready || img.status === Image.Loading
+                                        width: Math.max(Style.touchTarget, badgeColumn.implicitWidth + Kirigami.Units.largeSpacing * 2)
+                                        height: badgeColumn.implicitHeight + Kirigami.Units.largeSpacing * 2
+                                        radius: Kirigami.Units.largeSpacing
+                                        color: Qt.rgba(0, 0, 0, 0.55)
+                                        ColumnLayout {
+                                            id: badgeColumn
+                                            anchors.centerIn: parent
+                                            spacing: Kirigami.Units.smallSpacing
+                                            QQC2.BusyIndicator {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                visible: running
+                                                running: imageItem.state === "loading" || img.status === Image.Loading
+                                                implicitWidth: Kirigami.Units.iconSizes.medium
+                                                implicitHeight: implicitWidth
+                                            }
+                                            Kirigami.Icon {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                visible: !imageItem.ready && imageItem.state !== "loading"
+                                                source: imageItem.state === "failed" ? "dialog-warning" : "download"
+                                                implicitWidth: Kirigami.Units.iconSizes.medium
+                                                implicitHeight: implicitWidth
+                                                color: "white"
+                                                isMask: true
+                                            }
+                                            QQC2.Label {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                visible: !imageItem.ready
+                                                text: imageItem.state === "failed" ? i18nc("image download", "Failed, tap to retry")
+                                                    : imageItem.state === "loading" ? i18nc("image download", "Loading…")
+                                                    : Sigmo.formatSize(imageItem.modelData.size || 0)
+                                                font.pointSize: Style.smallPt
+                                                color: "white"
+                                            }
+                                        }
                                     }
                                     TapHandler {
-                                        onTapped: root.imageClicked(imageItem.modelData.file || imageItem.modelData.thumb)
+                                        onTapped: {
+                                            if (imageItem.ready)
+                                                root.imageClicked(imageItem.modelData.file);
+                                            else if (imageItem.state !== "loading")
+                                                root.attachmentClicked(imageItem.modelData.index);
+                                        }
                                         onLongPressed: root.openMenu(root)
                                     }
                                 }

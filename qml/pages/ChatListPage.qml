@@ -15,7 +15,6 @@ Kirigami.Page {
     readonly property bool hiddenColumn: win.twoColumns && win.listMode === "hidden"
     property bool searching: false
     property bool showArchive: false
-    property bool showCalls: false
 
     title: showArchive ? i18nc("@title", "Archived chats") : i18nc("@title", "Chats")
     padding: 0
@@ -86,7 +85,7 @@ Kirigami.Page {
                 Layout.fillWidth: true
                 Layout.leftMargin: Kirigami.Units.smallSpacing
                 level: 1
-                text: page.showCalls ? i18nc("@title", "Calls") : page.title
+                text: page.title
                 elide: Text.ElideRight
             }
 
@@ -101,7 +100,6 @@ Kirigami.Page {
             QQC2.ToolButton {
                 implicitWidth: Style.touchTarget
                 implicitHeight: Style.touchTarget
-                visible: !page.showCalls
                 icon.name: page.searching ? "dialog-close" : "search"
                 display: QQC2.AbstractButton.IconOnly
                 text: page.searching ? i18nc("@action:button", "Close search") : i18nc("@action:button", "Search")
@@ -168,7 +166,6 @@ Kirigami.Page {
         id: threadSheet
         objectName: "threadSheet"
         property var thread: ({})
-        readonly property bool isMuted: (thread.muted_until || 0) < 0 || (thread.muted_until || 0) > Sigmo.now()
         title: thread.kind === "self" ? i18n("Note to Self") : (thread.title || "")
         actions: [
             Kirigami.Action {
@@ -178,9 +175,16 @@ Kirigami.Page {
                 onTriggered: Sigmo.markRead(threadSheet.thread.id, threadSheet.thread.last_ts)
             },
             Kirigami.Action {
-                icon.name: threadSheet.isMuted ? "notifications" : "notifications-disabled"
-                text: threadSheet.isMuted ? i18nc("@action", "Unmute") : i18nc("@action", "Mute")
-                onTriggered: Sigmo.muteThread(threadSheet.thread.id, threadSheet.isMuted ? 0 : -1)
+                icon.name: threadSheet.thread.muted ? "notifications" : "notifications-disabled"
+                text: threadSheet.thread.muted ? i18nc("@action", "Unmute") : i18nc("@action", "Mute…")
+                onTriggered: {
+                    if (threadSheet.thread.muted) {
+                        Sigmo.muteThread(threadSheet.thread.id, 0);
+                    } else {
+                        muteSheet.threadId = threadSheet.thread.id;
+                        muteSheet.open();
+                    }
+                }
             },
             Kirigami.Action {
                 icon.name: threadSheet.thread.archived ? "archive-extract" : "archive-insert"
@@ -191,32 +195,13 @@ Kirigami.Page {
                 icon.name: "edit-delete"
                 icon.color: Kirigami.Theme.negativeTextColor
                 text: i18nc("@action", "Delete chat…")
-                onTriggered: {
-                    deleteDialog.thread = threadSheet.thread;
-                    deleteDialog.open();
-                }
+                onTriggered: applicationWindow().confirmDeleteThread(threadSheet.thread.id)
             }
         ]
     }
 
-    Kirigami.PromptDialog {
-        id: deleteDialog
-        property var thread: ({})
-        title: i18nc("@title:dialog", "Delete chat?")
-        subtitle: i18n("The history of this chat will be deleted from this device. Other devices are not affected.")
-        standardButtons: Kirigami.Dialog.Cancel
-        customFooterActions: [
-            Kirigami.Action {
-                text: i18nc("@action:button", "Delete")
-                icon.name: "edit-delete"
-                onTriggered: {
-                    if (Sigmo.activeThread === deleteDialog.thread.id)
-                        applicationWindow().closeThread();
-                    Sigmo.deleteThread(deleteDialog.thread.id);
-                    deleteDialog.close();
-                }
-            }
-        ]
+    MuteSheet {
+        id: muteSheet
     }
 
     ColumnLayout {
@@ -277,7 +262,7 @@ Kirigami.Page {
         QQC2.ScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !page.rail && !page.showCalls
+            visible: !page.rail
             QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
 
             ListView {
@@ -312,20 +297,6 @@ Kirigami.Page {
                     text: page.searching ? i18n("No matches") : page.showArchive ? i18n("No archived chats") : i18n("No chats yet")
                     explanation: page.searching || page.showArchive ? "" : i18n("Start a conversation with the pencil button.")
                 }
-            }
-        }
-
-        // ---- calls (placeholder until calls are implemented)
-        Item {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: !page.rail && page.showCalls
-            Kirigami.PlaceholderMessage {
-                anchors.centerIn: parent
-                width: parent.width - Kirigami.Units.gridUnit * 4
-                icon.name: "call-start"
-                text: i18n("Calls are coming later")
-                explanation: i18n("Voice and video calls are not supported yet. Missed calls appear in the chat, and you can answer calls on your phone.")
             }
         }
 
@@ -399,27 +370,6 @@ Kirigami.Page {
                 }
             }
         }
-
-        // ---- bottom bar: chats / calls
-        Kirigami.NavigationTabBar {
-            id: tabBar
-            Layout.fillWidth: true
-            visible: !page.rail && !page.showArchive
-            actions: [
-                Kirigami.Action {
-                    icon.name: "dialog-messages"
-                    text: i18nc("@action:intoolbar", "Chats")
-                    checked: !page.showCalls
-                    onTriggered: page.showCalls = false
-                },
-                Kirigami.Action {
-                    icon.name: "call-start"
-                    text: i18nc("@action:intoolbar", "Calls")
-                    checked: page.showCalls
-                    onTriggered: page.showCalls = true
-                }
-            ]
-        }
     }
 
     // Rail: swipe right to open the list, left to hide it.
@@ -439,11 +389,10 @@ Kirigami.Page {
     }
 
     FloatingActionButton {
-        visible: !page.rail && !page.showArchive && !page.showCalls
+        visible: !page.rail && !page.showArchive
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: Kirigami.Units.largeSpacing * 2
-        anchors.bottomMargin: (tabBar.visible ? tabBar.height : 0) + Kirigami.Units.largeSpacing * 2
         icon.name: "document-edit"
         text: i18nc("@action:button", "New chat")
         onClicked: applicationWindow().openLayer("pages/NewChatPage.qml")

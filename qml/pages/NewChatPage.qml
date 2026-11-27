@@ -13,7 +13,6 @@ Kirigami.ScrollablePage {
     readonly property string query: searchField.text.trim()
     readonly property bool looksLikePhone: /^[+0-9][0-9 ()\/-]{3,}$/.test(query)
     readonly property bool looksLikeUsername: !looksLikePhone && /^@?[A-Za-z][A-Za-z0-9_]{1,31}\.[0-9]{2,9}$/.test(query)
-    property double pendingLookup: -1
     // Text put into the search field when the page opens.
     property string initialQuery: ""
     property bool notFound: false
@@ -25,36 +24,36 @@ Kirigami.ScrollablePage {
     title: i18nc("@title", "New chat")
 
     function lookup() {
-        const value = looksLikePhone ? Sigmo.toE164(Sigmo.defaultCountryCode(), query) : query;
         pendingNumber = "";
-        pendingLookup = Sigmo.lookupContact(value);
+        lookupCommand.run(Sigmo.lookupContact(looksLikePhone ? Sigmo.toE164(Sigmo.defaultCountryCode(), query) : query));
     }
 
     // Checks whether a phone book number is on Signal; opens the chat if so.
     function lookupPhoneBook(number, name) {
-        if (pendingLookup >= 0)
+        if (lookupCommand.busy)
             return;
         pendingNumber = number;
         pendingName = name;
-        pendingLookup = Sigmo.lookupContact(number);
+        lookupCommand.run(Sigmo.lookupContact(number));
     }
 
-    Connections {
-        target: Sigmo
-        function onCommandFinished(id, ok, error, data) {
-            if (id !== page.pendingLookup)
-                return;
-            page.pendingLookup = -1;
+    PendingCommand {
+        id: lookupCommand
+        handlesErrors: true
+        onSucceeded: data => {
+            page.pendingNumber = "";
+            if (data.aci)
+                applicationWindow().openThread(Sigmo.threadForContact(data.aci));
+        }
+        onFailed: (error, text) => {
             const fromPhoneBook = page.pendingNumber.length > 0;
             page.pendingNumber = "";
-            if (ok && data.aci)
-                applicationWindow().openThread(Sigmo.threadForContact(data.aci));
-            else if (fromPhoneBook && error.startsWith("not_found"))
-                applicationWindow().showPassiveNotification(i18n("%1 is not on Signal.", page.pendingName));
-            else if (fromPhoneBook)
-                applicationWindow().showPassiveNotification(i18n("Could not check this number: %1", error));
-            else
+            if (fromPhoneBook)
+                applicationWindow().showPassiveNotification(error.startsWith("not_found") ? i18n("%1 is not on Signal.", page.pendingName) : text);
+            else if (error.startsWith("not_found"))
                 page.notFound = true;
+            else
+                applicationWindow().showPassiveNotification(text);
         }
     }
 
@@ -137,7 +136,7 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
                 visible: page.looksLikePhone || page.looksLikeUsername
                 implicitHeight: Style.touchTarget * 1.2
-                enabled: page.pendingLookup < 0
+                enabled: !lookupCommand.busy
                 icon.name: page.looksLikePhone ? "phone" : "user"
                 text: page.looksLikePhone ? i18nc("@action", "Message %1", Sigmo.formatPhone(Sigmo.toE164(Sigmo.defaultCountryCode(), page.query)))
                                           : i18nc("@action", "Message @%1", page.query.replace(/^@/, ""))
@@ -145,17 +144,9 @@ Kirigami.ScrollablePage {
                 QQC2.BusyIndicator {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    running: page.pendingLookup >= 0
+                    running: lookupCommand.busy && page.pendingNumber.length === 0
                     visible: running
                 }
-            }
-            QQC2.Label {
-                Layout.fillWidth: true
-                Layout.margins: Kirigami.Units.largeSpacing
-                visible: page.query.length > 0 && !page.looksLikePhone && !page.looksLikeUsername && contacts.count === 0
-                wrapMode: Text.Wrap
-                color: Kirigami.Theme.disabledTextColor
-                text: i18n("Enter a phone number with country code or a username like name.42.")
             }
             QQC2.Label {
                 Layout.fillWidth: true
@@ -168,54 +159,28 @@ Kirigami.ScrollablePage {
             }
         }
 
-        delegate: QQC2.ItemDelegate {
-            id: contactRow
+        delegate: ContactDelegate {
             required property string aci
-            required property string name
             required property string avatar
-            required property string subtitle
             required property string number
             required property string kind
+            required name
+            required subtitle
             readonly property bool phoneBook: kind === "phonebook"
-            width: ListView.view.width
-            implicitHeight: Kirigami.Units.gridUnit * 3.4
-            enabled: !phoneBook || page.pendingLookup < 0
+            avatarKey: phoneBook ? "p:" + number : "c:" + aci
+            avatarPath: avatar
+            enabled: !phoneBook || !lookupCommand.busy
+            busy: phoneBook && lookupCommand.busy && page.pendingNumber === number
             onClicked: phoneBook ? page.lookupPhoneBook(number, name)
                                  : applicationWindow().openThread(Sigmo.threadForContact(aci))
-            contentItem: RowLayout {
-                spacing: Kirigami.Units.largeSpacing
-                ThreadAvatar {
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 2.4
-                    Layout.preferredHeight: Layout.preferredWidth
-                    key: contactRow.phoneBook ? "p:" + contactRow.number : "c:" + contactRow.aci
-                    kind: "contact"
-                    path: contactRow.avatar
-                    name: contactRow.name
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 0
-                    QQC2.Label {
-                        Layout.fillWidth: true
-                        text: contactRow.name || contactRow.subtitle
-                        elide: Text.ElideRight
-                    }
-                    QQC2.Label {
-                        Layout.fillWidth: true
-                        visible: contactRow.name.length > 0 && text.length > 0
-                        text: contactRow.subtitle
-                        font.pointSize: Style.smallPt
-                        color: Kirigami.Theme.disabledTextColor
-                        elide: Text.ElideRight
-                    }
-                }
-                QQC2.BusyIndicator {
-                    Layout.preferredWidth: Kirigami.Units.iconSizes.medium
-                    Layout.preferredHeight: Layout.preferredWidth
-                    visible: running
-                    running: contactRow.phoneBook && page.pendingLookup >= 0 && page.pendingNumber === contactRow.number
-                }
-            }
+        }
+
+        ContactsPlaceholder {
+            anchors.centerIn: parent
+            width: parent.width - Kirigami.Units.gridUnit * 4
+            visible: list.count === 0 && !page.looksLikePhone && !page.looksLikeUsername
+            searching: page.query.length > 0
+            hiddenCount: contacts.hiddenCount !== undefined ? contacts.hiddenCount : 0
         }
     }
 }

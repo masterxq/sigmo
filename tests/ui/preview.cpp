@@ -168,6 +168,7 @@ int main(int argc, char **argv)
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
     if (!window)
         return 1;
+    window->setProperty("previewHooks", true);
 
     // Find a thread id by title for "chat:<title>" style arguments.
     auto threadByTitle = [&core](const QString &title) {
@@ -194,7 +195,7 @@ int main(int argc, char **argv)
             ? QStringList{QStringLiteral("welcome"), QStringLiteral("register:phone"), QStringLiteral("register:code"), QStringLiteral("link")}
             : QStringList{QStringLiteral("chatlist"), QStringLiteral("chat:Mia"), QStringLiteral("menu:Wander"), QStringLiteral("reactions:Mia"),
                           QStringLiteral("details:Wander"), QStringLiteral("details:Mia"), QStringLiteral("profile"), QStringLiteral("settings"),
-                          QStringLiteral("newchat"), QStringLiteral("newgroup"), QStringLiteral("devices"), QStringLiteral("calls"),
+                          QStringLiteral("newchat"), QStringLiteral("newgroup"), QStringLiteral("devices"), QStringLiteral("members:Wander"),
                           QStringLiteral("archive"), QStringLiteral("safety:Mia"), QStringLiteral("captcha"),
                           QStringLiteral("newchat:end"), QStringLiteral("dberror"), QStringLiteral("keyerror"), QStringLiteral("search:Wander"),
                           QStringLiteral("details:Lena")};

@@ -2,7 +2,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
 import org.sigmo.models
 import org.sigmo.ui
@@ -16,20 +15,21 @@ Kirigami.ScrollablePage {
     // members | details
     property string step: "members"
     property string avatarPath
-    property double pendingCreate: -1
 
     title: addToGroup ? i18nc("@title", "Add members") : step === "members" ? i18nc("@title", "New group") : i18nc("@title", "Name the group")
 
-    Connections {
-        target: Sigmo
-        function onCommandFinished(id, ok, error, data) {
-            if (id !== page.pendingCreate)
-                return;
-            page.pendingCreate = -1;
-            if (ok && data.thread)
+    PendingCommand {
+        id: command
+        onSucceeded: data => {
+            if (page.addToGroup) {
+                if ((data.invited || []).length > 0)
+                    applicationWindow().showPassiveNotification(i18np("%1 person was invited and joins after accepting.",
+                                                                      "%1 people were invited and join after accepting.",
+                                                                      data.invited.length));
+                applicationWindow().pageStack.layers.pop();
+            } else if (data.thread) {
                 applicationWindow().openThread(data.thread);
-            else
-                applicationWindow().showPassiveNotification(i18n("The group could not be created: %1", error));
+            }
         }
     }
 
@@ -38,31 +38,22 @@ Kirigami.ScrollablePage {
             visible: page.step === "members"
             icon.name: page.addToGroup ? "list-add-user" : "go-next"
             text: page.addToGroup ? i18nc("@action:button", "Add (%1)", contacts.selected.length) : i18nc("@action:button", "Next")
-            enabled: contacts.selected.length > 0 || !page.addToGroup
+            enabled: (contacts.selected.length > 0 || !page.addToGroup) && !command.busy
             onTriggered: {
-                if (page.addToGroup) {
-                    Sigmo.addGroupMembers(page.addToGroup, contacts.selected);
-                    applicationWindow().pageStack.layers.pop();
-                } else {
+                if (page.addToGroup)
+                    command.run(Sigmo.addGroupMembers(page.addToGroup, contacts.selected));
+                else
                     page.step = "details";
-                }
             }
         },
         Kirigami.Action {
             visible: page.step === "details"
             icon.name: "dialog-ok-apply"
             text: i18nc("@action:button", "Create")
-            enabled: nameField.text.trim().length > 0 && page.pendingCreate < 0
-            onTriggered: page.pendingCreate = Sigmo.createGroup(nameField.text.trim(), contacts.selected, page.avatarPath)
+            enabled: nameField.text.trim().length > 0 && !command.busy
+            onTriggered: command.run(Sigmo.createGroup(nameField.text.trim(), contacts.selected, page.avatarPath))
         }
     ]
-
-    FileDialog {
-        id: pictureDialog
-        title: i18nc("@title:window", "Choose group picture")
-        nameFilters: [i18n("Images (*.png *.jpg *.jpeg *.webp)")]
-        onAccepted: page.avatarPath = Sigmo.localPath(selectedFile)
-    }
 
     header: QQC2.Control {
         visible: page.step === "members"
@@ -91,6 +82,10 @@ Kirigami.ScrollablePage {
         }
     }
 
+    footer: BusyBar {
+        running: command.busy
+    }
+
     // ---- step 1: members
     ListView {
         id: list
@@ -100,51 +95,23 @@ Kirigami.ScrollablePage {
             filterText: searchField.text
             excluded: page.existing
         }
-        delegate: QQC2.CheckDelegate {
-            id: row
+        delegate: ContactDelegate {
             required property string aci
-            required property string name
             required property string avatar
-            required property string subtitle
-            required property bool selected
-            width: ListView.view.width
-            implicitHeight: Kirigami.Units.gridUnit * 3.4
-            checked: selected
-            onToggled: contacts.toggleSelected(aci)
-            contentItem: RowLayout {
-                spacing: Kirigami.Units.largeSpacing
-                ThreadAvatar {
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 2.4
-                    Layout.preferredHeight: Layout.preferredWidth
-                    key: "c:" + row.aci
-                    path: row.avatar
-                    name: row.name
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.rightMargin: row.indicator.width + Kirigami.Units.largeSpacing
-                    spacing: 0
-                    QQC2.Label {
-                        Layout.fillWidth: true
-                        text: row.name || row.subtitle
-                        elide: Text.ElideRight
-                    }
-                    QQC2.Label {
-                        Layout.fillWidth: true
-                        visible: row.name.length > 0
-                        text: row.subtitle
-                        font.pointSize: Style.smallPt
-                        color: Kirigami.Theme.disabledTextColor
-                        elide: Text.ElideRight
-                    }
-                }
-            }
+            required name
+            required subtitle
+            required selected
+            avatarKey: "c:" + aci
+            avatarPath: avatar
+            selectable: true
+            onClicked: contacts.toggleSelected(aci)
         }
-        Kirigami.PlaceholderMessage {
+        ContactsPlaceholder {
             anchors.centerIn: parent
             width: parent.width - Kirigami.Units.gridUnit * 4
             visible: list.count === 0
-            text: i18n("No contacts")
+            searching: searchField.text.length > 0
+            hiddenCount: contacts.hiddenCount !== undefined ? contacts.hiddenCount : 0
         }
     }
 
@@ -153,36 +120,15 @@ Kirigami.ScrollablePage {
         visible: page.step === "details"
         spacing: Kirigami.Units.largeSpacing
 
-        QQC2.AbstractButton {
+        AvatarPicker {
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Kirigami.Units.gridUnit
-            implicitWidth: Kirigami.Units.gridUnit * 6
-            implicitHeight: implicitWidth
-            onClicked: pictureDialog.open()
-            Accessible.name: i18nc("@action:button", "Choose group picture")
-            contentItem: ThreadAvatar {
-                key: "g:new"
-                path: page.avatarPath
-                name: nameField.text
-            }
-            Rectangle {
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                width: Kirigami.Units.gridUnit * 2
-                height: width
-                radius: width / 2
-                color: Style.accent
-                border.width: 3
-                border.color: Kirigami.Theme.backgroundColor
-                Kirigami.Icon {
-                    anchors.centerIn: parent
-                    width: Kirigami.Units.iconSizes.small
-                    height: width
-                    source: "camera-photo"
-                    color: "white"
-                    isMask: true
-                }
-            }
+            key: "g:new"
+            path: page.avatarPath
+            name: nameField.text
+            dialogTitle: i18nc("@title:window", "Choose group picture")
+            onChosen: localPath => page.avatarPath = localPath
+            onRemoved: page.avatarPath = ""
         }
         QQC2.TextField {
             id: nameField
@@ -193,6 +139,7 @@ Kirigami.ScrollablePage {
             placeholderText: i18nc("@info:placeholder", "Group name (required)")
             maximumLength: 32
             onVisibleChanged: if (visible) forceActiveFocus()
+            onAccepted: if (text.trim().length > 0 && !command.busy) command.run(Sigmo.createGroup(text.trim(), contacts.selected, page.avatarPath))
         }
         QQC2.Label {
             Layout.fillWidth: true
@@ -208,6 +155,7 @@ Kirigami.ScrollablePage {
             Layout.alignment: Qt.AlignHCenter
             text: i18nc("@action:button", "Back to members")
             flat: true
+            enabled: !command.busy
             onClicked: page.step = "members"
         }
     }

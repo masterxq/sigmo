@@ -2,7 +2,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
 import org.sigmo.models
@@ -19,59 +18,41 @@ FormCard.FormCardPage {
     title: i18nc("@title", "Profile")
 
     function save() {
-        Sigmo.setProfile({ given_name: givenField.text.trim(), family_name: familyField.text.trim(), about: aboutField.text.trim() });
-        applicationWindow().showPassiveNotification(i18n("Profile saved"));
+        saveCommand.run(Sigmo.setProfile({ given_name: givenField.text.trim(), family_name: familyField.text.trim(), about: aboutField.text.trim() }));
+    }
+
+    PendingCommand {
+        id: saveCommand
+        onSucceeded: applicationWindow().showPassiveNotification(i18n("Profile saved"))
+    }
+    PendingCommand {
+        id: pictureCommand
     }
 
     actions: [
         Kirigami.Action {
             icon.name: "document-save"
             text: i18nc("@action:button", "Save")
-            enabled: page.dirty && givenField.text.trim().length > 0
+            enabled: page.dirty && givenField.text.trim().length > 0 && !saveCommand.busy
             onTriggered: page.save()
         }
     ]
 
-    FileDialog {
-        id: pictureDialog
-        title: i18nc("@title:window", "Choose profile picture")
-        nameFilters: [i18n("Images (*.png *.jpg *.jpeg *.webp)")]
-        onAccepted: Sigmo.setProfile({ avatar: Sigmo.localPath(selectedFile) })
-    }
-
-    Item {
-        Layout.fillWidth: true
+    AvatarPicker {
+        Layout.alignment: Qt.AlignHCenter
         Layout.topMargin: Kirigami.Units.gridUnit
-        implicitHeight: Kirigami.Units.gridUnit * 7
-        QQC2.AbstractButton {
+        implicitWidth: Kirigami.Units.gridUnit * 7
+        key: "c:" + Sigmo.aci
+        path: page.profile.avatar || ""
+        name: page.profile.name || ""
+        enabled: !pictureCommand.busy
+        dialogTitle: i18nc("@title:window", "Choose profile picture")
+        onChosen: localPath => pictureCommand.run(Sigmo.setProfile({ avatar: localPath }))
+        onRemoved: pictureCommand.run(Sigmo.setProfile({ avatar: "" }))
+        QQC2.BusyIndicator {
             anchors.centerIn: parent
-            width: Kirigami.Units.gridUnit * 7
-            height: width
-            onClicked: pictureMenu.open()
-            Accessible.name: i18nc("@action:button", "Change profile picture")
-            contentItem: ThreadAvatar {
-                key: "c:" + Sigmo.aci
-                path: page.profile.avatar || ""
-                name: page.profile.name || ""
-            }
-            Rectangle {
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                width: Kirigami.Units.gridUnit * 2.2
-                height: width
-                radius: width / 2
-                color: Style.accent
-                border.width: 3
-                border.color: Kirigami.Theme.backgroundColor
-                Kirigami.Icon {
-                    anchors.centerIn: parent
-                    width: Kirigami.Units.iconSizes.small
-                    height: width
-                    source: "camera-photo"
-                    color: "white"
-                    isMask: true
-                }
-            }
+            running: pictureCommand.busy
+            visible: running
         }
     }
 
@@ -104,7 +85,7 @@ FormCard.FormCardPage {
         FormCard.FormButtonDelegate {
             icon.name: "document-save"
             text: i18nc("@action:button", "Save")
-            enabled: page.dirty && givenField.text.trim().length > 0
+            enabled: page.dirty && givenField.text.trim().length > 0 && !saveCommand.busy
             onClicked: page.save()
         }
     }
@@ -127,22 +108,5 @@ FormCard.FormCardPage {
     }
     FormCard.FormSectionText {
         text: i18n("Your profile is end-to-end encrypted and visible to your contacts and to people you message.")
-    }
-
-    ActionSheet {
-        id: pictureMenu
-        actions: [
-            Kirigami.Action {
-                icon.name: "document-open"
-                text: (page.profile.avatar || "").length > 0 ? i18nc("@action", "Change picture…") : i18nc("@action", "Choose picture…")
-                onTriggered: pictureDialog.open()
-            },
-            Kirigami.Action {
-                icon.name: "edit-delete"
-                text: i18nc("@action", "Remove picture")
-                visible: (page.profile.avatar || "").length > 0
-                onTriggered: Sigmo.setProfile({ avatar: "" })
-            }
-        ]
     }
 }

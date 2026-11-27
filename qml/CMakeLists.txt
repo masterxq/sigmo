@@ -15,10 +15,16 @@ qt_add_qml_module(sigmo_qml
         Main.qml
         components/ActionSheet.qml
         components/AudioAttachment.qml
+        components/AvatarPicker.qml
+        components/BusyBar.qml
         components/Composer.qml
+        components/ContactsPlaceholder.qml
+        components/ContactDelegate.qml
         components/EmojiPicker.qml
         components/FloatingActionButton.qml
         components/MessageDelegate.qml
+        components/MuteSheet.qml
+        components/PendingCommand.qml
         components/StatusTicks.qml
         components/Style.qml
         components/ThreadAvatar.qml
@@ -29,6 +35,7 @@ qt_add_qml_module(sigmo_qml
         pages/ChatDetailsPage.qml
         pages/ChatListPage.qml
         pages/ChatPage.qml
+        pages/GroupMembersPage.qml
         pages/ImageViewerPage.qml
         pages/LinkDevicePage.qml
         pages/LinkedDevicesPage.qml

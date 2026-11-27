@@ -12,21 +12,25 @@ FormCard.FormCardPage {
     id: page
 
     property var devices: []
-    property double request: -1
+    property string loadError
 
     title: i18nc("@title", "Linked devices")
 
-    Component.onCompleted: request = Sigmo.requestDevices()
+    function reload() {
+        loadError = "";
+        loadCommand.run(Sigmo.requestDevices());
+    }
+    Component.onCompleted: reload()
 
-    Connections {
-        target: Sigmo
-        function onCommandFinished(id, ok, error, data) {
-            if (id === page.request || (data && data.devices)) {
-                page.request = -1;
-                if (ok)
-                    page.devices = data.devices || [];
-            }
-        }
+    PendingCommand {
+        id: loadCommand
+        handlesErrors: true
+        onSucceeded: data => page.devices = data.devices || []
+        onFailed: (error, text) => page.loadError = text
+    }
+    PendingCommand {
+        id: unlinkCommand
+        onSucceeded: page.reload()
     }
 
     FormCard.FormSectionText {
@@ -76,25 +80,43 @@ FormCard.FormCardPage {
                         icon.name: "edit-delete"
                         display: QQC2.AbstractButton.IconOnly
                         text: i18nc("@action:button", "Unlink")
-                        onClicked: page.request = Sigmo.unlinkDevice(deviceRow.modelData.id)
+                        enabled: !unlinkCommand.busy
+                        onClicked: {
+                            unlinkDialog.device = deviceRow.modelData;
+                            unlinkDialog.open();
+                        }
                     }
                 }
             }
         }
         FormCard.FormPlaceholderMessageDelegate {
             visible: page.devices.length === 0
-            text: page.request >= 0 ? i18n("Loading…") : i18n("No devices")
+            text: loadCommand.busy ? i18n("Loading…") : page.loadError.length > 0 ? i18n("The list could not be loaded") : i18n("No devices")
+            explanation: loadCommand.busy ? "" : page.loadError
+        }
+        FormCard.FormButtonDelegate {
+            visible: !loadCommand.busy && page.loadError.length > 0
+            icon.name: "view-refresh"
+            text: i18nc("@action:button", "Try Again")
+            onClicked: page.reload()
         }
     }
 
-    FormCard.FormCard {
-        visible: Sigmo.primaryDevice
-        Layout.topMargin: Kirigami.Units.largeSpacing
-        FormCard.FormButtonDelegate {
-            icon.name: "view-barcode-qr"
-            text: i18nc("@action", "Link a new device")
-            description: i18n("Scanning QR codes comes in a later version.")
-            enabled: false
-        }
+    Kirigami.PromptDialog {
+        id: unlinkDialog
+        property var device: ({})
+        title: i18nc("@title:dialog", "Unlink %1?", unlinkDialog.device.name || i18n("Device %1", unlinkDialog.device.id || 0))
+        subtitle: i18n("The device can no longer read or send messages with your account.")
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                text: i18nc("@action:button", "Unlink")
+                icon.name: "edit-delete"
+                onTriggered: {
+                    unlinkDialog.close();
+                    unlinkCommand.run(Sigmo.unlinkDevice(unlinkDialog.device.id));
+                }
+            }
+        ]
     }
 }
