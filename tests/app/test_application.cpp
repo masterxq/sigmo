@@ -2,7 +2,7 @@
 // Window life cycle of Application with the real QML (sample data, offscreen): visibility of the first window,
 // engine release after the grace period, and a rebuilt engine that still sees the Sigmo singleton.
 #include "Application.h"
-#include "MockCore.h"
+#include "demo/DemoSession.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
 
@@ -13,7 +13,6 @@
 #include <QQmlExtensionPlugin>
 #include <QQuickWindow>
 #include <QSignalSpy>
-#include <QTemporaryDir>
 #include <QTest>
 
 Q_IMPORT_QML_PLUGIN(org_sigmo_uiPlugin)
@@ -43,8 +42,7 @@ class TestApplication : public QObject
     Q_OBJECT
 
 private:
-    QTemporaryDir m_dir;
-    MockCore *m_core = nullptr;
+    DemoSession *m_demo = nullptr;
     SigmoApi *m_api = nullptr;
 
     Application::Ui ui() const
@@ -61,7 +59,7 @@ private:
 
     QString firstThread() const
     {
-        const QJsonArray threads = m_core->query({{u"q"_s, u"threads"_s}}).toArray();
+        const QJsonArray threads = m_demo->core()->query({{u"q"_s, u"threads"_s}}).toArray();
         return threads.isEmpty() ? QString() : threads.first().toObject().value(u"id").toString();
     }
 
@@ -85,11 +83,9 @@ private Q_SLOTS:
     {
         g_previous = qInstallMessageHandler(messageHandler);
         KLocalizedString::setApplicationDomain("sigmo");
-        m_core = new MockCore(MockCore::StartState::Registered, this);
-        m_api = SigmoModels::initialize(m_core, nullptr);
+        m_demo = new DemoSession({}, this);
+        m_api = m_demo->setUpModels();
         QVERIFY(m_api);
-        QVERIFY(m_dir.isValid());
-        m_api->setUiSettingsLocation(QUrl::fromLocalFile(m_dir.filePath(u"ui.conf"_s)));
         QVERIFY(!firstThread().isEmpty());
     }
 

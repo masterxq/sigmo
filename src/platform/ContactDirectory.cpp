@@ -3,6 +3,7 @@
 
 #include "AddressBook.h"
 #include "PhoneNumbers.h"
+#include "Settings.h"
 #include "bridge/CoreBackend.h"
 #include "log/LogCategories.h"
 
@@ -75,6 +76,8 @@ void ContactDirectory::reload()
     QList<Contact> list;
     QHash<QString, int> index;
     if (m_core) {
+        // The own number as well: the account may have been registered before this object existed.
+        setOwnNumber(m_core->query(QJsonObject{{u"q"_s, u"account"_s}}).toObject().value(u"number").toString());
         const QJsonArray contacts = m_core->query(QJsonObject{{u"q"_s, u"contacts"_s}}).toArray();
         list.reserve(contacts.size());
         for (const QJsonValue &v : contacts) {
@@ -220,6 +223,19 @@ QSet<QString> ContactDirectory::signalNumbers() const
         numbers.insert(m_ownNumber);
     }
     return numbers;
+}
+
+void ContactDirectory::followSettings(Settings *settings)
+{
+    const auto apply = [this, settings] {
+        if (m_book) {
+            m_book->setEnabled(settings->addressBookEnabled());
+        }
+        setConfiguredCallingCode(settings->defaultCallingCode());
+    };
+    connect(settings, &Settings::addressBookEnabledChanged, this, apply);
+    connect(settings, &Settings::defaultCallingCodeChanged, this, apply);
+    apply();
 }
 
 void ContactDirectory::setConfiguredCallingCode(const QString &code)

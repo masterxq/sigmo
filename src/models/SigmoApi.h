@@ -94,8 +94,8 @@ class SigmoApi : public QObject
     Q_PROPERTY(bool phoneBookActive READ phoneBookActive NOTIFY phoneBookChanged)
 
 public:
-    // contacts may be null: the API then keeps a directory of its own (without phone book).
-    explicit SigmoApi(CoreBackend *core, ContactDirectory *contacts = nullptr, QObject *parent = nullptr);
+    // contacts: the program's contact directory (not owned).
+    SigmoApi(CoreBackend *core, ContactDirectory *contacts, QObject *parent = nullptr);
     ~SigmoApi() override;
 
     static SigmoApi *instance();

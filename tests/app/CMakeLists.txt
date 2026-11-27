@@ -13,7 +13,7 @@ endif()
 add_executable(test_application test_application.cpp)
 target_include_directories(test_application PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
 target_link_libraries(test_application PRIVATE
-    sigmo_app sigmo_models sigmo_mock sigmo_qmlplugin
+    sigmo_app sigmo_demo sigmo_models sigmo_qmlplugin
     Qt6::Test Qt6::Widgets Qt6::Quick KF6::I18n KF6::I18nQml)
 add_test(NAME app-application COMMAND test_application)
 set_tests_properties(app-application PROPERTIES

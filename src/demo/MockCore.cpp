@@ -751,7 +751,30 @@ qint64 MockCore::sendCommand(const QJsonObject &c)
     const QString cmd = c.value(u"cmd"_s).toString();
     const QString thread = c.value(u"thread"_s).toString();
 
-    if (cmd == u"link_secondary"_s) {
+    if (cmd == u"demo"_s) {
+        // Scripted events of the demo mode.
+        const QString action = c.value(u"action"_s).toString();
+        if (action == u"typing"_s)
+            simulateTyping(thread);
+        else if (action == u"call"_s)
+            simulateIncomingCall(thread, c.value(u"video"_s).toBool());
+        else if (action == u"send_captcha"_s)
+            simulateSendCaptcha();
+        else if (action == u"receive"_s)
+            simulateStep();
+        else {
+            finish(id, false, u"unknown_action"_s);
+            return id;
+        }
+        finish(id, true);
+    } else if (cmd == u"cancel_linking"_s) {
+        const bool linking = m_accountState == u"linking"_s;
+        if (linking) {
+            m_accountState = u"unregistered"_s;
+            emitLater(50, u"account_state"_s, account());
+        }
+        finish(id, true, {}, {{u"cancelled"_s, linking}});
+    } else if (cmd == u"link_secondary"_s) {
         m_primary = false;
         m_accountState = u"linking"_s;
         emitLater(50, u"account_state"_s, account());

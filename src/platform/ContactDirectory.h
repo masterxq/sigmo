@@ -11,6 +11,7 @@
 
 class AddressBook;
 class CoreBackend;
+class Settings;
 
 // The one place that knows people: the core's contacts (query "contacts", reloaded on contacts_changed and when the
 // account becomes ready) and the phone book (AddressBook, optional). Everything that shows a name or picture for an
@@ -35,6 +36,8 @@ public:
 
     void setAddressBook(AddressBook *book);
     AddressBook *addressBook() const;
+    // Applies the contact settings now and on every change: phone book on or off, configured calling code.
+    void followSettings(Settings *settings);
 
     // Contacts of the core, as delivered (sorted by name).
     QList<Contact> contacts() const;

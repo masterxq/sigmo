@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Touch input on the real QML against MockCore: a tap opens a chat without any menu, a long press or a right
 // click opens the menu.
-#include "MockCore.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
+#include "demo/DemoSession.h"
 
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
@@ -24,7 +24,7 @@ class TestTouch : public QObject
 {
     Q_OBJECT
 
-    MockCore *core = nullptr;
+    DemoSession *session = nullptr;
     QQmlApplicationEngine *engine = nullptr;
     QQuickWindow *window = nullptr;
     QPointingDevice *touch = nullptr;
@@ -90,8 +90,8 @@ private Q_SLOTS:
         QCoreApplication::setApplicationName(QStringLiteral("tst_touch"));
         QStandardPaths::setTestModeEnabled(true);
         KLocalizedString::setApplicationDomain("sigmo");
-        core = new MockCore(MockCore::StartState::Registered, this);
-        SigmoModels::initialize(core);
+        session = new DemoSession({}, this);
+        session->setUpModels();
         touch = QTest::createTouchDevice();
         engine = new QQmlApplicationEngine(this);
         KLocalization::setupLocalizedContext(engine);

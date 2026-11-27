@@ -77,12 +77,13 @@ Services::Services(CoreBackend *core, Application *app, Settings *settings, QObj
     for (auto signal : {&Settings::syncModeChanged, &Settings::wakeIntervalChanged, &Settings::nightStretchChanged,
                         &Settings::nightHoursChanged, &Settings::lowBatteryStretchChanged,
                         &Settings::notificationPreviewChanged, &Settings::inlineReplyChanged,
-                        &Settings::notificationsEnabledChanged, &Settings::addressBookEnabledChanged,
-                        &Settings::defaultCallingCodeChanged, &Settings::windowReleaseDelayChanged,
+                        &Settings::notificationsEnabledChanged, &Settings::windowReleaseDelayChanged,
                         &Settings::logLevelChanged, &Settings::logToFileChanged}) {
         connect(m_settings, signal, this, &Services::applySettings);
     }
     connect(m_settings, &Settings::autoDownloadOnMeteredChanged, this, &Services::sendNetworkState);
+
+    m_contacts->followSettings(m_settings);
 
     // Notifications and tray open the window.
     m_notifier->setContacts(m_contacts);
@@ -187,8 +188,6 @@ void Services::applySettings()
     m_notifier->setPreview(m_settings->notificationPreview());
     m_notifier->setInlineReply(m_settings->inlineReply());
 
-    m_addressBook->setEnabled(m_settings->addressBookEnabled());
-    m_contacts->setConfiguredCallingCode(m_settings->defaultCallingCode());
 
     m_app->setEngineGracePeriod(std::chrono::seconds(m_settings->windowReleaseDelay()));
 }

@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Model behaviour against MockCore: paging, live updates, grouping, thread ordering.
+// Model behaviour in the demo mode: paging, live updates, grouping, thread ordering.
 #include "ContactModel.h"
 #include "GroupMemberModel.h"
 #include "MessageModel.h"
-#include "MockCore.h"
-#include "MockPhoneBook.h"
 #include "PhoneBookModel.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
 #include "ThreadListModel.h"
 #include "platform/AddressBook.h"
+#include "demo/DemoSession.h"
 #include "platform/ContactDirectory.h"
+#include "platform/Settings.h"
 
 #include <QJsonArray>
 #include <QSignalSpy>
-#include <QTemporaryDir>
 #include <QTest>
 
 class TestModels : public QObject
 {
     Q_OBJECT
 
-    MockCore *core = nullptr;
+    DemoSession *session = nullptr;
+    CoreBackend *core = nullptr;
     QString hike, mia;
 
     QString threadByTitle(const QString &title)
@@ -35,8 +35,9 @@ class TestModels : public QObject
 private Q_SLOTS:
     void initTestCase()
     {
-        core = new MockCore(MockCore::StartState::Registered, this);
-        SigmoModels::initialize(core);
+        session = new DemoSession({}, this);
+        session->setUpModels();
+        core = session->core();
         hike = threadByTitle(QStringLiteral("Wandergruppe"));
         mia = threadByTitle(QStringLiteral("Mia"));
         QVERIFY(!hike.isEmpty());
@@ -191,7 +192,7 @@ private Q_SLOTS:
         QCOMPARE(api->formatSnippet(QStringLiteral("and/or maybe")), QStringLiteral("and/or maybe"));
         QCOMPARE(api->formatSnippet(QStringLiteral("and/or")), QStringLiteral("and/or"));
         QCOMPARE(api->formatSnippet(QStringLiteral("Mietvertrag.pdf")), QStringLiteral("Mietvertrag.pdf"));
-        QVERIFY(ContactDirectory::looksLikeUuid(core->selfAci()));
+        QVERIFY(ContactDirectory::looksLikeUuid(api->aci()));
         QVERIFY(!ContactDirectory::looksLikeUuid(QStringLiteral("Mia Hoffmann")));
 
         // Own last message: empty last_author from the core, "You" in the model.
@@ -247,11 +248,7 @@ private Q_SLOTS:
     void phoneBook()
     {
         auto *api = SigmoModels::api();
-        QTemporaryDir dir;
-        AddressBook book;
-        book.setDefaultCallingCode(QStringLiteral("+49"));
-        book.setSourceModel(MockPhoneBook::create(dir.path(), &book));
-        SigmoModels::setAddressBook(&book);
+        AddressBook &book = *session->addressBook();
 
         // Nothing changes before the user turns it on.
         ContactModel contacts;
@@ -262,7 +259,7 @@ private Q_SLOTS:
         QCOMPARE(api->thread(kaiThread).value(QStringLiteral("title")).toString(), QStringLiteral("+49 151 00000114"));
 
         QSignalSpy changed(api, &SigmoApi::phoneBookChanged);
-        book.setEnabled(true);
+        session->settings()->setAddressBookEnabled(true);
         QTRY_VERIFY(book.size() > 5);
         QVERIFY(api->phoneBookActive());
 
@@ -329,10 +326,9 @@ private Q_SLOTS:
         }
         QVERIFY(sawUnknown);
 
-        book.setEnabled(false);
+        session->settings()->setAddressBookEnabled(false);
         QVERIFY(!api->phoneBookActive());
         QCOMPARE(api->thread(kaiThread).value(QStringLiteral("title")).toString(), QStringLiteral("+49 151 00000114"));
-        SigmoModels::setAddressBook(nullptr);
     }
 };
 

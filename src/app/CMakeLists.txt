@@ -14,7 +14,7 @@ target_compile_definitions(sigmo_app PRIVATE TRANSLATION_DOMAIN="sigmo")
 add_executable(sigmo main.cpp)
 target_compile_definitions(sigmo PRIVATE SIGMO_VERSION="${PROJECT_VERSION}" TRANSLATION_DOMAIN="sigmo")
 target_link_libraries(sigmo PRIVATE
-    sigmo_app sigmo_models sigmo_mock sigmo_qmlplugin
+    sigmo_app sigmo_demo sigmo_models sigmo_qmlplugin
     Qt6::Widgets Qt6::Quick
     KF6::CoreAddons KF6::DBusAddons KF6::I18n KF6::I18nQml
 )

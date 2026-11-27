@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#pragma once
+
+#include <QObject>
+#include <QTemporaryDir>
+
+class AddressBook;
+class ContactDirectory;
+class CoreBackend;
+class MockCore;
+class QAbstractItemModel;
+class Settings;
+class SigmoApi;
+class UiSettings;
+
+// Sigmo without a Signal account, kept apart from the user's data: a core with sample data, the settings in a file
+// of its own (the autostart entry included), a sample phone book. Everything lives in a temporary directory that
+// goes away with the session.
+//
+// sigmo --demo runs the whole program on core(), settings() and phoneBook(). The UI preview and the UI tests use
+// setUpModels() instead, which binds the QML models without the platform services (no tray, notifications, D-Bus).
+class DemoSession : public QObject
+{
+    Q_OBJECT
+public:
+    struct Options {
+        // Start with an account and sample chats; otherwise unregistered (onboarding).
+        bool registered = true;
+        // Linking completes after this time (ms).
+        int linkDelayMs = 8000;
+        // Incoming messages and typing every few seconds.
+        bool simulate = false;
+    };
+
+    explicit DemoSession(const Options &options, QObject *parent = nullptr);
+    ~DemoSession() override;
+
+    CoreBackend *core() const;
+    Settings *settings() const { return m_settings; }
+    // Sample phone book in the shape of KPeople's PersonsModel, for AddressBook::setSourceModel().
+    QAbstractItemModel *phoneBook() const { return m_phoneBook; }
+    // A file in the session directory.
+    QString filePath(const QString &name) const;
+
+    // Binds the QML models (SigmoModels) to this session: contact directory with the sample phone book (switched by
+    // the setting), UiSettings, the UI state file. Once per process; returns the API.
+    SigmoApi *setUpModels();
+    // Set by setUpModels().
+    AddressBook *addressBook() const { return m_addressBook; }
+
+    // First thread whose title starts with the given text (case-insensitive), else an empty string.
+    QString threadByTitle(const QString &title) const;
+
+    // Scripted events: someone types in the thread, a call comes in, sending is held behind a captcha challenge.
+    void typing(const QString &thread);
+    void incomingCall(const QString &thread, bool video);
+    void sendCaptcha();
+
+private:
+    void demoCommand(const QString &action, const QString &thread = {}, bool video = false);
+
+    QTemporaryDir m_dir;
+    MockCore *m_core;
+    Settings *m_settings;
+    QAbstractItemModel *m_phoneBook;
+    AddressBook *m_addressBook = nullptr;
+    ContactDirectory *m_contacts = nullptr;
+    UiSettings *m_uiSettings = nullptr;
+};

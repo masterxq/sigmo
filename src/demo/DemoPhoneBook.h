@@ -9,7 +9,8 @@ class QString;
 // person URI in UserRole, phone numbers in UserRole + 4), for AddressBook::setSourceModel(). Matches MockCore:
 // some entries rename Signal contacts or give them a photo, others are not on Signal (numbers with "404" are
 // reported as not found by contact_lookup).
-namespace MockPhoneBook
+namespace DemoPhoneBook
 {
+// Photos are written to imageDir (created if needed).
 QAbstractItemModel *create(const QString &imageDir, QObject *parent);
 }

@@ -7,7 +7,7 @@
 #include "log/LogCategories.h"
 #include "platform/AddressBook.h"
 #include "platform/Settings.h"
-#include "mock/MockCore.h"
+#include "demo/DemoSession.h"
 #include "models/SigmoApi.h"
 #include "models/SigmoModels.h"
 #ifdef SIGMO_WITH_RUST_CORE
@@ -127,7 +127,7 @@ int main(int argc, char *argv[])
     QCommandLineParser parser;
     about.setupCommandLine(&parser);
     parser.addOption({u"background"_s, i18n("Start without a window and keep running in the background.")});
-    parser.addOption({u"mock"_s, i18n("Use built-in sample data instead of a Signal account (for development).")});
+    parser.addOption({{u"demo"_s, u"mock"_s}, i18n("Show sample data instead of a Signal account; nothing is stored.")});
     parser.addOption({u"no-keychain"_s, i18n("Keep the database key in a file instead of the wallet.")});
     parser.addOption({u"data-dir"_s, i18n("Directory for account data and databases."), u"dir"_s});
     parser.addPositionalArgument(u"urls"_s, i18n("sgnl:// or signalcaptcha:// links to open."), u"[urls...]"_s);
@@ -139,26 +139,31 @@ int main(int argc, char *argv[])
 
     const Options options = parse(parser, QCoreApplication::arguments());
 
+#ifdef SIGMO_WITH_RUST_CORE
+    const bool demoMode = parser.isSet(u"demo"_s);
+#else
+    const bool demoMode = true;
+#endif
+    // Demo mode: sample data and its own settings in a temporary directory; the user's data stays untouched.
+    DemoSession *demo = demoMode ? new DemoSession({}, &qapp) : nullptr;
+
     // The one settings store; the log level is known before anything else logs.
-    auto *settings = new Settings(&qapp);
+    Settings *settings = demo ? demo->settings() : new Settings(&qapp);
     Log::setSalt(settings->logSalt());
     Log::setLevel(settings->logLevel());
     Log::setFileEnabled(settings->logToFile());
     qCInfo(lcMain) << "Sigmo" << SIGMO_VERSION << "starting" << (options.background ? "in the background" : "");
 
     // Backend.
-    CoreBackend *core = nullptr;
+    CoreBackend *core = demo ? demo->core() : nullptr;
 #ifdef SIGMO_WITH_RUST_CORE
+    RustCore::initLogging();
     RustCore *rustCore = nullptr;
-    if (!parser.isSet(u"mock"_s)) {
-        RustCore::initLogging();
+    if (!demo) {
         rustCore = new RustCore(&qapp);
         core = rustCore;
     }
 #endif
-    if (!core) {
-        core = new MockCore(MockCore::StartState::Registered, &qapp);
-    }
 
     // Window life cycle and platform services.
     Application *app = nullptr;
@@ -171,11 +176,15 @@ int main(int argc, char *argv[])
     };
     app = new Application(ui, &qapp);
     auto *services = new Services(core, app, settings, &qapp);
-    SigmoApi *api = SigmoModels::initialize(core, nullptr, services->contacts());
+    SigmoApi *api = SigmoModels::initialize(core, services->contacts());
     api->setSettings(new UiSettings(settings, api, &qapp));
     // UI state of the QML pages (Settings in Main.qml); fixed, as the default file would follow the application name.
     api->setUiSettingsLocation(QUrl::fromLocalFile(
-        QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + u"/sigmo.org/sigmo.conf"_s));
+        demo ? demo->filePath(u"ui.conf"_s)
+             : QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + u"/sigmo.org/sigmo.conf"_s));
+    if (demo) {
+        services->addressBook()->setSourceModel(demo->phoneBook());
+    }
     services->attachApi(api);
 
     // Further starts of the program (launcher, links, D-Bus activation).

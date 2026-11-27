@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-#include "MockPhoneBook.h"
+#include "DemoPhoneBook.h"
 
 #include "MockImages.h"
 
+#include <QDir>
 #include <QImage>
 #include <QStandardItemModel>
 
 using namespace Qt::StringLiterals;
 
-namespace MockPhoneBook
+namespace DemoPhoneBook
 {
 QAbstractItemModel *create(const QString &imageDir, QObject *parent)
 {
+    QDir().mkpath(imageDir);
     auto *model = new QStandardItemModel(parent);
     int seed = 100;
     auto add = [&](const QString &name, const QStringList &numbers, bool photo = false, QColor a = {}, QColor b = {}) {

@@ -8,13 +8,12 @@
 #include "PhoneBookModel.h"
 #include "SigmoApi.h"
 #include "ThreadListModel.h"
-#include "platform/ContactDirectory.h"
 
 #include <QQmlEngine>
 
 namespace SigmoModels
 {
-SigmoApi *initialize(CoreBackend *core, QObject *settings, ContactDirectory *contacts)
+SigmoApi *initialize(CoreBackend *core, ContactDirectory *contacts)
 {
     auto *instance = SigmoApi::instance();
     if (!instance) {
@@ -34,20 +33,12 @@ SigmoApi *initialize(CoreBackend *core, QObject *settings, ContactDirectory *con
         qmlRegisterType<GroupMemberModel>(uri, 1, 0, "GroupMemberModel");
         qmlRegisterType<PhoneBookModel>(uri, 1, 0, "PhoneBookModel");
     }
-    if (settings)
-        instance->setSettings(settings);
     return instance;
 }
 
 SigmoApi *api()
 {
     return SigmoApi::instance();
-}
-
-void setAddressBook(AddressBook *addressBook)
-{
-    if (auto *instance = SigmoApi::instance(); instance && instance->contacts())
-        instance->contacts()->setAddressBook(addressBook);
 }
 
 void registerImageProviders(QQmlEngine *engine)

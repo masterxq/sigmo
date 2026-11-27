@@ -45,7 +45,7 @@ bool showsOwnErrors(const QString &cmd)
 SigmoApi::SigmoApi(CoreBackend *core, ContactDirectory *contacts, QObject *parent)
     : QObject(parent)
     , m_core(core)
-    , m_contacts(contacts ? contacts : new ContactDirectory(core, nullptr, this))
+    , m_contacts(contacts)
 {
     s_instance = this;
     m_typingTimer = new QTimer(this);

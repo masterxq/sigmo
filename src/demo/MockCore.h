@@ -29,13 +29,6 @@ public:
     // Incoming messages and typing every few seconds (off by default for stable screenshots).
     void setSimulation(bool enabled);
     void setLinkDelay(int ms) { m_linkDelayMs = ms; }
-    // Emits call_incoming for the given thread (placeholder flow).
-    void simulateIncomingCall(const QString &thread, bool video);
-    // Emits typing started for the thread by its first other member (until a message or timeout).
-    void simulateTyping(const QString &thread);
-    QString selfAci() const { return m_selfAci; }
-    // Holds sending behind a captcha challenge (captcha_required scope "send") until submit_captcha.
-    void simulateSendCaptcha();
 
 protected:
     qint64 sendCommand(const QJsonObject &cmd) override;
@@ -49,6 +42,13 @@ private:
         bool verified = false;
         QString name() const { return QString(given + QLatin1Char(' ') + family).trimmed(); }
     };
+
+    // Command "demo": action "typing" (typing started by the thread's first other member), "call" (call_incoming,
+    // field video), "send_captcha" (sending held behind a captcha challenge until submit_captcha), "receive" (the
+    // next simulated incoming message).
+    void simulateIncomingCall(const QString &thread, bool video);
+    void simulateTyping(const QString &thread);
+    void simulateSendCaptcha();
 
     void populate();
     QString addContact(const QString &key, const QString &given, const QString &family, const QString &number,

@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Preview and screenshot tool for the Sigmo UI on top of MockCore.
+// Preview and screenshot tool for the Sigmo UI in the demo mode (DemoSession).
 //
 //   sigmo-ui-preview --out DIR [--sizes 415x920,920x415] [--states chatlist,chat:<thread>,menu] [--dark] [--lang de]
 //   sigmo-ui-preview --unregistered --states welcome,register:phone,link --out DIR
 //   sigmo-ui-preview --check          load all pages offscreen, exit 1 on QML warnings
 //   sigmo-ui-preview                  interactive window with live simulation
-#include "MockCore.h"
-#include "MockPhoneBook.h"
-#include "MockSettings.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
-#include "platform/AddressBook.h"
+#include "demo/DemoSession.h"
+#include "platform/Settings.h"
 
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
@@ -28,7 +26,6 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QStandardPaths>
-#include <QTemporaryDir>
 #include <QTimer>
 
 Q_IMPORT_QML_PLUGIN(org_sigmo_uiPlugin)
@@ -123,7 +120,6 @@ int main(int argc, char **argv)
     p.addOption({QStringLiteral("lang"), QStringLiteral("UI language, e.g. de."), QStringLiteral("code")});
     p.addOption({QStringLiteral("delay"), QStringLiteral("Settle time per shot in ms."), QStringLiteral("ms"), QStringLiteral("900")});
     p.addOption({QStringLiteral("check"), QStringLiteral("Load all states once and fail on QML warnings.")});
-    p.addOption({QStringLiteral("simulate"), QStringLiteral("Simulate incoming messages.")});
     p.addOption({QStringLiteral("phonebook"), QStringLiteral("Start with the sample phone book turned on.")});
     p.addOption({QStringLiteral("touch"), QStringLiteral("Report buttons smaller than this many logical pixels."), QStringLiteral("px")});
     p.process(app);
@@ -139,26 +135,18 @@ int main(int argc, char **argv)
 
     g_previous = qInstallMessageHandler(messageHandler);
 
-    MockCore core(p.isSet(QStringLiteral("unregistered")) ? MockCore::StartState::Unregistered : MockCore::StartState::Registered);
-    core.setLinkDelay(p.isSet(QStringLiteral("out")) || p.isSet(QStringLiteral("check")) ? 60000 : 8000);
-    MockSettings settings;
-    settings.setProperty("lastSync", QDateTime::currentMSecsSinceEpoch() - 4 * 60000);
-    SigmoModels::initialize(&core, &settings);
-
-    // Phone book: sample entries behind the real AddressBook, switched by the "addressBookEnabled" setting.
-    QTemporaryDir phoneBookImages;
-    AddressBook addressBook;
-    addressBook.setDefaultCallingCode(QStringLiteral("+49"));
-    addressBook.setSourceModel(MockPhoneBook::create(phoneBookImages.path(), &addressBook));
-    if (p.isSet(QStringLiteral("phonebook")) || p.isSet(QStringLiteral("check")))
-        settings.setProperty("addressBookEnabled", true);
-    auto followSetting = [&] {
-        addressBook.setEnabled(settings.property("addressBookEnabled").toBool());
-    };
-    QObject::connect(&settings, &MockSettings::changed, &addressBook, followSetting);
-    followSetting();
-    SigmoModels::setAddressBook(&addressBook);
-    core.command({{QStringLiteral("cmd"), QStringLiteral("connect")}, {QStringLiteral("mode"), QStringLiteral("persistent")}});
+    const bool check = p.isSet(QStringLiteral("check"));
+    const bool interactive = !p.isSet(QStringLiteral("out")) && !check;
+    DemoSession::Options options;
+    options.registered = !p.isSet(QStringLiteral("unregistered"));
+    // Screenshots and checks show the linking page with its code, not a completed link.
+    options.linkDelayMs = interactive ? 8000 : 60000;
+    options.simulate = interactive;
+    DemoSession session(options);
+    session.setUpModels();
+    if (p.isSet(QStringLiteral("phonebook")) || check)
+        session.settings()->setAddressBookEnabled(true);
+    session.core()->command({{QStringLiteral("cmd"), QStringLiteral("connect")}, {QStringLiteral("mode"), QStringLiteral("persistent")}});
 
     QQmlApplicationEngine engine;
     KLocalization::setupLocalizedContext(&engine);
@@ -170,20 +158,13 @@ int main(int argc, char **argv)
         return 1;
     window->setProperty("previewHooks", true);
 
-    // Find a thread id by title for "chat:<title>" style arguments.
-    auto threadByTitle = [&core](const QString &title) {
-        const auto threads = core.query({{QStringLiteral("q"), QStringLiteral("threads")}}).toArray();
-        for (const auto &t : threads) {
-            const auto o = t.toObject();
-            if (o.value(QStringLiteral("title")).toString().startsWith(title, Qt::CaseInsensitive))
-                return o.value(QStringLiteral("id")).toString();
-        }
-        return title;
+    // A thread id for "chat:<title>" style arguments.
+    auto threadByTitle = [&session](const QString &title) {
+        const QString thread = session.threadByTitle(title);
+        return thread.isEmpty() ? title : thread;
     };
 
-    const bool check = p.isSet(QStringLiteral("check"));
-    if (!p.isSet(QStringLiteral("out")) && !check) {
-        core.setSimulation(p.isSet(QStringLiteral("simulate")) || true);
+    if (interactive) {
         window->show();
         return app.exec();
     }
@@ -240,7 +221,7 @@ int main(int argc, char **argv)
                 && name != QLatin1String("newchat"))
                 arg = threadByTitle(arg);
             if (name == QLatin1String("captcha"))
-                core.simulateSendCaptcha();
+                session.sendCaptcha();
             // The start page states; every other state runs with a started core.
             if (name == QLatin1String("dberror"))
                 SigmoModels::api()->setCoreState(QStringLiteral("databaseFailed"), QStringLiteral("wrong_key: file is not a database"));
@@ -251,7 +232,7 @@ int main(int argc, char **argv)
             else if (SigmoModels::api()->coreState() != QLatin1String("running"))
                 SigmoModels::api()->setCoreState(QStringLiteral("running"));
             if (name == QLatin1String("typing")) {
-                core.simulateTyping(arg);
+                session.typing(arg);
                 QMetaObject::invokeMethod(window, "preview", Q_ARG(QVariant, QStringLiteral("chat")), Q_ARG(QVariant, arg));
             } else {
                 QVariant ok;
