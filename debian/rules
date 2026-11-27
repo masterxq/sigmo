@@ -28,8 +28,7 @@ override_dh_clean:
 override_dh_auto_configure:
 	dh_auto_configure -- \
 		-DCMAKE_BUILD_TYPE=Release \
-		-DBUILD_TESTING=OFF \
-		-DSIGMO_WITH_RUST_CORE=ON
+		-DBUILD_TESTING=OFF
 
 execute_after_dh_auto_install:
 	sh debian/vendor-licenses vendor > debian/vendor-licenses.txt
