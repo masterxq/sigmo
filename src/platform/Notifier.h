@@ -64,9 +64,13 @@ public:
     static Content compose(const QString &threadTitle, bool group, const QList<Entry> &entries, int total, Settings::Preview preview);
 
 public Q_SLOTS:
-    // Connected to CoreBackend::event by the constructor: handles "notify", "notify_clear" and results of replies.
+    // Connected to CoreBackend::event by the constructor: handles "notify", "notify_clear", "call_incoming" and
+    // results of replies.
     void handleCoreEvent(const QString &type, const QJsonObject &payload);
     void show(const QJsonObject &notify);
+    // Incoming call (calls are not supported): tells who calls and where to answer; a click opens the chat. Not for
+    // the chat on screen, which shows a hint itself.
+    void showCall(const QString &thread, bool video);
     void clearThread(const QString &thread);
     void clearAll();
     // Something keeps Sigmo from receiving or sending messages (start-up failed, a check is required). One persistent

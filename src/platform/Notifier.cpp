@@ -173,6 +173,8 @@ void Notifier::handleCoreEvent(const QString &type, const QJsonObject &payload)
         show(payload);
     } else if (type == "notify_clear"_L1) {
         clearThread(payload.value("thread"_L1).toString());
+    } else if (type == "call_incoming"_L1) {
+        showCall(payload.value("thread"_L1).toString(), payload.value("video"_L1).toBool());
     } else if (type == "result"_L1 && !m_replies.isEmpty()) {
         const QString thread = m_replies.take(payload.value(u"id").toInteger());
         if (!thread.isEmpty() && !payload.value(u"ok").toBool()) {
@@ -275,6 +277,28 @@ void Notifier::present(const QString &key, Note &note)
         n->sendEvent();
     }
     // An existing notification updates itself after the setters.
+}
+
+void Notifier::showCall(const QString &thread, bool video)
+{
+    if (!m_enabled || thread.isEmpty() || thread == m_activeThread) {
+        return;
+    }
+    auto *n = new KNotification(u"call"_s, KNotification::CloseOnTimeout, this);
+    n->setComponentName(ComponentName);
+    n->setIconName(u"org.sigmo.Sigmo"_s);
+    n->setHint(u"category"_s, u"call.incoming"_s);
+    const QString title = video ? i18nc("@title notification", "Incoming video call") : i18nc("@title notification", "Incoming call");
+    const QString caller = m_preview == Settings::Preview::Hidden ? QString() : titleFor(thread, {});
+    n->setTitle(caller.isEmpty() ? title : i18nc("@title notification: kind of call, caller", "%1 from %2", title, caller));
+    n->setText(i18n("Sigmo cannot take calls yet. Answer on your phone or another device."));
+    KNotificationAction *open = n->addDefaultAction(i18nc("@action open the chat", "Open"));
+    connect(open, &KNotificationAction::activated, this, [this, thread, n] {
+        Q_EMIT openThread(thread, n->xdgActivationToken());
+        n->close();
+    });
+    qCInfo(lcNotify) << "call notification shown, video:" << video;
+    n->sendEvent();
 }
 
 void Notifier::showProblem(const QString &title, const QString &text)

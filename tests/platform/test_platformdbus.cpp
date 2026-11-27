@@ -563,6 +563,37 @@ private Q_SLOTS:
         bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
     }
 
+    // An incoming call: a notification that says where to answer, not for the chat on screen; a click opens the chat.
+    void notifierCall()
+    {
+        FakeNotifications server;
+        QDBusConnection bus = fakeBus();
+        QVERIFY(bus.registerObject(u"/org/freedesktop/Notifications"_s, &server, QDBusConnection::ExportScriptableContents));
+        QVERIFY(bus.registerService(u"org.freedesktop.Notifications"_s));
+
+        QStringList log;
+        FakeCore core(&log);
+        Notifier notifier(&core);
+        QSignalSpy open(&notifier, &Notifier::openThread);
+        notifier.setActiveThread(u"c:on-screen"_s);
+        core.emitEvent(u"call_incoming"_s, QJsonObject{{u"thread"_s, u"c:on-screen"_s}, {u"video"_s, false}});
+        core.emitEvent(u"call_incoming"_s, QJsonObject{{u"thread"_s, u"c:caller"_s}, {u"video"_s, true}});
+        QTRY_COMPARE(server.shown.size(), 1);
+        QCOMPARE(server.shown[0].summary, u"Incoming video call"_s);
+        QVERIFY(server.shown[0].body.contains(u"Answer on your phone"_s));
+        server.invoke(server.shown[0].id, u"default"_s);
+        QTRY_COMPARE(open.size(), 1);
+        QCOMPARE(open[0][0].toString(), u"c:caller"_s);
+
+        notifier.setEnabled(false);
+        core.emitEvent(u"call_incoming"_s, QJsonObject{{u"thread"_s, u"c:caller"_s}});
+        QTest::qWait(100);
+        QCOMPARE(server.shown.size(), 1);
+
+        bus.unregisterService(u"org.freedesktop.Notifications"_s);
+        bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
+    }
+
     // ---- TrayIndicator ----
 
     // A start-up problem in the background: one persistent notification whose click opens the window.
