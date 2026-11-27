@@ -166,6 +166,26 @@ private Q_SLOTS:
         QVERIFY(resultFor().at(3).toMap().value(QStringLiteral("thread")).toString().startsWith(QStringLiteral("g:")));
     }
 
+    void startErrorsWithoutCodes()
+    {
+        auto *api = SigmoModels::api();
+        api->setCoreState(QStringLiteral("databaseFailed"), QStringLiteral("wrong_key: file is not a database"));
+        QVERIFY(!api->coreError().isEmpty());
+        QVERIFY(!api->coreError().contains(QStringLiteral("wrong_key")));
+        QCOMPARE(api->coreErrorDetail(), QStringLiteral("file is not a database"));
+        api->setCoreState(QStringLiteral("startFailed"), QStringLiteral("storage_full"));
+        QVERIFY(!api->coreError().contains(QStringLiteral("storage_full")));
+        QCOMPARE(api->coreErrorDetail(), QString());
+        api->setCoreState(QStringLiteral("startFailed"), QStringLiteral("cannot create data directory"));
+        QCOMPARE(api->coreErrorDetail(), QStringLiteral("cannot create data directory"));
+        // Key errors come as sentences already.
+        api->setCoreState(QStringLiteral("keyFailed"), QStringLiteral("The wallet did not answer."));
+        QCOMPARE(api->coreError(), QStringLiteral("The wallet did not answer."));
+        QCOMPARE(api->coreErrorDetail(), QString());
+        api->setCoreState(QStringLiteral("running"));
+        QVERIFY(api->coreError().isEmpty());
+    }
+
     void groupMember()
     {
         GroupMemberModel model;
@@ -199,7 +219,7 @@ private Q_SLOTS:
         QVERIFY(row >= 0);
         QVERIFY(model.index(row).data(ThreadListModel::LastFromSelfRole).toBool());
         QCOMPARE(model.index(row).data(ThreadListModel::LastAuthorRole).toString(), QStringLiteral("You"));
-        // Mock answers unread_total like the core (muted threads excluded).
+        // unread_total from the core (muted threads excluded) matches the API.
         QCOMPARE(core->query({{QStringLiteral("q"), QStringLiteral("unread_total")}}).toInt(), api->unreadTotal());
         QVERIFY(core->query({{QStringLiteral("q"), QStringLiteral("thread")}, {QStringLiteral("thread"), QStringLiteral("c:none")}}).isNull());
     }
@@ -210,13 +230,13 @@ private Q_SLOTS:
         MessageModel model;
         model.setProperty("pageSize", 10);
         model.setThread(hike);
-        // Search in the core (the mock answers like it): newest first, case-insensitive.
+        // Search in the core: newest first, case-insensitive.
         const auto hits = model.search(QStringLiteral("TREFFPUNKT"));
         QVERIFY(hits.size() >= 2);
         QVERIFY(hits.first().toMap().value(QStringLiteral("ts")).toLongLong() > hits.last().toMap().value(QStringLiteral("ts")).toLongLong());
         QVERIFY(model.search(QStringLiteral("gibt es nicht")).isEmpty());
 
-        // Timer from the thread (expire_timer, as the core sends it), then set through the (mock) command.
+        // Timer from the thread (expire_timer, as the core sends it), then set through the command.
         const QString lena = threadByTitle(QStringLiteral("Lena"));
         QVERIFY(api->thread(lena).contains(QStringLiteral("expire_timer")));
         QCOMPARE(api->thread(lena).value(QStringLiteral("expire_timer")).toInt(), 604800);

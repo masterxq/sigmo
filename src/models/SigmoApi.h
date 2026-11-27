@@ -33,9 +33,11 @@ class SigmoApi : public QObject
     Q_OBJECT
     // Start-up of the core: "starting", "running", "keyFailed" (the wallet did not hand out the key; retryStart()),
     // "databaseFailed" (the data does not open with its key; requestDataReset()), "startFailed" (other error, e.g.
-    // storage full; retryStart()). coreError is the reason.
+    // storage full; retryStart()). coreError is the reason as a translated sentence without error codes,
+    // coreErrorDetail the technical rest of the core's message (without its class), "" when there is none.
     Q_PROPERTY(QString coreState READ coreState NOTIFY coreStateChanged)
     Q_PROPERTY(QString coreError READ coreError NOTIFY coreStateChanged)
+    Q_PROPERTY(QString coreErrorDetail READ coreErrorDetail NOTIFY coreStateChanged)
     // Account
     Q_PROPERTY(QString accountState READ accountState NOTIFY accountChanged)
     Q_PROPERTY(bool registered READ registered NOTIFY accountChanged)
@@ -104,7 +106,9 @@ public:
 
     QString coreState() const { return m_coreState; }
     QString coreError() const { return m_coreError; }
-    // Set by the app from the start-up of the core.
+    QString coreErrorDetail() const { return m_coreErrorDetail; }
+    // Set by the app from the start-up of the core. error is the start error as reported: a core error with its
+    // class ("wrong_key: ...", see docs/schnittstelle.md) or a readable sentence (key errors).
     void setCoreState(const QString &state, const QString &error = {});
 
     QString accountState() const { return m_accountState; }
@@ -341,9 +345,10 @@ private:
     QPointer<CoreBackend> m_core;
     QPointer<ContactDirectory> m_contacts;
     QPointer<QObject> m_settings;
-    // The app reports "starting" while it brings the core up; a backend given ready (MockCore, tests) runs.
+    // The app reports "starting" while it brings the core up; a backend given ready (demo session, tests) runs.
     QString m_coreState = QStringLiteral("running");
     QString m_coreError;
+    QString m_coreErrorDetail;
     QString m_accountState = QStringLiteral("unregistered");
     QString m_number;
     QString m_aci;

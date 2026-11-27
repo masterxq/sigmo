@@ -80,11 +80,35 @@ SigmoApi *SigmoApi::instance()
 
 void SigmoApi::setCoreState(const QString &state, const QString &error)
 {
-    if (state == m_coreState && error == m_coreError)
+    // Start errors of the core begin with their class; the user gets a sentence for it, the rest as detail.
+    static const QRegularExpression classed(QStringLiteral("^(wrong_key|db_corrupt|storage_full|io|core_running)(?::\\s*(.*))?$"),
+                                            QRegularExpression::DotMatchesEverythingOption);
+    QString text = error;
+    QString detail;
+    if (const auto m = classed.match(error); m.hasMatch()) {
+        const QString kind = m.captured(1);
+        detail = m.captured(2).trimmed();
+        if (kind == QLatin1String("wrong_key"))
+            text = i18n("Your messages do not open with their key. The key may be wrong, or the data damaged.");
+        else if (kind == QLatin1String("db_corrupt"))
+            text = i18n("The data of your messages is damaged.");
+        else if (kind == QLatin1String("storage_full"))
+            text = i18n("The storage of this device is full. Free some space and try again.");
+        else if (kind == QLatin1String("io"))
+            text = i18n("The folder with your messages cannot be read or written.");
+        else
+            text = i18n("Sigmo is still shutting down. Try again in a moment.");
+    } else if (!error.isEmpty() && state == QLatin1String("startFailed")) {
+        // A start error without class: say what happened, keep the text as detail.
+        text = i18n("Sigmo could not open your messages.");
+        detail = error;
+    }
+    if (state == m_coreState && text == m_coreError && detail == m_coreErrorDetail)
         return;
     qCInfo(lcUi) << "core state" << state;
     m_coreState = state;
-    m_coreError = error;
+    m_coreError = text;
+    m_coreErrorDetail = detail;
     Q_EMIT coreStateChanged();
 }
 

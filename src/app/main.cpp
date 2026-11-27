@@ -265,7 +265,8 @@ int main(int argc, char *argv[])
                 break;
             default:
                 api->setCoreState(u"startFailed"_s, message);
-                services->reportProblem(i18n("Sigmo could not start: %1", message));
+                // The readable reason, without the core's error code.
+                services->reportProblem(api->coreError());
                 break;
             }
         });
