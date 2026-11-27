@@ -326,6 +326,9 @@ Kirigami.ApplicationWindow {
         if (chatPage)
             chatPage.closePopups();
         captchaDialog.close();
+        // Hints of an earlier state (an incoming call, say) would show in the next ones.
+        for (let i = 0; i < 10; ++i)
+            hidePassiveNotification();
         pageStack.layers.clear();
         if (!Sigmo.registered)
             resetStack();

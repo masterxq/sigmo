@@ -146,7 +146,6 @@ int main(int argc, char **argv)
     session.setUpModels();
     if (p.isSet(QStringLiteral("phonebook")) || check)
         session.settings()->setAddressBookEnabled(true);
-    session.core()->command({{QStringLiteral("cmd"), QStringLiteral("connect")}, {QStringLiteral("mode"), QStringLiteral("persistent")}});
 
     QQmlApplicationEngine engine;
     KLocalization::setupLocalizedContext(&engine);
@@ -226,7 +225,7 @@ int main(int argc, char **argv)
             if (name == QLatin1String("dberror"))
                 SigmoModels::api()->setCoreState(QStringLiteral("databaseFailed"), QStringLiteral("wrong_key: file is not a database"));
             else if (name == QLatin1String("keyerror"))
-                SigmoModels::api()->setCoreState(QStringLiteral("keyFailed"), QStringLiteral("The wallet did not answer."));
+                SigmoModels::api()->setCoreState(QStringLiteral("keyFailed"), i18n("The wallet did not answer."));
             else if (name == QLatin1String("starting"))
                 SigmoModels::api()->setCoreState(QStringLiteral("starting"));
             else if (SigmoModels::api()->coreState() != QLatin1String("running"))
