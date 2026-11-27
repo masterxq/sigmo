@@ -78,11 +78,14 @@ private Q_SLOTS:
         const int before = model.rowCount();
         QSignalSpy added(&model, &MessageModel::messageAdded);
         SigmoModels::api()->sendMessage(mia, QStringLiteral("Hallo Test"));
-        QCOMPARE(added.count(), 1);
+        // Events of the core arrive queued, as in the app.
+        QTRY_COMPARE(added.count(), 1);
         QCOMPARE(model.rowCount(), before + 1);
         QCOMPARE(model.index(0).data(MessageModel::BodyRole).toString(), QStringLiteral("Hallo Test"));
-        QCOMPARE(model.index(0).data(MessageModel::StatusRole).toString(), QStringLiteral("pending"));
-        QTRY_COMPARE(model.index(0).data(MessageModel::StatusRole).toString(), QStringLiteral("sent"));
+        // Pending until the (connected) core has sent it; then delivered and read by the demo counterpart.
+        const QString status = model.index(0).data(MessageModel::StatusRole).toString();
+        QVERIFY2(status == QLatin1String("pending") || status == QLatin1String("sent"), qPrintable(status));
+        QTRY_VERIFY(model.index(0).data(MessageModel::StatusRole).toString() != QLatin1String("pending"));
         const qint64 ts = model.index(0).data(MessageModel::TimestampRole).toLongLong();
         SigmoModels::api()->editMessage(mia, ts, QStringLiteral("Hallo Welt"));
         QTRY_COMPARE(model.index(0).data(MessageModel::BodyRole).toString(), QStringLiteral("Hallo Welt"));

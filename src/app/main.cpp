@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "Application.h"
+#include "CoreBoot.h"
 #include "Services.h"
 #include "UiSettings.h"
-#include "CoreBoot.h"
+#include "bridge/RustCore.h"
+#include "demo/DemoSession.h"
 #include "log/Log.h"
 #include "log/LogCategories.h"
-#include "platform/AddressBook.h"
-#include "platform/Settings.h"
-#include "demo/DemoSession.h"
 #include "models/SigmoApi.h"
 #include "models/SigmoModels.h"
-#ifdef SIGMO_WITH_RUST_CORE
-#include "bridge/RustCore.h"
-#endif
+#include "platform/AddressBook.h"
+#include "platform/Settings.h"
 
 #include <KAboutData>
 #include <KDBusService>
@@ -139,13 +137,11 @@ int main(int argc, char *argv[])
 
     const Options options = parse(parser, QCoreApplication::arguments());
 
-#ifdef SIGMO_WITH_RUST_CORE
-    const bool demoMode = parser.isSet(u"demo"_s);
-#else
-    const bool demoMode = true;
-#endif
+    // The core's log joins the stream before any core starts; its filter follows Log::setLevel().
+    RustCore::initLogging();
+
     // Demo mode: sample data and its own settings in a temporary directory; the user's data stays untouched.
-    DemoSession *demo = demoMode ? new DemoSession({}, &qapp) : nullptr;
+    DemoSession *demo = parser.isSet(u"demo"_s) ? new DemoSession({}, &qapp) : nullptr;
 
     // The one settings store; the log level is known before anything else logs.
     Settings *settings = demo ? demo->settings() : new Settings(&qapp);
@@ -154,16 +150,9 @@ int main(int argc, char *argv[])
     Log::setFileEnabled(settings->logToFile());
     qCInfo(lcMain) << "Sigmo" << SIGMO_VERSION << "starting" << (options.background ? "in the background" : "");
 
-    // Backend.
-    CoreBackend *core = demo ? demo->core() : nullptr;
-#ifdef SIGMO_WITH_RUST_CORE
-    RustCore::initLogging();
-    RustCore *rustCore = nullptr;
-    if (!demo) {
-        rustCore = new RustCore(&qapp);
-        core = rustCore;
-    }
-#endif
+    // Backend: the demo session's core, or the core on the user's data (started by CoreBoot below).
+    RustCore *rustCore = demo ? nullptr : new RustCore(&qapp);
+    CoreBackend *core = demo ? demo->core() : rustCore;
 
     // Window life cycle and platform services.
     Application *app = nullptr;
@@ -230,7 +219,6 @@ int main(int argc, char *argv[])
         gate->setOpen(true);
     };
 
-#ifdef SIGMO_WITH_RUST_CORE
     if (rustCore) {
         QString dataDir = parser.value(u"data-dir"_s);
         if (dataDir.isEmpty()) {
@@ -293,9 +281,7 @@ int main(int argc, char *argv[])
         QObject::connect(api, &SigmoApi::retryStartRequested, boot, &CoreBoot::retry);
         QObject::connect(api, &SigmoApi::dataResetRequested, boot, &CoreBoot::resetData);
         boot->start();
-    } else
-#endif
-    {
+    } else {
         startUi();
     }
 

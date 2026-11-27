@@ -96,12 +96,14 @@ Jede Angabe hat genau eine Quelle; alles andere fragt dort nach.
 ## Demo-Modus
 
 `sigmo --demo` (Alias `--mock`), die Vorschau `sigmo-ui-preview` und die UI-Tests laufen ohne Signal-Konto über
-`DemoSession` (`src/demo`): ein Kern mit Beispieldaten, Einstellungen in einer eigenen Datei (Autostart-Eintrag
+`DemoSession` (`src/demo`): der Rust-Kern im Demo-Modus (`sigmo_core_start_demo`: Beispielkonto und -daten, nie
+Netz, sonst derselbe Code wie im echten Betrieb), Einstellungen in einer eigenen Datei (Autostart-Eintrag
 eingeschlossen), ein Beispiel-Telefonbuch hinter dem echten `AddressBook`; alles in einem temporären Ordner, die
-Daten des Nutzers bleiben unberührt. Das Programm läuft dabei mit allen Diensten (`Services`), Vorschau und Tests nur
-mit den QML-Modellen (`setUpModels`, ohne Tray, Benachrichtigungen und D-Bus). Abläufe, die sonst von außen kommen
-(Tippen, eingehender Anruf, Captcha beim Senden), löst der Befehl `demo` aus. Der Kern der Sitzung ist derzeit
-`MockCore`; er wird durch den Demo-Modus des Rust-Kerns ersetzt (dieselbe Protokollsemantik wie im echten Betrieb).
+Daten des Nutzers bleiben unberührt. Das Programm läuft dabei mit allen Diensten (`Services`, der Scheduler
+verbindet), Vorschau und Tests nur mit den QML-Modellen (`setUpModels`, ohne Tray, Benachrichtigungen und D-Bus;
+die Sitzung hält den Kern verbunden, sobald es ein Konto gibt). Abläufe, die sonst von außen kommen (Tippen,
+eingehender Anruf, Captcha beim Senden), löst der Befehl `demo` aus. Es gibt keine zweite Kern-Implementierung in
+C++; Tests der C++-Schicht nutzen kleine Attrappen von `CoreBackend`.
 
 ## Daten
 
@@ -190,8 +192,8 @@ Vorschläge unten sind nur Ausgangspunkte.
 
 ## Bau
 
-- CMake (C++/QML) mit Corrosion für den Rust-Teil; `cargo` lädt Abhängigkeiten, für das Debian-Paket werden sie
-  vendort.
+- CMake (C++/QML) mit Corrosion für den Rust-Teil, auch für Vorschau und UI-Tests (Demo-Modus im Kern); `cargo`
+  lädt Abhängigkeiten, für das Debian-Paket werden sie vendort.
 - Abhängigkeiten: Qt 6 (Quick, DBus, Network, Svg, Multimedia), KF6 (Kirigami, KirigamiAddons, Notifications,
   StatusNotifierItem, I18n, CoreAddons, DBusAddons, Config, People optional), protobuf-compiler, Rust >= 1.94.
 

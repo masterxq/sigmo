@@ -10,8 +10,8 @@
 
 class QTimer;
 
-// Access to the messaging core. Implemented by RustCore (the real core, via cxx) and by MockCore (canned data for
-// UI work). The protocol is described in docs/schnittstelle.md.
+// Access to the messaging core, implemented by RustCore (the Rust core via cxx, also in its demo mode) and by test
+// doubles. The protocol is described in docs/schnittstelle.md.
 //
 // This base class is the one place every command passes through, whoever sends it (SigmoApi, Notifier, scheduler):
 // it logs commands and queries with their duration, keeps the list of commands in flight, and guarantees that every

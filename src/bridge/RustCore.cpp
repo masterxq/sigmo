@@ -97,19 +97,36 @@ RustCore::~RustCore()
 
 QString RustCore::start(const QString &dataDir, const QString &dbKey)
 {
+    const QByteArray dir = dataDir.toUtf8();
+    const QByteArray key = dbKey.toUtf8();
+    return launch([&] {
+        return std::make_unique<Handle>(Handle{sigmo::ffi::sigmo_core_start(rust::Str(dir.constData(), dir.size()),
+                                                                            rust::Str(key.constData(), key.size()),
+                                                                            std::make_unique<Sink>(m_relay))});
+    });
+}
+
+QString RustCore::startDemo(const QString &dataDir, const QJsonObject &options)
+{
+    const QByteArray dir = dataDir.toUtf8();
+    const QByteArray json = toJson(options);
+    return launch([&] {
+        return std::make_unique<Handle>(Handle{sigmo::ffi::sigmo_core_start_demo(rust::Str(dir.constData(), dir.size()),
+                                                                                 rust::Str(json.constData(), json.size()),
+                                                                                 std::make_unique<Sink>(m_relay))});
+    });
+}
+
+QString RustCore::launch(const std::function<std::unique_ptr<Handle>()> &open)
+{
     if (m_handle && !m_stopping) {
         return {};
     }
     if (m_handle && !stopCore()) {
         return u"core_running: the previous core has not ended yet"_s;
     }
-    const QByteArray dir = dataDir.toUtf8();
-    const QByteArray key = dbKey.toUtf8();
     try {
-        auto core = sigmo::ffi::sigmo_core_start(rust::Str(dir.constData(), dir.size()),
-                                                 rust::Str(key.constData(), key.size()),
-                                                 std::make_unique<Sink>(m_relay));
-        m_handle = std::make_unique<Handle>(Handle{std::move(core)});
+        m_handle = open();
     } catch (const rust::Error &e) {
         qCWarning(lcCore) << "core start failed:" << e.what();
         return QString::fromUtf8(e.what());

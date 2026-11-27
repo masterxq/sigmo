@@ -15,7 +15,6 @@ include(ECMQmlModule)
 
 include(FeatureSummary)
 
-option(SIGMO_WITH_RUST_CORE "Build and link the Rust core (off: MockCore only, for UI work)" ON)
 option(BUILD_TESTING "Build tests" ON)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Quick Qml QuickControls2 DBus Network Svg Concurrent)
@@ -39,10 +38,8 @@ add_library(sigmo_common INTERFACE)
 target_include_directories(sigmo_common INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(sigmo_common INTERFACE Qt6::Core sigmo_log)
 
-if(SIGMO_WITH_RUST_CORE)
-    find_package(Corrosion REQUIRED)
-    add_subdirectory(core)
-endif()
+find_package(Corrosion REQUIRED)
+add_subdirectory(core)
 
 add_subdirectory(src)
 add_subdirectory(qml)

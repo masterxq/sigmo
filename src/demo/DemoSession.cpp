@@ -2,8 +2,9 @@
 #include "DemoSession.h"
 
 #include "DemoPhoneBook.h"
-#include "MockCore.h"
 #include "app/UiSettings.h"
+#include "bridge/RustCore.h"
+#include "log/LogCategories.h"
 #include "models/SigmoApi.h"
 #include "models/SigmoModels.h"
 #include "platform/AddressBook.h"
@@ -12,6 +13,7 @@
 
 #include <KSharedConfig>
 #include <QAbstractItemModel>
+#include <QDir>
 #include <QJsonArray>
 #include <QUrl>
 
@@ -19,13 +21,20 @@ using namespace Qt::StringLiterals;
 
 DemoSession::DemoSession(const Options &options, QObject *parent)
     : QObject(parent)
-    , m_core(new MockCore(options.registered ? MockCore::StartState::Registered : MockCore::StartState::Unregistered, this))
+    , m_core(new RustCore(this))
     , m_settings(new Settings(KSharedConfig::openConfig(m_dir.filePath(u"sigmorc"_s), KConfig::SimpleConfig), this))
-    , m_phoneBook(DemoPhoneBook::create(m_dir.filePath(u"phonebook"_s), this))
+    , m_phoneBook(DemoPhoneBook::create(this))
 {
     m_settings->setAutostartDirectory(m_dir.filePath(u"autostart"_s));
-    m_core->setLinkDelay(options.linkDelayMs);
-    m_core->setSimulation(options.simulate);
+    const QString coreDir = m_dir.filePath(u"core"_s);
+    QDir().mkpath(coreDir);
+    const QString error = m_core->startDemo(coreDir,
+                                            {{u"state"_s, options.registered ? u"registered"_s : u"unregistered"_s},
+                                             {u"link_delay_ms"_s, options.linkDelayMs},
+                                             {u"simulate"_s, options.simulate}});
+    if (!error.isEmpty()) {
+        qCCritical(lcBoot) << "demo core did not start:" << error;
+    }
 }
 
 DemoSession::~DemoSession()
@@ -56,6 +65,18 @@ SigmoApi *DemoSession::setUpModels()
     m_uiSettings = new UiSettings(m_settings, api, this);
     api->setSettings(m_uiSettings);
     api->setUiSettingsLocation(QUrl::fromLocalFile(m_dir.filePath(u"ui.conf"_s)));
+    // Connected whenever there is an account, also after registering or linking in the session.
+    const auto connectCore = [this] {
+        m_core->command({{u"cmd"_s, u"connect"_s}, {u"mode"_s, u"persistent"_s}});
+    };
+    connect(m_core, &CoreBackend::event, this, [connectCore](const QString &type, const QJsonObject &payload) {
+        if (type == "account_state"_L1 && payload.value(u"state").toString() == "registered"_L1) {
+            connectCore();
+        }
+    });
+    if (m_core->query({{u"q"_s, u"account"_s}}).toObject().value(u"state").toString() == "registered"_L1) {
+        connectCore();
+    }
     return api;
 }
 

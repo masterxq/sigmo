@@ -2,9 +2,7 @@
 // CoreBoot with the key file (no wallet) and a fake core: key errors stay apart from database errors, retrying
 // the key and starting over.
 #include "CoreBoot.h"
-#ifdef SIGMO_WITH_RUST_CORE
 #include "bridge/RustCore.h"
-#endif
 
 #include <QDir>
 #include <QFile>
@@ -69,7 +67,6 @@ class TestCoreBoot : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
-#ifdef SIGMO_WITH_RUST_CORE
     // Commands while no core runs get a failed result instead of silence.
     void commandWithoutCore()
     {
@@ -88,7 +85,6 @@ private Q_SLOTS:
         QCOMPARE(first.value(u"cmd").toString(), u"link_secondary"_s);
         QCOMPARE(events[1][1].toJsonObject().value(u"id").toInteger(), b);
     }
-#endif
 
     // Existing databases never get a new key: not with --no-wallet, not by falling back to a key file.
     void noNewKeyForExistingDatabases_data()

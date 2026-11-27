@@ -7,15 +7,15 @@
 class AddressBook;
 class ContactDirectory;
 class CoreBackend;
-class MockCore;
 class QAbstractItemModel;
+class RustCore;
 class Settings;
 class SigmoApi;
 class UiSettings;
 
-// Sigmo without a Signal account, kept apart from the user's data: a core with sample data, the settings in a file
-// of its own (the autostart entry included), a sample phone book. Everything lives in a temporary directory that
-// goes away with the session.
+// Sigmo without a Signal account, kept apart from the user's data: the core in demo mode (sample account and data,
+// no network, the same protocol behaviour as with an account), the settings in a file of their own (the autostart
+// entry included), a sample phone book. Everything lives in a temporary directory that goes away with the session.
 //
 // sigmo --demo runs the whole program on core(), settings() and phoneBook(). The UI preview and the UI tests use
 // setUpModels() instead, which binds the QML models without the platform services (no tray, notifications, D-Bus).
@@ -43,7 +43,8 @@ public:
     QString filePath(const QString &name) const;
 
     // Binds the QML models (SigmoModels) to this session: contact directory with the sample phone book (switched by
-    // the setting), UiSettings, the UI state file. Once per process; returns the API.
+    // the setting), UiSettings, the UI state file. Without the scheduler the session keeps the core connected
+    // whenever there is an account, as with a visible window. Once per process; returns the API.
     SigmoApi *setUpModels();
     // Set by setUpModels().
     AddressBook *addressBook() const { return m_addressBook; }
@@ -60,7 +61,7 @@ private:
     void demoCommand(const QString &action, const QString &thread = {}, bool video = false);
 
     QTemporaryDir m_dir;
-    MockCore *m_core;
+    RustCore *m_core;
     Settings *m_settings;
     QAbstractItemModel *m_phoneBook;
     AddressBook *m_addressBook = nullptr;

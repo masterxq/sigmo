@@ -3,6 +3,7 @@
 
 #include "bridge/CoreBackend.h"
 
+#include <functional>
 #include <memory>
 
 namespace sigmo::ffi
@@ -27,6 +28,10 @@ public:
     // A core that did not end on shutdown() is stopped first (waiting once more); if it still runs, the error
     // starts with "core_running".
     QString start(const QString &dataDir, const QString &dbKey);
+    // Starts the core in demo mode: sample account and data, never the network. dataDir has to be empty or the
+    // directory of an earlier demo core. options: state ("registered"/"unregistered"), link_delay_ms, simulate.
+    // Returns an empty string on success, otherwise the error.
+    QString startDemo(const QString &dataDir, const QJsonObject &options);
     bool isRunning() const;
 
     // Internal: called in the main thread with one event from the core thread.
@@ -43,6 +48,8 @@ private:
     std::shared_ptr<Relay> m_relay;
     // rust::Box<CoreHandle>, kept opaque here so that users of this header do not need the cxx headers.
     struct Handle;
+    // Starts a core through open (which throws rust::Error on failure) after a previous one has ended.
+    QString launch(const std::function<std::unique_ptr<Handle>()> &open);
     std::unique_ptr<Handle> m_handle;
     // shutdown() ran into its time limit: the handle is kept to wait again, but takes no commands or queries.
     bool m_stopping = false;

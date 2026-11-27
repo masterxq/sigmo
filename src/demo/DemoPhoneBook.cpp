@@ -1,29 +1,71 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "DemoPhoneBook.h"
 
-#include "MockImages.h"
-
-#include <QDir>
 #include <QImage>
+#include <QLinearGradient>
+#include <QPainter>
+#include <QPainterPath>
+#include <QRadialGradient>
+#include <QRandomGenerator>
 #include <QStandardItemModel>
 
 using namespace Qt::StringLiterals;
 
+namespace
+{
+// A head-and-shoulders silhouette on a gradient from a to b; seed varies skin, hair and shirt.
+QImage portrait(const QColor &a, const QColor &b, int seed)
+{
+    const int s = 256;
+    QImage img(s, s, QImage::Format_ARGB32_Premultiplied);
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing);
+    QRandomGenerator rng(seed);
+    QLinearGradient bg(0, 0, s, s);
+    bg.setColorAt(0, a);
+    bg.setColorAt(1, b);
+    p.fillRect(img.rect(), bg);
+    QRadialGradient glow(s * 0.7, s * 0.25, s * 0.6);
+    glow.setColorAt(0, QColor(255, 255, 255, 90));
+    glow.setColorAt(1, QColor(255, 255, 255, 0));
+    p.fillRect(img.rect(), glow);
+    const QColor skin = QColor::fromHsv(20 + rng.bounded(15), 70 + rng.bounded(60), 150 + rng.bounded(80));
+    const QColor hair = QColor::fromHsv(20 + rng.bounded(20), 120 + rng.bounded(100), 40 + rng.bounded(90));
+    const QColor shirt = QColor::fromHsv(rng.bounded(360), 90 + rng.bounded(100), 90 + rng.bounded(120));
+    QPainterPath body;
+    body.moveTo(s * 0.12, s);
+    body.cubicTo(s * 0.14, s * 0.72, s * 0.32, s * 0.66, s * 0.5, s * 0.66);
+    body.cubicTo(s * 0.68, s * 0.66, s * 0.86, s * 0.72, s * 0.88, s);
+    body.closeSubpath();
+    p.fillPath(body, shirt);
+    p.fillRect(QRectF(s * 0.43, s * 0.52, s * 0.14, s * 0.16), skin.darker(110));
+    p.setPen(Qt::NoPen);
+    p.setBrush(hair);
+    p.drawEllipse(QPointF(s * 0.5, s * 0.38), s * 0.2, s * 0.21);
+    p.setBrush(skin);
+    p.drawEllipse(QPointF(s * 0.5, s * 0.42), s * 0.155, s * 0.18);
+    p.setBrush(hair);
+    QPainterPath fringe;
+    fringe.moveTo(s * 0.33, s * 0.38);
+    fringe.cubicTo(s * 0.36, s * 0.2, s * 0.64, s * 0.18, s * 0.67, s * 0.38);
+    fringe.cubicTo(s * 0.6, s * 0.29, s * 0.42, s * 0.28, s * 0.33, s * 0.38);
+    p.drawPath(fringe);
+    return img;
+}
+}
+
 namespace DemoPhoneBook
 {
-QAbstractItemModel *create(const QString &imageDir, QObject *parent)
+QAbstractItemModel *create(QObject *parent)
 {
-    QDir().mkpath(imageDir);
     auto *model = new QStandardItemModel(parent);
     int seed = 100;
     auto add = [&](const QString &name, const QStringList &numbers, bool photo = false, QColor a = {}, QColor b = {}) {
         auto *item = new QStandardItem(name);
         item->setData(numbers, Qt::UserRole + 4);
-        item->setData(QString(u"vcard:/mock/"_s + QString::number(seed)), Qt::UserRole);
+        item->setData(QString(u"vcard:/demo/"_s + QString::number(seed)), Qt::UserRole);
         if (photo) {
-            const QString path = imageDir + u"/phonebook-%1.png"_s.arg(seed);
-            MockImages::avatar(path, MockImages::Avatar::Portrait, a, b, seed);
-            item->setData(QImage(path), Qt::DecorationRole);
+            item->setData(portrait(a, b, seed), Qt::DecorationRole);
         }
         ++seed;
         model->appendRow(item);
