@@ -95,7 +95,6 @@ void Application::createEngine()
         return;
     }
     connect(m_window, &QWindow::visibleChanged, this, &Application::onVisibilityChanged);
-    Q_EMIT windowCreated(m_window);
     // A component may already be visible after loading (Kirigami windows default to visible); take its state over
     // so that hiding it later is noticed.
     onVisibilityChanged();

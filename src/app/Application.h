@@ -46,8 +46,6 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void windowVisibleChanged(bool visible);
-    // Emitted after the main component exists; the UI side connects its own handlers.
-    void windowCreated(QQuickWindow *window);
 
 private:
     void createEngine();
