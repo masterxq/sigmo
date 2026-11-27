@@ -10,12 +10,15 @@ Motorola Moto G60s mit Mobian (Debian testing, aarch64). Sigmo ist kein offiziel
 | QML / Kirigami (qml/)          Seiten, Delegates, Gesten          |
 +------------------------------------------------------------------+
 | C++ / Qt 6 / KF6 (src/)                                           |
-|   app/        Application, Einzelinstanz, Fensterlebenszyklus     |
-|   models/     ChatListModel, MessageModel, ContactModel, ...      |
-|   platform/   Netz, Schlaf/Wecken, Inhibitor, Benachrichtigungen, |
-|               Tray/Badge, Adressbuch, UnifiedPush (später)        |
+|   app/        main, Application (Fenster), Services, CoreBoot,    |
+|               UiSettings                                          |
+|   models/     SigmoApi (QML-Singleton "Sigmo"), Listenmodelle     |
+|   platform/   Settings, ContactDirectory, Telefonnummern, Netz,   |
+|               Schlaf/Wecken, Benachrichtigungen, Tray/Badge       |
 |   sync/       SyncScheduler: wann verbunden, wann abgerufen wird  |
-|   bridge/     CoreBridge: Befehle an den Kern, Ereignisse zurück  |
+|   bridge/     CoreBackend, RustCore (cxx), Datenbankschlüssel     |
+|   log/        Kategorien, ein Log-Handler, Pseudonymisierung      |
+|   demo/       Demo-Modus: Beispieldaten ohne Konto                |
 +------------------------------- cxx ------------------------------+
 | Rust (core/)                                                      |
 |   sigmo-core  Kontozustand, Registrierung/Kopplung, Empfangs-     |
@@ -39,7 +42,8 @@ liegt in C++ und steuert den Kern über wenige Befehle. Damit bleibt der Kern oh
   Weitere Starts (Launcher, `sgnl://`- und `signalcaptcha://`-Links) kommen als Activate/Open über D-Bus und
   werden gepuffert, bis der Kernstart abgeschlossen ist.
 - Start des Kerns (`src/app/CoreBoot`): Schlüssel holen, Kern starten. Schlüsselfehler (Passwortspeicher gesperrt,
-  Abfrage abgebrochen) bieten "Erneut versuchen"; nur ein echter Öffnungsfehler der Datenbank bietet "Neu beginnen",
+  Abfrage abgebrochen) und andere Startfehler (Speicher voll, Ein-/Ausgabe) bieten "Erneut versuchen"; nur ein
+  falscher Schlüssel oder eine zerstörte Datenbank (Fehlerklassen `wrong_key`, `db_corrupt`) bietet "Neu beginnen",
   das den alten Datenordner als Sicherung umbenennt (nie löscht). Ein Fehler im Hintergrundstart erscheint im Tray
   und als dauerhafte Benachrichtigung.
 - Beenden über SIGTERM/SIGINT/SIGHUP stoppt den Kern sauber (`shutdown`, höchstens 2 s).
@@ -51,9 +55,58 @@ liegt in C++ und steuert den Kern über wenige Befehle. Damit bleibt der Kern oh
 - Kern zu C++: Ereignisse werden in die Qt-Ereignisschleife gestellt (queued), nie direkt aus dem Kern-Thread in
   QObjects geschrieben.
 
+## C++-Schicht
+
+Jede Angabe hat genau eine Quelle; alles andere fragt dort nach.
+
+| Datum | Quelle | Weg zur Oberfläche |
+|---|---|---|
+| Nachrichten, Threads, Gruppen, Konto, Kernoptionen | Kern (`CoreBackend::query`, Ereignisse) | `SigmoApi`, Modelle |
+| Personen: Namen, Bilder, Telefonbuch, Standard-Vorwahl | `ContactDirectory` (Kontakte des Kerns + `AddressBook`; Vorwahl: Einstellung, sonst eigene Nummer, sonst Locale) | `SigmoApi`, Modelle, `Notifier` |
+| Einstellungen | `Settings` (`sigmorc`); Optionen, die der Kern speichert (Lesebestätigungen, automatische Downloads), nur im Kern | `UiSettings` (`Sigmo.settings`) |
+| Kernstart | `CoreBoot` | `Sigmo.coreState`/`coreError` (`starting`, `running`, `keyFailed`, `databaseFailed`, `startFailed`) |
+| Verbindung und Abruf | `SyncScheduler` (Zustand, `syncing`, `lastSync`, `nextSync`, `retryAt`) | `Services` -> `Sigmo.syncState` usw. |
+| Laufende Befehle | `CoreBackend` | `Sigmo.busyCommands`, `isBusy`, `commandFinished`/`commandFailed` |
+
+- `CoreBackend` ist der einzige Weg zum Kern, gleich wer fragt (SigmoApi, Notifier, Tray, Scheduler). Jeder Befehl
+  endet mit genau einem `result`: vom Kern, `timeout` nach der Zeitgrenze des Befehls oder `core_stopped` beim
+  Stopp. Befehle und Abfragen werden mit Laufzeit geloggt, Abfragen ab 100 ms als Warnung (sie blockieren den
+  Hauptthread).
+- `Services` erzeugt die Plattformdienste (Netz, Schlaf, Wecken, Energie, Scheduler, Adressbuch, Kontakte,
+  Benachrichtigungen, Tray) und verdrahtet sie mit Kern, Einstellungen, Fenster und QML-API. `main` baut nur
+  Kern, `CoreBoot`, `Application` und `Services` zusammen.
+- `SigmoApi` ist die QML-Fassade: Befehle liefern eine ID, Fehler ohne eigene Anzeige auf einer Seite kommen als
+  `commandFailed` mit übersetztem Text (`errorText`); eine Seite, die das Ergebnis selbst zeigt, ruft `claim(id)`.
+- Benachrichtigungen: eine je Chat; mit Vorschau "verborgen" eine gemeinsame ohne Namen und Text, deren Zähler den
+  Chats folgt ("Gelesen" liest alle gezählten Chats).
+
+## Logging
+
+- Ein Strom: ein Qt-Message-Handler (`src/log`) für C++ und Rust. Der Kern gibt seine `tracing`-Zeilen über
+  `LogSink` an C++ (Kategorie `rust`); Format `Zeit Stufe Kategorie: Text`.
+- Kategorien `sigmo.*` (Vorgabe info), Einzelheiten je Nachricht in `sigmo.trace`. Stufen in den Einstellungen
+  (Diagnose): `quiet`, `normal`, `debug`, `trace`; sie setzen die Qt-Regeln und den Rust-Filter zur Laufzeit.
+  `QT_LOGGING_RULES` bzw. `SIGMO_LOG` haben Vorrang.
+- Anonymisiert vor der Ausgabe, auch für Rust-Zeilen: ACI/UUID, Gruppen-IDs und Telefonnummern werden zu
+  Pseudonymen (`<aci:…>`, `<grp:…>`, `<tel:…>`, gesalzener Hash, Salz je Installation in `sigmorc`), absolute Pfade
+  zu `<path>`. Inhalte, Namen und Schlüssel werden gar nicht geloggt.
+- Ausgabe auf stderr (Journal der App-Unit); optional zusätzlich in `$XDG_STATE_HOME/sigmo/sigmo.log` (0600,
+  zwei Dateien zu 512 KB), exportierbar aus den Einstellungen.
+
+## Demo-Modus
+
+`sigmo --demo` (Alias `--mock`), die Vorschau `sigmo-ui-preview` und die UI-Tests laufen ohne Signal-Konto über
+`DemoSession` (`src/demo`): ein Kern mit Beispieldaten, Einstellungen in einer eigenen Datei (Autostart-Eintrag
+eingeschlossen), ein Beispiel-Telefonbuch hinter dem echten `AddressBook`; alles in einem temporären Ordner, die
+Daten des Nutzers bleiben unberührt. Das Programm läuft dabei mit allen Diensten (`Services`), Vorschau und Tests nur
+mit den QML-Modellen (`setUpModels`, ohne Tray, Benachrichtigungen und D-Bus). Abläufe, die sonst von außen kommen
+(Tippen, eingehender Anruf, Captcha beim Senden), löst der Befehl `demo` aus. Der Kern der Sitzung ist derzeit
+`MockCore`; er wird durch den Demo-Modus des Rust-Kerns ersetzt (dieselbe Protokollsemantik wie im echten Betrieb).
+
 ## Daten
 
-- Datenordner fest `~/.local/share/sigmo` (änderbar mit `--data-dir`), Einstellungen in `~/.config/sigmorc`.
+- Datenordner fest `~/.local/share/sigmo` (änderbar mit `--data-dir`), Einstellungen in `~/.config/sigmorc`,
+  Fensterzustand der QML-Seiten in `~/.config/sigmo.org/sigmo.conf`.
 - Protokollzustand (Identität, Sitzungen, Pre-Keys, Gruppen, Kontakte, Profilschlüssel) im presage-Store
   (SQLCipher, `presage.db`).
 - Timeline (Threads, Nachrichten, Reaktionen, Bearbeitungsstände, Zitate, Löschmarken, Zustellstatus, Anhänge,
@@ -110,8 +163,10 @@ Quellen der Signale:
 
 ## Plasma-Mobile-Anbindung
 
-- Benachrichtigungen: KNotification je Chat (gruppiert, ersetzt statt gestapelt), Aktionen "Antworten" (Inline-Antwort),
-  "Gelesen", Klick öffnet den Chat. Nach dem Lesen auf einem anderen Gerät wird die Benachrichtigung zurückgezogen.
+- Benachrichtigungen: KNotification je Chat (gruppiert, ersetzt statt gestapelt), Aktionen "Antworten" (öffnet den
+  Chat; Inline-Antwort nur per Einstellung, siehe unten), "Gelesen", Klick öffnet den Chat. Nach dem Lesen auf einem
+  anderen Gerät wird die Benachrichtigung zurückgezogen. Probleme (Kernstart, Captcha beim Senden, nicht gesendete
+  Nachricht) erscheinen als eigene Meldung, auch wenn Benachrichtigungen aus sind.
 - Ungelesen-Anzeige: StatusNotifierItem (Status `NeedsAttention` bei Ungelesenem, sonst `Passive`) und Launcher-Badge
   (`com.canonical.Unity.LauncherEntry`, Zähler).
 - Adressbuch: optional über KPeople (plasma-phonebook), nur lesend, nur nach Zustimmung in den Einstellungen.
