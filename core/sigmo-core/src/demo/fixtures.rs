@@ -193,7 +193,6 @@ pub fn config_sync() -> SyncMessage {
             unidentified_delivery_indicators: Some(false),
             typing_indicators: Some(true),
             link_previews: Some(false),
-            ..Default::default()
         })),
         ..Default::default()
     }

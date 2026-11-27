@@ -149,6 +149,10 @@ fn sending_gets_receipts_and_failures() {
     }
     // The sample message to a person without account fails after connecting.
     d.wait("failed", |e| e["ev"] == "message_updated" && e["message"]["status"] == "failed");
+    // Only the message reports an error, not the receipts for the same person's messages.
+    std::thread::sleep(Duration::from_millis(300));
+    let errors = d.events.0.lock().unwrap().iter().filter(|e| e["ev"] == "error").count();
+    assert_eq!(errors, 1);
 
     // A server challenge holds the queue until the captcha is answered.
     d.cmd(json!({"cmd": "demo", "action": "send_captcha"}));

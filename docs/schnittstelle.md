@@ -182,7 +182,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `group_updated` | `thread` (Thread-ID als Zeichenkette, kein Objekt; Objekt per Abfrage `thread`) |
 | `identity_changed` | `aci` - der Sicherheitsschlüssel hat sich geändert; im Chat `c:<aci>` steht zusätzlich die Systemnachricht `identity_changed` |
 | `call_incoming` | `thread`, `video` - Platzhalter, Anrufe noch nicht umgesetzt |
-| `error` | `scope` (`account`, `send`), `message` |
+| `error` | `scope` (`account`, `send`), `message` - `send` nur für endgültig gescheiterte Aktionen des Nutzers (Nachricht, Reaktion, Bearbeiten, Löschen, Timer), nicht für Quittungen und Sync-Nachrichten |
 | `options` | `read_receipts`, `typing_indicators`, `link_previews`, `auto_download_max_bytes` - nach `set_options` oder Sync vom Hauptgerät |
 | `captcha_required` | `scope` (`send`), `token`, `options` (z. B. `["recaptcha","pushChallenge"]`) - der Server nimmt erst nach einer Prüfung wieder Nachrichten an (siehe unten) |
 

@@ -562,7 +562,10 @@ pub(crate) fn on_send_error(core: &Core, item: &OutboxItem, e: &anyhow::Error) -
         if let Some(id) = item.message_id.filter(|_| carries_message(item)) {
             mark_status(core, id, "failed");
         }
-        core.emit_error("send", text);
+        // Receipts and sync messages are nothing the user sent; their failure is only logged.
+        if !matches!(item.kind.as_str(), "delivery" | "read" | "sync" | "sync_request") {
+            core.emit_error("send", text);
+        }
         true
     } else {
         false
