@@ -105,6 +105,14 @@ die Sitzung hält den Kern verbunden, sobald es ein Konto gibt). Abläufe, die s
 eingehender Anruf, Captcha beim Senden), löst der Befehl `demo` aus. Es gibt keine zweite Kern-Implementierung in
 C++; Tests der C++-Schicht nutzen kleine Attrappen von `CoreBackend`.
 
+Im Kern trennt `net.rs` die Netzseite ab: `Net::Signal` (presage-Manager) oder `Net::Demo` (`core/sigmo-core/src/demo/`,
+eine lokale Attrappe des Dienstes mit Empfangswarteschlange, CDN, Geräten, Challenge und einem Gruppenserver, der
+Änderungen über zkgroup wirklich entschlüsselt). Jede Netzoperation (Senden, Anhänge, Empfang, Profile, Kontaktsuche,
+Storage Service, Gruppen) läuft über diese Schicht; alles darüber ist derselbe Code für Konto und Demo. Die
+Beispieldaten kommen wie bei einem gekoppelten Gerät über Kontakt-Sync, Storage Service und den normalen Empfangsweg in
+die Datenbank. Ein Demo-Ordner muss leer sein oder die Marke `.sigmo-demo` tragen; im Demo-Modus entsteht nie ein
+presage-Manager und keine Verbindung. Ohne Oberfläche: `sigmo-cli <leerer Ordner> --demo '{"simulate":true}'`.
+
 ## Daten
 
 - Datenordner fest `~/.local/share/sigmo` (änderbar mit `--data-dir`), Einstellungen in `~/.config/sigmorc`,
