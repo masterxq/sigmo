@@ -54,12 +54,11 @@ Kirigami.ApplicationWindow {
 
     Connections {
         target: Sigmo
-        property bool wasRegistered: Sigmo.registered
+        // Compare against what the stack shows, not against a property bound to Sigmo.registered: such a
+        // binding may already be updated when this handler runs, and the change would be missed.
         function onAccountChanged() {
-            if (wasRegistered !== Sigmo.registered) {
-                wasRegistered = Sigmo.registered;
+            if ((root.chatListPage !== null) !== Sigmo.registered)
                 root.resetStack();
-            }
         }
         function onOpenThreadRequested(thread) {
             if (!root.visible)
