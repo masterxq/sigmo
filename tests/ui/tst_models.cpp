@@ -24,12 +24,9 @@ class TestModels : public QObject
     CoreBackend *core = nullptr;
     QString hike, mia;
 
-    QString threadByTitle(const QString &title)
+    QString threadByTitle(const QString &title) const
     {
-        for (const auto &t : core->query({{QStringLiteral("q"), QStringLiteral("threads")}}).toArray())
-            if (t.toObject().value(QStringLiteral("title")).toString().startsWith(title))
-                return t.toObject().value(QStringLiteral("id")).toString();
-        return {};
+        return session->threadByTitle(title);
     }
 
 private Q_SLOTS:
