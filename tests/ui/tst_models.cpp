@@ -102,11 +102,16 @@ private Q_SLOTS:
     {
         MessageModel model;
         model.setThread(mia);
-        // Mia's two newest messages are two minutes apart: the newer one ends the run, the older one starts it.
-        QVERIFY(model.index(0).data(MessageModel::LastOfGroupRole).toBool());
-        QVERIFY(!model.index(0).data(MessageModel::FirstOfGroupRole).toBool());
-        QVERIFY(model.index(1).data(MessageModel::FirstOfGroupRole).toBool());
-        QVERIFY(!model.index(1).data(MessageModel::LastOfGroupRole).toBool());
+        // Mia's two newest text messages are two minutes apart: the newer one ends the run, the older one starts it.
+        // System lines (a changed safety number) may come after them.
+        int newest = 0;
+        while (newest < model.rowCount() && model.index(newest).data(MessageModel::KindRole).toString() != QLatin1String("text"))
+            ++newest;
+        QVERIFY(newest + 1 < model.rowCount());
+        QVERIFY(model.index(newest).data(MessageModel::LastOfGroupRole).toBool());
+        QVERIFY(!model.index(newest).data(MessageModel::FirstOfGroupRole).toBool());
+        QVERIFY(model.index(newest + 1).data(MessageModel::FirstOfGroupRole).toBool());
+        QVERIFY(!model.index(newest + 1).data(MessageModel::LastOfGroupRole).toBool());
     }
 
     void quoteLookup()
