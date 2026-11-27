@@ -1,25 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
 import org.sigmo.models
 import org.sigmo.ui
 
-// Settings. Connection, notification and address book values live in the platform settings object
-// (Sigmo.settings); the page shows defaults when it is missing.
+// Settings, grouped: profile, sync, connection, notifications, privacy, contacts, media and storage, appearance,
+// account, diagnostics, about. Values of the platform settings object (Sigmo.settings) that the platform does not
+// offer are not shown.
 FormCard.FormCardPage {
     id: page
 
     readonly property QtObject s: Sigmo.settings
-    function value(name, fallback) {
-        return s && s[name] !== undefined ? s[name] : fallback;
-    }
-    function set(name, v) {
-        if (s)
-            s[name] = v;
-    }
+    readonly property var storage: Sigmo.storageUsage ? Sigmo.storageUsage() : ({})
 
     title: i18nc("@title", "Settings")
 
@@ -61,30 +57,62 @@ FormCard.FormCardPage {
         }
     }
 
+    // ---- data from the phone (linked devices)
+    FormCard.FormHeader {
+        visible: !Sigmo.primaryDevice
+        title: i18nc("@title:group", "Data from your phone")
+    }
+    FormCard.FormCard {
+        visible: !Sigmo.primaryDevice
+        Repeater {
+            model: [
+                { what: "contacts", text: i18nc("@label synced data", "Contacts") },
+                { what: "groups", text: i18nc("@label synced data", "Groups") },
+                { what: "blocked", text: i18nc("@label synced data", "Blocked people") },
+                { what: "config", text: i18nc("@label synced data", "Settings") }
+            ]
+            delegate: FormCard.FormButtonDelegate {
+                required property var modelData
+                readonly property var entry: Sigmo.initialSync && Sigmo.initialSync[modelData.what] ? Sigmo.initialSync[modelData.what] : ({})
+                readonly property bool running: entry.state === "requested" || entry.state === "running"
+                icon.name: entry.state === "failed" ? "dialog-warning" : entry.state === "done" ? "checkmark" : "view-refresh"
+                text: modelData.text
+                description: SyncText.describe(entry)
+                enabled: !running
+                onClicked: Sigmo.requestSync(modelData.what)
+            }
+        }
+        FormCard.FormTextDelegate {
+            icon.name: "documentinfo"
+            text: i18nc("@label", "Message history")
+            description: i18n("Messages from before linking stay on your phone. Signal does not transfer them to linked devices.")
+        }
+    }
+
     // ---- connection
     FormCard.FormHeader {
         title: i18nc("@title:group", "Connection")
     }
     FormCard.FormCard {
         FormCard.FormRadioDelegate {
+            visible: !!page.s && page.s.syncMode !== undefined
             text: i18nc("@option:radio", "Always connected")
             description: i18n("Messages arrive immediately while the phone is awake. Uses more battery.")
-            checked: page.value("syncMode", "persistent") === "persistent"
-            onToggled: if (checked) page.set("syncMode", "persistent")
+            checked: !!page.s && page.s.syncMode === "persistent"
+            onToggled: if (checked) page.s.syncMode = "persistent"
         }
         FormCard.FormRadioDelegate {
+            visible: !!page.s && page.s.syncMode !== undefined
             text: i18nc("@option:radio", "Save battery")
             description: i18n("Sigmo only checks for messages at intervals and when you open it.")
-            checked: page.value("syncMode", "persistent") === "economical"
-            onToggled: if (checked) page.set("syncMode", "economical")
+            checked: !!page.s && page.s.syncMode === "economical"
+            onToggled: if (checked) page.s.syncMode = "economical"
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormComboBoxDelegate {
-            id: wakeBox
+        SettingComboBox {
+            setting: "wakeupInterval"
             text: i18nc("@label:listbox", "Check while asleep")
             description: i18n("Wakes the phone briefly to fetch messages.")
-            textRole: "text"
-            valueRole: "value"
             model: [
                 { text: i18nc("wakeup interval", "Never"), value: 0 },
                 { text: i18np("Every minute", "Every %1 minutes", 5), value: 5 },
@@ -93,29 +121,20 @@ FormCard.FormCardPage {
                 { text: i18np("Every minute", "Every %1 minutes", 30), value: 30 },
                 { text: i18n("Every hour"), value: 60 }
             ]
-            Component.onCompleted: currentIndex = Math.max(0, indexOfValue(page.value("wakeupInterval", 15)))
-            onActivated: page.set("wakeupInterval", currentValue)
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormSwitchDelegate {
+        SettingSwitch {
+            setting: "runInBackground"
             text: i18nc("@option:check", "Run in background")
             description: i18n("Start with the session and receive messages without the window open.")
-            checked: page.value("runInBackground", true)
-            onToggled: page.set("runInBackground", checked)
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormTextDelegate {
+        FormCard.FormButtonDelegate {
+            icon.name: "view-refresh"
             text: i18nc("@label", "Status")
-            description: {
-                const state = { online: i18n("Connected"), connecting: i18n("Connecting…"), offline: i18n("Offline"),
-                                draining: i18n("Fetching messages…") }[Sigmo.connectionState] || Sigmo.connectionState;
-                const last = page.value("lastSync", 0);
-                const next = page.value("nextSync", 0);
-                let text = last > 0 ? i18n("%1, last fetched %2", state, Sigmo.formatDateTime(last)) : state;
-                if (next > 0)
-                    text += "\n" + i18n("Next check: %1", Sigmo.formatDateTime(next));
-                return text;
-            }
+            description: SyncText.connection()
+            enabled: !!Sigmo.fetchNow && !Sigmo.syncing
+            onClicked: Sigmo.fetchNow()
         }
     }
 
@@ -124,33 +143,29 @@ FormCard.FormCardPage {
         title: i18nc("@title:group", "Notifications")
     }
     FormCard.FormCard {
-        FormCard.FormSwitchDelegate {
+        SettingSwitch {
             id: notifySwitch
+            setting: "notificationsEnabled"
             text: i18nc("@option:check", "Show notifications")
-            checked: page.value("notificationsEnabled", true)
-            onToggled: page.set("notificationsEnabled", checked)
         }
         FormCard.FormDelegateSeparator {}
-        FormCard.FormComboBoxDelegate {
+        SettingComboBox {
+            setting: "notificationPreviewLevel"
             enabled: notifySwitch.checked
             text: i18nc("@label:listbox", "Notification content")
-            textRole: "text"
-            valueRole: "value"
             model: [
                 { text: i18n("Name and message"), value: "full" },
                 { text: i18n("Name only"), value: "name" },
                 { text: i18n("No name or message"), value: "hidden" }
             ]
-            Component.onCompleted: currentIndex = Math.max(0, indexOfValue(page.value("notificationPreviewLevel", "name")))
-            onActivated: page.set("notificationPreviewLevel", currentValue)
         }
-        FormCard.FormDelegateSeparator {}
-        FormCard.FormSwitchDelegate {
+        FormCard.FormDelegateSeparator { visible: !Kirigami.Settings.isMobile }
+        // Plasma Mobile does not offer replies in notifications yet.
+        SettingSwitch {
+            setting: "inlineReply"
+            visible: available && !Kirigami.Settings.isMobile
             enabled: notifySwitch.checked
             text: i18nc("@option:check", "Reply from notifications")
-            description: i18n("Not yet supported by Plasma Mobile 6.7; works on the desktop.")
-            checked: page.value("inlineReply", true)
-            onToggled: page.set("inlineReply", checked)
         }
     }
 
@@ -186,14 +201,51 @@ FormCard.FormCardPage {
         title: i18nc("@title:group", "Contacts")
     }
     FormCard.FormCard {
-        FormCard.FormSwitchDelegate {
-            enabled: page.value("addressBookAvailable", true)
+        SettingSwitch {
+            setting: "addressBookEnabled"
+            enabled: !!page.s && !!page.s.addressBookAvailable
             text: i18nc("@option:check", "Use phone book")
-            description: page.value("addressBookAvailable", true)
-                         ? i18n("Find which of your contacts use Signal. Phone numbers are checked through Signal's private contact discovery.")
-                         : i18n("No address book is available on this system.")
-            checked: page.value("addressBookEnabled", false)
-            onToggled: page.set("addressBookEnabled", checked)
+            description: enabled ? i18n("Find which of your contacts use Signal. Phone numbers are checked through Signal's private contact discovery.")
+                                 : i18n("No address book is available on this system.")
+        }
+    }
+
+    // ---- media and storage
+    FormCard.FormHeader {
+        visible: mediaCard.visible
+        title: i18nc("@title:group", "Media and storage")
+    }
+    FormCard.FormCard {
+        id: mediaCard
+        visible: downloadBox.available || page.storage.db_bytes !== undefined
+        SettingComboBox {
+            id: downloadBox
+            setting: "autoDownloadMaxBytes"
+            text: i18nc("@label:listbox", "Download pictures and voice messages automatically")
+            description: i18n("Larger files and other attachments download when you tap them.")
+            model: [
+                { text: i18nc("automatic download", "Never"), value: 0 },
+                { text: i18nc("automatic download", "Up to %1", Sigmo.formatSize(1024 * 1024)), value: 1024 * 1024 },
+                { text: i18nc("automatic download", "Up to %1", Sigmo.formatSize(2 * 1024 * 1024)), value: 2 * 1024 * 1024 },
+                { text: i18nc("automatic download", "Up to %1", Sigmo.formatSize(5 * 1024 * 1024)), value: 5 * 1024 * 1024 },
+                { text: i18nc("automatic download", "Up to %1", Sigmo.formatSize(10 * 1024 * 1024)), value: 10 * 1024 * 1024 },
+                { text: i18nc("automatic download", "Up to %1", Sigmo.formatSize(25 * 1024 * 1024)), value: 25 * 1024 * 1024 }
+            ]
+        }
+        FormCard.FormDelegateSeparator { visible: downloadBox.available }
+        SettingSwitch {
+            setting: "autoDownloadOnMetered"
+            enabled: downloadBox.current !== 0
+            text: i18nc("@option:check", "Also on mobile data")
+        }
+        FormCard.FormDelegateSeparator { visible: page.storage.db_bytes !== undefined }
+        FormCard.FormTextDelegate {
+            visible: page.storage.db_bytes !== undefined
+            icon.name: "drive-harddisk"
+            text: i18nc("@label", "Storage used")
+            description: i18n("Messages %1 · attachments %2 · pictures of people %3",
+                              Sigmo.formatSize(page.storage.db_bytes || 0), Sigmo.formatSize(page.storage.attachments_bytes || 0),
+                              Sigmo.formatSize(page.storage.avatars_bytes || 0))
         }
     }
 
@@ -202,11 +254,11 @@ FormCard.FormCardPage {
         title: i18nc("@title:group", "Appearance")
     }
     FormCard.FormCard {
-        FormCard.FormSwitchDelegate {
+        SettingSwitch {
+            id: collapseSwitch
+            setting: "autoCollapseWindow"
             text: i18nc("@option:check", "Collapse the chat list when a chat opens")
             description: i18n("On wide screens. Swipe in from the left edge to bring it back.")
-            checked: page.value("autoCollapseWindow", true)
-            onToggled: page.set("autoCollapseWindow", checked)
         }
         FormCard.FormDelegateSeparator {}
         FormCard.FormComboBoxDelegate {
@@ -235,16 +287,46 @@ FormCard.FormCardPage {
         }
         FormCard.FormDelegateSeparator {}
         FormCard.FormButtonDelegate {
-            visible: Sigmo.primaryDevice
-            icon.name: "lock"
-            text: i18nc("@action", "Change Signal PIN")
-            onClicked: pinDialog.open()
-        }
-        FormCard.FormButtonDelegate {
             icon.name: "system-log-out"
             icon.color: Kirigami.Theme.negativeTextColor
             text: Sigmo.primaryDevice ? i18nc("@action", "Log out") : i18nc("@action", "Unlink this device")
+            enabled: !logoutCommand.busy
             onClicked: logoutDialog.open()
+        }
+    }
+
+    // ---- diagnostics
+    FormCard.FormHeader {
+        visible: !!page.s && page.s.logLevel !== undefined
+        title: i18nc("@title:group", "Diagnostics")
+    }
+    FormCard.FormCard {
+        visible: !!page.s && page.s.logLevel !== undefined
+        SettingComboBox {
+            setting: "logLevel"
+            text: i18nc("@label:listbox", "Log detail")
+            description: i18n("More detail helps to find errors, but makes the log larger.")
+            model: [
+                { text: i18nc("log level", "Errors only"), value: "quiet" },
+                { text: i18nc("log level", "Normal"), value: "normal" },
+                { text: i18nc("log level", "Detailed"), value: "debug" },
+                { text: i18nc("log level", "Everything"), value: "trace" }
+            ]
+        }
+        FormCard.FormDelegateSeparator {}
+        SettingSwitch {
+            setting: "logToFile"
+            text: i18nc("@option:check", "Write log to a file")
+            description: page.s && page.s.logFile ? page.s.logFile : ""
+        }
+        FormCard.FormDelegateSeparator {}
+        FormCard.FormButtonDelegate {
+            visible: !!page.s && typeof page.s.exportLog === "function"
+            enabled: !!page.s && !!page.s.logToFile
+            icon.name: "document-save-as"
+            text: i18nc("@action", "Save log…")
+            description: i18n("The log can contain names and phone numbers. Share it only with people you trust and delete the copy when it is no longer needed.")
+            onClicked: logDialog.open()
         }
     }
 
@@ -265,6 +347,17 @@ FormCard.FormCardPage {
     }
     Item { implicitHeight: Kirigami.Units.gridUnit }
 
+    PendingCommand {
+        id: logoutCommand
+    }
+
+    FileDialog {
+        id: logDialog
+        title: i18nc("@title:window", "Save log")
+        fileMode: FileDialog.SaveFile
+        onAccepted: applicationWindow().showPassiveNotification(page.s.exportLog(selectedFile) ? i18n("Log saved") : i18n("The log could not be saved."))
+    }
+
     Kirigami.PromptDialog {
         id: logoutDialog
         title: Sigmo.primaryDevice ? i18nc("@title:dialog", "Log out?") : i18nc("@title:dialog", "Unlink this device?")
@@ -276,30 +369,9 @@ FormCard.FormCardPage {
                 icon.name: "system-log-out"
                 onTriggered: {
                     logoutDialog.close();
-                    Sigmo.logout();
+                    logoutCommand.run(Sigmo.logout());
                 }
             }
         ]
-    }
-
-    Kirigami.Dialog {
-        id: pinDialog
-        title: i18nc("@title:dialog", "Change Signal PIN")
-        standardButtons: Kirigami.Dialog.Save | Kirigami.Dialog.Cancel
-        preferredWidth: Kirigami.Units.gridUnit * 20
-        padding: Kirigami.Units.largeSpacing
-        onAccepted: if (pinField.text.length >= 4) Sigmo.setPin(pinField.text)
-        onOpened: pinField.text = ""
-        ColumnLayout {
-            QQC2.Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                text: i18n("The PIN protects your account and restores your profile and contacts when you register again. At least 4 digits.")
-            }
-            Kirigami.PasswordField {
-                id: pinField
-                Layout.fillWidth: true
-            }
-        }
     }
 }

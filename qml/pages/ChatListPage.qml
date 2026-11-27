@@ -208,25 +208,29 @@ Kirigami.Page {
         anchors.fill: parent
         spacing: 0
 
-        // Connection state, only when something is off.
+        // Connection: while connecting or fetching, and when offline although it should not be (in "save battery"
+        // mode being offline between checks is normal; the settings show when the next check is).
         Rectangle {
+            id: connBanner
+            readonly property string state: Sigmo.connectionState
+            readonly property bool economical: !!Sigmo.settings && Sigmo.settings.syncMode === "economical"
             Layout.fillWidth: true
-            visible: !page.rail && Sigmo.connectionState !== "online" && Sigmo.connectionState !== ""
-            implicitHeight: connRow.implicitHeight + Kirigami.Units.smallSpacing * 2
+            visible: !page.rail && (state === "connecting" || state === "draining"
+                                    || (state === "offline" && (Sigmo.connectionError.length > 0 || !economical)))
+            implicitHeight: Math.max(connRow.implicitHeight, Style.touchTarget)
             color: Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.neutralTextColor, 0.15)
             RowLayout {
                 id: connRow
                 anchors.fill: parent
                 anchors.leftMargin: Kirigami.Units.largeSpacing
-                anchors.rightMargin: Kirigami.Units.largeSpacing
                 QQC2.BusyIndicator {
-                    visible: Sigmo.connectionState === "connecting" || Sigmo.connectionState === "draining"
+                    visible: connBanner.state !== "offline"
                     running: visible
                     implicitWidth: Kirigami.Units.iconSizes.smallMedium
                     implicitHeight: implicitWidth
                 }
                 Kirigami.Icon {
-                    visible: Sigmo.connectionState === "offline"
+                    visible: connBanner.state === "offline"
                     source: "network-disconnect"
                     implicitWidth: Kirigami.Units.iconSizes.small
                     implicitHeight: implicitWidth
@@ -234,13 +238,47 @@ Kirigami.Page {
                 QQC2.Label {
                     Layout.fillWidth: true
                     font.pointSize: Style.smallPt
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
                     text: Sigmo.connectionState === "connecting" ? i18n("Connecting…")
                         : Sigmo.connectionState === "draining" ? i18n("Fetching messages…")
                         : Sigmo.connectionError.length > 0 ? i18n("Offline: %1", Sigmo.connectionError)
                         : i18n("Offline. Messages will be sent when the connection is back.")
                 }
+                QQC2.ToolButton {
+                    visible: connBanner.state === "offline" && !!Sigmo.fetchNow
+                    implicitWidth: Style.touchTarget
+                    implicitHeight: Style.touchTarget
+                    icon.name: "view-refresh"
+                    display: QQC2.AbstractButton.IconOnly
+                    text: i18nc("@action:button", "Fetch now")
+                    onClicked: Sigmo.fetchNow()
+                }
             }
+        }
+
+        // First sync of a linked device: what comes from the phone, and that old messages do not.
+        Kirigami.InlineMessage {
+            id: syncBanner
+            readonly property var sync: Sigmo.initialSync || ({})
+            readonly property var kinds: ["contacts", "groups", "blocked", "config"]
+            readonly property var failed: kinds.filter(k => sync[k] && sync[k].state === "failed")
+            readonly property bool running: kinds.some(k => sync[k] && (sync[k].state === "requested" || sync[k].state === "running"))
+            Layout.fillWidth: true
+            visible: !page.rail && !Sigmo.primaryDevice && (running || failed.length > 0)
+            position: Kirigami.InlineMessage.Position.Header
+            type: failed.length > 0 ? Kirigami.MessageType.Warning : Kirigami.MessageType.Information
+            text: failed.length > 0 ? i18n("Some data could not be received from your phone. Contacts or groups may be missing.")
+                                    : i18n("Getting contacts and groups from your phone… Messages from before linking are not transferred.")
+            actions: [
+                Kirigami.Action {
+                    visible: syncBanner.failed.length > 0
+                    icon.name: "view-refresh"
+                    text: i18nc("@action:button", "Try Again")
+                    onTriggered: syncBanner.failed.forEach(k => Sigmo.requestSync(k))
+                }
+            ]
         }
 
         // Sending is held until a captcha is solved.
@@ -295,7 +333,9 @@ Kirigami.Page {
                     visible: list.count === 0
                     icon.name: page.searching ? "search" : "dialog-messages"
                     text: page.searching ? i18n("No matches") : page.showArchive ? i18n("No archived chats") : i18n("No chats yet")
-                    explanation: page.searching || page.showArchive ? "" : i18n("Start a conversation with the pencil button.")
+                    explanation: page.searching || page.showArchive ? ""
+                        : Sigmo.primaryDevice ? i18n("Start a conversation with the pencil button.")
+                        : i18n("Chats appear here as soon as new messages arrive. Messages from before linking stay on your phone.")
                 }
             }
         }

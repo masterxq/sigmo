@@ -6,11 +6,12 @@ import org.kde.kirigami as Kirigami
 import org.sigmo.models
 import org.sigmo.ui
 
-// Register this phone number as the main Signal device: number, captcha, code (SMS or call), PIN.
+// Register this phone number as the main Signal device: number, captcha, code (SMS or call). Numbers with
+// registration lock cannot be registered yet; the page says so instead of asking for the PIN.
 Kirigami.ScrollablePage {
     id: page
 
-    // phone | captcha | code | pin
+    // phone | captcha | code
     property string step: "phone"
     property string phone
     property string code
@@ -37,7 +38,6 @@ Kirigami.ScrollablePage {
             case "captcha_required": page.step = "captcha"; break;
             case "code_sent":
             case "voice_available": page.step = "code"; break;
-            case "pin_required": page.step = "pin"; break;
             }
         }
         function onCaptchaTokenChanged() {
@@ -62,10 +62,6 @@ Kirigami.ScrollablePage {
         busy = true;
         Sigmo.confirmCode(code, "");
     }
-    function submitPin() {
-        busy = true;
-        Sigmo.confirmCode(code, pinField.text);
-    }
 
     function previewStep(arg) {
         numberField.text = "0151 23456789";
@@ -88,7 +84,19 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             visible: Sigmo.registrationStep === "failed"
             type: Kirigami.MessageType.Error
-            text: Sigmo.registrationMessage || i18n("Registration failed. Please try again.")
+            text: {
+                switch (Sigmo.registrationMessage) {
+                case "registration_lock":
+                    return i18n("This number has registration lock (a Signal PIN) turned on. Sigmo cannot restore it yet. Link Sigmo to your phone instead, or turn off registration lock in Signal on your phone and try again.");
+                case "rate_limited":
+                    return i18n("Too many attempts. Please wait a while and try again.");
+                case "wrong code":
+                    return i18n("The code is not correct.");
+                case "verification session expired":
+                    return i18n("The verification took too long. Please start again.");
+                }
+                return Sigmo.registrationMessage || i18n("Registration failed. Please try again.");
+            }
         }
 
         // ---- phone number
@@ -254,41 +262,6 @@ Kirigami.ScrollablePage {
                     Sigmo.resetRegistration();
                     page.step = "phone";
                 }
-            }
-        }
-
-        // ---- PIN (registration lock)
-        ColumnLayout {
-            visible: page.step === "pin"
-            Layout.fillWidth: true
-            Layout.maximumWidth: Kirigami.Units.gridUnit * 24
-            Layout.alignment: Qt.AlignHCenter
-            spacing: Kirigami.Units.largeSpacing
-
-            Kirigami.Heading {
-                Layout.fillWidth: true
-                level: 2
-                wrapMode: Text.Wrap
-                text: i18n("Enter your Signal PIN")
-            }
-            QQC2.Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                text: i18n("This number has registration lock turned on. Enter the PIN you created in Signal.")
-            }
-            Kirigami.PasswordField {
-                id: pinField
-                Layout.fillWidth: true
-                implicitHeight: Style.touchTarget
-                onAccepted: if (text.length >= 4) page.submitPin()
-            }
-            QQC2.Button {
-                Layout.fillWidth: true
-                implicitHeight: Style.touchTarget
-                highlighted: true
-                enabled: pinField.text.length >= 4 && !page.busy
-                text: i18nc("@action:button", "Continue")
-                onClicked: page.submitPin()
             }
         }
 
