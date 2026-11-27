@@ -8,24 +8,42 @@ import org.sigmo.models
 import org.sigmo.ui
 
 // Details of a chat: picture, name, description, notifications, members, invite link, disappearing messages,
-// archive, block, leave, delete history.
+// archive, block, leave, delete history. For a person ("c:<aci>") this is also the view of them when there is no
+// chat yet; groupId adds their role in that group and, for its admins, removing them.
 FormCard.FormCardPage {
     id: page
 
     property string threadId
+    // Group the person was reached from (member list, author in a group chat); "" otherwise.
+    property string groupId
     property var thread: Sigmo.thread(threadId)
+    readonly property bool hasThread: thread.id !== undefined
     readonly property bool isGroup: threadId.startsWith("g:")
-    readonly property bool isSelf: thread.kind === "self"
+    readonly property bool isSelf: threadId.startsWith("n:")
+    readonly property bool isPerson: !isGroup && !isSelf
     readonly property string aci: Sigmo.aciOfThread(threadId)
-    readonly property var contact: Sigmo.contact(aci)
-    readonly property bool admin: isGroup && members.iAmAdmin && !thread.left
+    property var contact: Sigmo.contact(aci)
+    property var identity: isPerson ? Sigmo.identity(aci) : ({})
+    // A group member whose profile was not fetched yet is only known to the group.
+    readonly property string name: thread.title || (isPerson ? Sigmo.contactName(aci, contact.name || membership.name || "") : "")
+    readonly property string avatar: thread.avatar || (isPerson ? Sigmo.contactAvatar(aci, contact.avatar || "") : "")
+    readonly property bool blocked: !!(isPerson ? contact.blocked || thread.blocked : thread.blocked)
+    // The group of the page (isGroup) or the one the person was reached from.
+    readonly property string group: isGroup ? threadId : groupId
+    readonly property bool groupAdmin: members.iAmAdmin && !(isGroup ? thread : Sigmo.thread(group)).left
+    // Row of the person in groupId ({} when they are not or no longer in it).
+    readonly property var membership: {
+        members.memberCount; // re-evaluate when the group reloads
+        return isPerson && groupId ? members.member(aci) : {};
+    }
+    readonly property bool inGroup: membership.aci !== undefined
     readonly property int expireTimer: thread.expire_timer || 0
 
-    title: isGroup ? i18nc("@title", "Group details") : i18nc("@title", "Chat details")
+    title: isGroup ? i18nc("@title", "Group details") : isPerson && !hasThread ? i18nc("@title", "Contact details") : i18nc("@title", "Chat details")
 
     GroupMemberModel {
         id: members
-        group: page.isGroup ? page.threadId : ""
+        group: page.group
     }
 
     Connections {
@@ -34,6 +52,13 @@ FormCard.FormCardPage {
             if ((type === "thread_updated" || type === "group_updated") && payload.thread
                     && (payload.thread.id === page.threadId || payload.thread === page.threadId))
                 page.thread = Sigmo.thread(page.threadId);
+        }
+        function onContactsChanged() {
+            page.contact = Sigmo.contact(page.aci);
+        }
+        function onIdentityChanged(aci) {
+            if (aci === page.aci)
+                page.identity = Sigmo.identity(page.aci);
         }
     }
 
@@ -54,7 +79,7 @@ FormCard.FormCardPage {
         }
     }
 
-    // ---- header: picture, name, description
+    // ---- header: picture, name, description or number, message button
     ColumnLayout {
         Layout.fillWidth: true
         Layout.topMargin: Kirigami.Units.gridUnit
@@ -63,9 +88,9 @@ FormCard.FormCardPage {
         AvatarPicker {
             Layout.alignment: Qt.AlignHCenter
             key: page.threadId
-            path: page.thread.avatar || ""
-            name: page.thread.title || ""
-            editable: page.admin && !command.busy
+            path: page.avatar
+            name: page.name
+            editable: page.isGroup && page.groupAdmin && !command.busy
             dialogTitle: i18nc("@title:window", "Choose group picture")
             onChosen: localPath => command.run(Sigmo.updateGroup(page.threadId, { avatar: localPath }))
             onRemoved: command.run(Sigmo.updateGroup(page.threadId, { avatar: "" }))
@@ -76,7 +101,7 @@ FormCard.FormCardPage {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             level: 2
-            text: page.thread.title || ""
+            text: page.name
         }
         QQC2.Label {
             Layout.fillWidth: true
@@ -90,19 +115,51 @@ FormCard.FormCardPage {
                                : [page.contact.number ? Sigmo.formatPhone(page.contact.number) : "",
                                   page.contact.username ? "@" + page.contact.username : ""].filter(s => s).join("  ·  ")
         }
+        // A person reached from elsewhere (a group); invitations may not carry an ACI yet.
+        QQC2.Button {
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: Kirigami.Units.largeSpacing
+            implicitHeight: Style.touchTarget
+            visible: page.isPerson && Sigmo.activeThread !== page.threadId && !page.membership.pending
+            icon.name: "dialog-messages"
+            text: i18nc("@action:button", "Send message")
+            onClicked: applicationWindow().openThread(page.threadId)
+        }
         BusyBar {
             Layout.fillWidth: true
             running: command.busy || leaveCommand.busy
         }
     }
 
+    // ---- the person in the group they were reached from
+    FormCard.FormHeader {
+        visible: page.inGroup
+        title: i18nc("@title:group", "In this group")
+    }
+    FormCard.FormCard {
+        visible: page.inGroup
+        FormCard.FormTextDelegate {
+            icon.name: page.membership.isAdmin ? "user-group-properties" : "user"
+            text: page.membership.pending ? i18nc("group role", "Invited") : page.membership.isAdmin ? i18nc("group role", "Admin") : i18nc("group role", "Member")
+        }
+        FormCard.FormDelegateSeparator { visible: page.groupAdmin }
+        FormCard.FormButtonDelegate {
+            visible: page.groupAdmin
+            icon.name: "list-remove-user"
+            icon.color: Kirigami.Theme.negativeTextColor
+            enabled: !command.busy
+            text: page.membership.pending ? i18nc("@action", "Revoke invitation") : i18nc("@action", "Remove from group")
+            onClicked: removeDialog.open()
+        }
+    }
+
     // ---- notifications
     FormCard.FormHeader {
-        visible: !page.isSelf
+        visible: page.hasThread && !page.isSelf
         title: i18nc("@title:group", "Notifications")
     }
     FormCard.FormCard {
-        visible: !page.isSelf
+        visible: page.hasThread && !page.isSelf
         FormCard.FormButtonDelegate {
             icon.name: page.thread.muted ? "notifications-disabled" : "notifications"
             text: i18nc("@label", "Notifications")
@@ -124,24 +181,24 @@ FormCard.FormCardPage {
             description: members.pendingCount > 0 ? i18np("%1 invitation open", "%1 invitations open", members.pendingCount) : ""
             onClicked: applicationWindow().openLayer("pages/GroupMembersPage.qml", { threadId: page.threadId })
         }
-        FormCard.FormDelegateSeparator { visible: page.admin }
+        FormCard.FormDelegateSeparator { visible: page.groupAdmin }
         FormCard.FormButtonDelegate {
-            visible: page.admin
+            visible: page.groupAdmin
             icon.name: "list-add-user"
             text: i18nc("@action", "Add members")
             onClicked: applicationWindow().openLayer("pages/NewGroupPage.qml", { addToGroup: page.threadId, existing: members.memberAcis })
         }
-        FormCard.FormDelegateSeparator { visible: page.admin }
+        FormCard.FormDelegateSeparator { visible: page.groupAdmin }
         FormCard.FormButtonDelegate {
-            visible: page.admin
+            visible: page.groupAdmin
             icon.name: "document-edit"
             text: i18nc("@action", "Edit name and description")
             enabled: !command.busy
             onClicked: editDialog.open()
         }
-        FormCard.FormDelegateSeparator { visible: page.admin && members.inviteLink.length > 0 }
+        FormCard.FormDelegateSeparator { visible: page.groupAdmin && members.inviteLink.length > 0 }
         FormCard.FormButtonDelegate {
-            visible: page.admin && members.inviteLink.length > 0
+            visible: page.groupAdmin && members.inviteLink.length > 0
             icon.name: "insert-link"
             text: i18nc("@action", "Invite link")
             description: i18n("Tap to copy. Anyone with the link can ask to join.")
@@ -154,28 +211,28 @@ FormCard.FormCardPage {
 
     // ---- contact
     FormCard.FormHeader {
-        visible: !page.isGroup && !page.isSelf
+        visible: !!page.identity.safety_number
         title: i18nc("@title:group", "Security")
     }
     FormCard.FormCard {
-        visible: !page.isGroup && !page.isSelf
+        visible: !!page.identity.safety_number
         FormCard.FormButtonDelegate {
             icon.name: "security-high"
             text: i18nc("@action", "View safety number")
-            onClicked: applicationWindow().openLayer("pages/SafetyNumberPage.qml", { aci: page.aci, name: page.thread.title })
+            onClicked: applicationWindow().openLayer("pages/SafetyNumberPage.qml", { aci: page.aci, name: page.name })
         }
     }
 
     // ---- disappearing messages
     FormCard.FormHeader {
-        visible: !page.isSelf
+        visible: page.hasThread && !page.isSelf
         title: i18nc("@title:group", "Disappearing messages")
     }
     FormCard.FormCard {
-        visible: !page.isSelf
+        visible: page.hasThread && !page.isSelf
         FormCard.FormButtonDelegate {
             icon.name: "chronometer"
-            enabled: !command.busy && !page.thread.left && !page.thread.blocked
+            enabled: !command.busy && !page.thread.left && !page.blocked
             text: i18nc("@action", "Timer")
             description: page.expireTimer > 0 ? i18n("New messages disappear %1 after they were seen.", Sigmo.formatExpiry(page.expireTimer))
                                               : i18nc("disappearing messages", "Off")
@@ -185,22 +242,23 @@ FormCard.FormCardPage {
 
     // ---- danger zone
     FormCard.FormHeader {
-        title: i18nc("@title:group", "Chat")
+        title: page.hasThread ? i18nc("@title:group", "Chat") : i18nc("@title:group", "Contact")
     }
     FormCard.FormCard {
         FormCard.FormButtonDelegate {
+            visible: page.hasThread
             icon.name: page.thread.archived ? "archive-extract" : "archive-insert"
             text: page.thread.archived ? i18nc("@action", "Unarchive chat") : i18nc("@action", "Archive chat")
             onClicked: command.run(Sigmo.archiveThread(page.threadId, !page.thread.archived))
         }
-        FormCard.FormDelegateSeparator {}
+        FormCard.FormDelegateSeparator { visible: page.hasThread }
         FormCard.FormButtonDelegate {
             visible: !page.isSelf
             icon.name: "im-ban-user"
             icon.color: Kirigami.Theme.negativeTextColor
             enabled: !command.busy
-            text: page.thread.blocked ? i18nc("@action", "Unblock") : page.isGroup ? i18nc("@action", "Block group") : i18nc("@action", "Block contact")
-            onClicked: page.thread.blocked ? command.run(Sigmo.setBlocked(page.threadId, false)) : blockDialog.open()
+            text: page.blocked ? i18nc("@action", "Unblock") : page.isGroup ? i18nc("@action", "Block group") : i18nc("@action", "Block contact")
+            onClicked: page.blocked ? command.run(Sigmo.setBlocked(page.threadId, false)) : blockDialog.open()
         }
         FormCard.FormButtonDelegate {
             visible: page.isGroup && !page.thread.left
@@ -211,6 +269,7 @@ FormCard.FormCardPage {
             onClicked: leaveDialog.open()
         }
         FormCard.FormButtonDelegate {
+            visible: page.hasThread
             icon.name: "edit-delete"
             icon.color: Kirigami.Theme.negativeTextColor
             text: i18nc("@action", "Delete chat history")
@@ -299,7 +358,7 @@ FormCard.FormCardPage {
 
     Kirigami.PromptDialog {
         id: blockDialog
-        title: page.isGroup ? i18nc("@title:dialog", "Block group?") : i18nc("@title:dialog", "Block %1?", page.thread.title || "")
+        title: page.isGroup ? i18nc("@title:dialog", "Block group?") : i18nc("@title:dialog", "Block %1?", page.name)
         subtitle: page.isGroup ? i18n("You will leave the group and no longer receive its messages or invitations.")
                                : i18n("Blocked people cannot call you or send you messages.")
         standardButtons: Kirigami.Dialog.Cancel
@@ -310,6 +369,23 @@ FormCard.FormCardPage {
                 onTriggered: {
                     blockDialog.close();
                     command.run(Sigmo.setBlocked(page.threadId, true));
+                }
+            }
+        ]
+    }
+
+    Kirigami.PromptDialog {
+        id: removeDialog
+        title: page.membership.pending ? i18nc("@title:dialog", "Revoke the invitation of %1?", page.name)
+                                       : i18nc("@title:dialog", "Remove %1 from the group?", page.name)
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                text: page.membership.pending ? i18nc("@action:button", "Revoke") : i18nc("@action:button", "Remove")
+                icon.name: "list-remove-user"
+                onTriggered: {
+                    removeDialog.close();
+                    command.run(Sigmo.removeGroupMember(page.groupId, page.aci));
                 }
             }
         ]

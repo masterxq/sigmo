@@ -288,6 +288,14 @@ Kirigami.ApplicationWindow {
         return openLayer("pages/ChatDetailsPage.qml", { threadId: thread });
     }
 
+    // A person: the details of the chat with them (also when there is none yet), or the own profile. group: the
+    // group they were tapped in, for their role there.
+    function openPerson(aci, group) {
+        if (aci === Sigmo.aci)
+            return openLayer("pages/ProfilePage.qml");
+        return openLayer("pages/ChatDetailsPage.qml", { threadId: Sigmo.threadForContact(aci), groupId: group || "" });
+    }
+
     // Full-window pages (settings, profile, new chat, ...).
     function openLayer(file, props) {
         const page = createPage(file, props);
@@ -320,7 +328,7 @@ Kirigami.ApplicationWindow {
         if (!Sigmo.registered)
             resetStack();
         if (Sigmo.registered) {
-            if (pageStack.depth > 1 && state !== "chat" && state !== "menu" && state !== "details" && state !== "reactions" && state !== "search")
+            if (pageStack.depth > 1 && state !== "chat" && state !== "menu" && state !== "details" && state !== "person" && state !== "reactions" && state !== "search")
                 closeThread();
         }
         switch (state) {
@@ -347,6 +355,16 @@ Kirigami.ApplicationWindow {
         case "members":
             openLayer("pages/GroupMembersPage.qml", { threadId: arg });
             return true;
+        case "person": {
+            // A member of the group arg, preferably one without a chat of their own.
+            const others = ((Sigmo.group(arg) || {}).members || []).filter(m => m.aci !== Sigmo.aci);
+            const member = others.find(m => !Sigmo.thread(Sigmo.threadForContact(m.aci)).id) || others[0];
+            if (!member)
+                return false;
+            openThread(arg);
+            openPerson(member.aci, arg);
+            return true;
+        }
         case "profile":
             openLayer("pages/ProfilePage.qml");
             return true;

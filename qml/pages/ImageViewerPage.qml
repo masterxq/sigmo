@@ -5,11 +5,12 @@ import org.kde.kirigami as Kirigami
 import org.sigmo.models
 import org.sigmo.ui
 
-// Full-window image with pinch zoom.
+// Full-window image with pinch zoom: a local file or an image:// URL (phone book photos).
 Kirigami.Page {
     id: page
 
     property string source
+    readonly property bool localFile: !source.startsWith("image:")
 
     title: i18nc("@title", "Image")
     padding: 0
@@ -18,6 +19,7 @@ Kirigami.Page {
 
     actions: [
         Kirigami.Action {
+            visible: page.localFile
             icon.name: "document-open"
             text: i18nc("@action:button", "Open with…")
             onTriggered: Qt.openUrlExternally(Sigmo.fileUrl(page.source))
@@ -40,7 +42,7 @@ Kirigami.Page {
             id: image
             width: flick.width
             height: flick.height
-            source: Sigmo.fileUrl(page.source)
+            source: page.localFile ? Sigmo.fileUrl(page.source) : page.source
             fillMode: Image.PreserveAspectFit
             asynchronous: true
             transformOrigin: Item.TopLeft

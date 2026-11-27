@@ -322,6 +322,7 @@ Kirigami.Page {
             highlightText: page.searchQuery
             onOpenMenu: item => page.openMenu(index)
             onReply: composer.startReply(messages.get(index))
+            onAuthorClicked: page.win.openPerson(author, page.threadId)
             onQuoteClicked: (author, ts) => page.jumpTo(author, ts)
             onImageClicked: path => page.win.openLayer("pages/ImageViewerPage.qml", { source: path })
             onAttachmentClicked: i => {

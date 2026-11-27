@@ -41,6 +41,8 @@ Item {
 
     signal openMenu(var item)
     signal reply()
+    // The author's picture or name in a group was tapped.
+    signal authorClicked()
     signal quoteClicked(string author, var ts)
     signal imageClicked(string path)
     signal attachmentClicked(int index)
@@ -224,6 +226,10 @@ Item {
                 ThreadAvatar {
                     visible: root.lastOfGroup
                     anchors.fill: parent
+                    TapHandler {
+                        margin: Math.max(0, (Style.touchTarget - root.avatarSize) / 2)
+                        onTapped: root.authorClicked()
+                    }
                     key: "c:" + root.author
                     path: {
                         Sigmo.phoneBookActive; // re-evaluate when the phone book changes
@@ -277,6 +283,10 @@ Item {
                                 font.pointSize: Style.smallPt
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
+                                TapHandler {
+                                    margin: Kirigami.Units.smallSpacing
+                                    onTapped: root.authorClicked()
+                                }
                             }
 
                             // quote

@@ -6,8 +6,8 @@ import org.kde.kirigami as Kirigami
 import org.sigmo.models
 import org.sigmo.ui
 
-// Members of a group (a list, so large groups stay fast). With pickNewAdmin set, a tap on a member chooses them
-// as the new admin and leaves the group.
+// Members of a group (a list, so large groups stay fast). A tap on a member shows them (ChatDetailsPage); with
+// pickNewAdmin set it chooses them as the new admin and leaves the group.
 Kirigami.ScrollablePage {
     id: page
 
@@ -65,35 +65,7 @@ Kirigami.ScrollablePage {
             enabled: !isSelf && !command.busy
             opacity: pending ? 0.6 : 1
             trailingText: isAdmin ? i18nc("group role", "Admin") : ""
-            onClicked: {
-                if (page.pickNewAdmin) {
-                    command.run(Sigmo.leaveGroup(page.threadId, aci));
-                    return;
-                }
-                memberSheet.member = { aci: aci, name: name, pending: pending };
-                memberSheet.open();
-            }
+            onClicked: page.pickNewAdmin ? command.run(Sigmo.leaveGroup(page.threadId, aci)) : applicationWindow().openPerson(aci, page.threadId)
         }
-    }
-
-    ActionSheet {
-        id: memberSheet
-        property var member: ({})
-        title: member.name || ""
-        actions: [
-            Kirigami.Action {
-                icon.name: "dialog-messages"
-                text: i18nc("@action", "Send message")
-                visible: !memberSheet.member.pending
-                onTriggered: applicationWindow().openThread(Sigmo.threadForContact(memberSheet.member.aci))
-            },
-            Kirigami.Action {
-                icon.name: "list-remove-user"
-                icon.color: Kirigami.Theme.negativeTextColor
-                text: memberSheet.member.pending ? i18nc("@action", "Revoke invitation") : i18nc("@action", "Remove from group")
-                visible: page.admin
-                onTriggered: command.run(Sigmo.removeGroupMember(page.threadId, memberSheet.member.aci))
-            }
-        ]
     }
 }

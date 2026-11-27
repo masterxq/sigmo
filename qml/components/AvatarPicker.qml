@@ -6,8 +6,8 @@ import org.kde.kirigami as Kirigami
 import org.sigmo.models
 import org.sigmo.ui
 
-// Large round picture with a camera badge. When editable, a tap offers to choose a new picture or to remove the
-// current one; the page applies the result (chosen(localPath) / removed()).
+// Large round picture. A tap shows the picture full size; when editable (camera badge) it also offers to choose a
+// new picture or to remove the current one, and the page applies the result (chosen(localPath) / removed()).
 QQC2.AbstractButton {
     id: root
 
@@ -22,9 +22,21 @@ QQC2.AbstractButton {
 
     implicitWidth: Kirigami.Units.gridUnit * 6
     implicitHeight: implicitWidth
-    enabled: editable
-    Accessible.name: i18nc("@action:button", "Change picture")
-    onClicked: avatar.path.length > 0 ? menu.open() : fileDialog.open()
+    readonly property bool hasPicture: avatar.path.length > 0
+    enabled: editable || hasPicture
+    Accessible.name: editable ? i18nc("@action:button", "Change picture") : i18nc("@action:button", "Show picture")
+    onClicked: {
+        if (!editable)
+            showPicture();
+        else if (hasPicture)
+            menu.open();
+        else
+            fileDialog.open();
+    }
+
+    function showPicture() {
+        applicationWindow().openLayer("pages/ImageViewerPage.qml", avatar.name ? { source: avatar.path, title: avatar.name } : { source: avatar.path });
+    }
 
     contentItem: ThreadAvatar {
         id: avatar
@@ -60,6 +72,11 @@ QQC2.AbstractButton {
     ActionSheet {
         id: menu
         actions: [
+            Kirigami.Action {
+                icon.name: "view-preview"
+                text: i18nc("@action", "Show picture")
+                onTriggered: root.showPicture()
+            },
             Kirigami.Action {
                 icon.name: "document-open"
                 text: i18nc("@action", "Change picture…")
