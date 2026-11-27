@@ -224,6 +224,7 @@ Item {
                 implicitWidth: root.avatarSize
                 implicitHeight: root.avatarSize
                 ThreadAvatar {
+                    objectName: "authorAvatar"
                     visible: root.lastOfGroup
                     anchors.fill: parent
                     TapHandler {

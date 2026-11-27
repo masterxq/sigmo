@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Touch input on the real QML against MockCore: a tap opens a chat without any menu, a long press or a right
-// click opens the menu.
+// Touch input on the real QML in the demo mode: a tap opens a chat without any menu, a long press or a right
+// click opens the menu; a tap on a person in a group shows that person.
 #include "SigmoApi.h"
 #include "SigmoModels.h"
 #include "demo/DemoSession.h"
@@ -34,10 +34,14 @@ class TestTouch : public QObject
         return window->findChild<QObject *>(QString::fromLatin1(name));
     }
 
-    // Visible delegate of a ListView found by object name.
+    // Visible delegate of a ListView found by object name (below the open chat page when there is one: closed ones
+    // may still exist until they are deleted).
     QQuickItem *rowOf(const char *listName, int row) const
     {
-        QObject *list = find(listName);
+        auto *chat = window->property("chatPage").value<QObject *>();
+        QObject *list = chat ? chat->findChild<QObject *>(QString::fromLatin1(listName)) : nullptr;
+        if (!list)
+            list = find(listName);
         if (!list)
             return nullptr;
         QQuickItem *item = nullptr;
@@ -66,6 +70,14 @@ class TestTouch : public QObject
         QTest::qWait(1500);
         QTest::touchEvent(window, touch).release(0, pt, window);
         QTest::qWait(300);
+    }
+
+    // Page on top of the window's layers (full-window pages such as the person view), or null.
+    QQuickItem *topLayer() const
+    {
+        auto *pageStack = window->property("pageStack").value<QObject *>();
+        auto *layers = pageStack ? pageStack->property("layers").value<QObject *>() : nullptr;
+        return layers && layers->property("depth").toInt() > 1 ? layers->property("currentItem").value<QQuickItem *>() : nullptr;
     }
 
     bool opened(const char *popup) const
@@ -128,6 +140,57 @@ private Q_SLOTS:
         QVERIFY(bubble);
         tap(bubble);
         QVERIFY2(!opened("messageMenu"), "a tap must not open the message menu");
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
+    void tapOnAuthorShowsPerson()
+    {
+        const QString group = session->threadByTitle(QStringLiteral("Wander"));
+        QVERIFY(!group.isEmpty());
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, group));
+        // Until the page has slid in.
+        QTest::qWait(800);
+        QTRY_VERIFY(rowOf("messageList", 0));
+        // A message from someone else with the author's picture next to it.
+        QQuickItem *avatar = nullptr;
+        QString author;
+        for (int i = 0; i < 30 && !avatar; ++i) {
+            QQuickItem *row = rowOf("messageList", i);
+            auto *a = row ? row->findChild<QQuickItem *>(QStringLiteral("authorAvatar")) : nullptr;
+            if (a && a->isVisible() && row->property("showAvatar").toBool()) {
+                avatar = a;
+                author = row->property("author").toString();
+            }
+        }
+        QVERIFY(avatar);
+        tap(avatar);
+        QQuickItem *person = topLayer();
+        QVERIFY(person);
+        QCOMPARE(person->property("threadId").toString(), QStringLiteral("c:") + author);
+        QCOMPARE(person->property("groupId").toString(), group);
+        QVERIFY2(!opened("messageMenu"), "a tap on the author must not open the message menu");
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
+    void tapOnMemberShowsPerson()
+    {
+        const QString group = session->threadByTitle(QStringLiteral("Wander"));
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, group));
+        const QVariantMap props{{QStringLiteral("threadId"), group}};
+        QMetaObject::invokeMethod(window, "openLayer", Q_ARG(QVariant, QStringLiteral("pages/GroupMembersPage.qml")),
+                                  Q_ARG(QVariant, props));
+        QTest::qWait(500);
+        // Row 0 is the user, who cannot be tapped; row 1 is another member.
+        QQuickItem *row = rowOf("memberList", 1);
+        QVERIFY(row);
+        const QString aci = row->property("aci").toString();
+        tap(row);
+        QQuickItem *person = topLayer();
+        QVERIFY(person);
+        QCOMPARE(person->property("threadId").toString(), QStringLiteral("c:") + aci);
+        QCOMPARE(person->property("groupId").toString(), group);
         QMetaObject::invokeMethod(window, "closeThread");
         QTest::qWait(300);
     }

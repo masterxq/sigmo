@@ -179,7 +179,7 @@ int main(int argc, char **argv)
                           QStringLiteral("newchat"), QStringLiteral("newgroup"), QStringLiteral("devices"), QStringLiteral("members:Wander"),
                           QStringLiteral("archive"), QStringLiteral("safety:Mia"), QStringLiteral("captcha"),
                           QStringLiteral("newchat:end"), QStringLiteral("dberror"), QStringLiteral("keyerror"), QStringLiteral("search:Wander"),
-                          QStringLiteral("details:Lena")};
+                          QStringLiteral("details:Lena"), QStringLiteral("person:Wander")};
         sizes = {QStringLiteral("415x920"), QStringLiteral("1280x800")};
     }
     const QString outDir = p.value(QStringLiteral("out"));

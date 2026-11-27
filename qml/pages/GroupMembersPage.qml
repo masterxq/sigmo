@@ -49,6 +49,7 @@ Kirigami.ScrollablePage {
 
     ListView {
         id: list
+        objectName: "memberList"
         model: members
         delegate: ContactDelegate {
             required property string aci
