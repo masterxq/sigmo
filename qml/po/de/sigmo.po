@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: sigmo\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-27 09:25+0100\n"
+"POT-Creation-Date: 2026-11-27 09:33+0100\n"
 "PO-Revision-Date: 2026-11-26 12:00+0100\n"
 "Last-Translator: Sigmo contributors\n"
 "Language-Team: German\n"
@@ -161,7 +161,7 @@ msgctxt "@action:button"
 msgid "Save"
 msgstr "Speichern"
 
-#: components/Composer.qml:270 Main.qml:121
+#: components/Composer.qml:270 Main.qml:123
 #, kde-format
 msgctxt "@action:button"
 msgid "Send"
@@ -579,7 +579,7 @@ msgctxt "@title:window"
 msgid "Sigmo"
 msgstr "Sigmo"
 
-#: Main.qml:78
+#: Main.qml:80
 #, kde-format
 msgid ""
 "%1 is calling. Calls are not supported in Sigmo yet, please answer on "
@@ -588,18 +588,18 @@ msgstr ""
 "%1 ruft an. Anrufe kann Sigmo noch nicht, bitte nimm auf einem anderen Gerät "
 "an."
 
-#: Main.qml:93
+#: Main.qml:95
 #, kde-format
 msgid "The verification was not accepted. Please try again."
 msgstr "Die Prüfung wurde nicht akzeptiert. Bitte versuche es noch einmal."
 
-#: Main.qml:115
+#: Main.qml:117
 #, kde-format
 msgctxt "@title:dialog"
 msgid "Verification needed"
 msgstr "Prüfung erforderlich"
 
-#: Main.qml:136
+#: Main.qml:138
 #, kde-format
 msgid ""
 "Signal holds your messages until you solve a short check. Open the check in "
@@ -612,19 +612,19 @@ msgstr ""
 "Link, der mit „signalcaptcha://“ beginnt. Füge diesen Link hier ein, falls "
 "Sigmo nicht von selbst weitermacht."
 
-#: Main.qml:141
+#: Main.qml:143
 #, kde-format
 msgctxt "@action:button"
 msgid "Open check in browser"
 msgstr "Prüfung im Browser öffnen"
 
-#: Main.qml:270
+#: Main.qml:272
 #, kde-format
 msgctxt "@title:dialog"
 msgid "Delete chat?"
 msgstr "Chat löschen?"
 
-#: Main.qml:271
+#: Main.qml:273
 #, kde-format
 msgid ""
 "All messages of this chat will be deleted from this device. Your other "
@@ -633,7 +633,7 @@ msgstr ""
 "Alle Nachrichten dieses Chats werden von diesem Gerät gelöscht. Deine "
 "anderen Geräte behalten sie."
 
-#: Main.qml:275 pages/ChatPage.qml:611
+#: Main.qml:277 pages/ChatPage.qml:611
 #, kde-format
 msgctxt "@action:button"
 msgid "Delete"
@@ -808,7 +808,7 @@ msgstr "Zeit"
 msgid "New messages disappear %1 after they were seen."
 msgstr "Neue Nachrichten verschwinden %1 nach dem Lesen."
 
-#: pages/ChatDetailsPage.qml:238 ../src/models/SigmoApi.cpp:1006
+#: pages/ChatDetailsPage.qml:238 ../src/models/SigmoApi.cpp:1030
 #, kde-format
 msgctxt "disappearing messages"
 msgid "Off"
@@ -1120,7 +1120,7 @@ msgstr ""
 "Koppeln werden nicht übertragen."
 
 #: pages/ChatListPage.qml:278 pages/LinkedDevicesPage.qml:100
-#: pages/StartPage.qml:35
+#: pages/StartPage.qml:36
 #, kde-format
 msgctxt "@action:button"
 msgid "Try Again"
@@ -2421,58 +2421,53 @@ msgctxt "@title"
 msgid "Sigmo could not start"
 msgstr "Sigmo konnte nicht starten"
 
-#: pages/StartPage.qml:29
+#: pages/StartPage.qml:30
 #, kde-format
 msgid ""
 "Sigmo could not get the key for your messages from the wallet. The wallet "
 "may be locked, or the request was cancelled or not answered. Your messages "
 "are not affected.\n"
 "\n"
-"Unlock the wallet and try again.\n"
+"%1\n"
 "\n"
-"Details: %1"
+"Unlock the wallet and try again."
 msgstr ""
 "Sigmo konnte den Schlüssel für deine Nachrichten nicht aus dem "
 "Passwortspeicher holen. Der Passwortspeicher ist vielleicht gesperrt, oder "
 "die Anfrage wurde abgebrochen oder nicht beantwortet. Deine Nachrichten sind "
 "davon nicht betroffen.\n"
 "\n"
-"Entsperre den Passwortspeicher und versuche es erneut.\n"
+"%1\n"
 "\n"
-"Details: %1"
+"Entsperre den Passwortspeicher und versuche es erneut."
 
-#: pages/StartPage.qml:30
+#: pages/StartPage.qml:31
 #, kde-format
 msgid ""
-"Sigmo could not open its data: %1\n"
+"%1\n"
 "\n"
 "You can start over. The old data is kept as a backup and is not deleted. "
 "Afterwards this device has to be linked or registered again."
 msgstr ""
-"Sigmo konnte seine Daten nicht öffnen: %1\n"
+"%1\n"
 "\n"
 "Du kannst neu beginnen. Die alten Daten werden als Sicherung aufbewahrt und "
 "nicht gelöscht. Danach muss dieses Gerät neu gekoppelt oder registriert "
 "werden."
 
-#: pages/StartPage.qml:31
-#, kde-format
-msgid "Details: %1"
-msgstr "Details: %1"
-
-#: pages/StartPage.qml:48
+#: pages/StartPage.qml:58
 #, kde-format
 msgctxt "@action:button"
 msgid "Start over…"
 msgstr "Neu beginnen…"
 
-#: pages/StartPage.qml:55
+#: pages/StartPage.qml:65
 #, kde-format
 msgctxt "@title:dialog"
 msgid "Start over?"
 msgstr "Neu beginnen?"
 
-#: pages/StartPage.qml:56
+#: pages/StartPage.qml:66
 #, kde-format
 msgid ""
 "Sigmo moves the old data aside as a backup and starts empty. This device "
@@ -2481,7 +2476,7 @@ msgstr ""
 "Sigmo legt die alten Daten als Sicherung beiseite und beginnt leer. Danach "
 "muss dieses Gerät neu gekoppelt oder registriert werden."
 
-#: pages/StartPage.qml:60
+#: pages/StartPage.qml:70
 #, kde-format
 msgctxt "@action:button"
 msgid "Start over"
@@ -2547,22 +2542,22 @@ msgstr ""
 msgid "The old data could not be moved aside to %1: %2"
 msgstr "Die alten Daten konnten nicht nach %1 verschoben werden: %2"
 
-#: ../src/app/main.cpp:111
+#: ../src/app/main.cpp:109
 #, kde-format
 msgid "Sigmo"
 msgstr "Sigmo"
 
-#: ../src/app/main.cpp:113
+#: ../src/app/main.cpp:111
 #, kde-format
 msgid "Messenger for Signal"
 msgstr "Messenger für Signal"
 
-#: ../src/app/main.cpp:115
+#: ../src/app/main.cpp:113
 #, kde-format
 msgid "Unofficial client, not affiliated with Signal Messenger LLC."
 msgstr "Inoffizieller Client, nicht verbunden mit Signal Messenger LLC."
 
-#: ../src/app/main.cpp:117
+#: ../src/app/main.cpp:115
 #, kde-format
 msgid ""
 "GNU Affero General Public License, version 3\n"
@@ -2571,49 +2566,44 @@ msgstr ""
 "GNU Affero General Public License, Version 3\n"
 "https://www.gnu.org/licenses/agpl-3.0.html"
 
-#: ../src/app/main.cpp:129
+#: ../src/app/main.cpp:127
 #, kde-format
 msgid "Start without a window and keep running in the background."
 msgstr "Ohne Fenster starten und im Hintergrund weiterlaufen."
 
-#: ../src/app/main.cpp:130
+#: ../src/app/main.cpp:128
 #, kde-format
 msgid "Show sample data instead of a Signal account; nothing is stored."
 msgstr ""
 "Beispieldaten statt eines Signal-Kontos anzeigen; nichts wird gespeichert."
 
-#: ../src/app/main.cpp:131
+#: ../src/app/main.cpp:129
 #, kde-format
 msgid "Keep the database key in a file instead of the wallet."
 msgstr ""
 "Den Datenbankschlüssel in einer Datei statt im Passwortspeicher ablegen."
 
-#: ../src/app/main.cpp:132
+#: ../src/app/main.cpp:130
 #, kde-format
 msgid "Directory for account data and databases."
 msgstr "Verzeichnis für Kontodaten und Datenbanken."
 
-#: ../src/app/main.cpp:133
+#: ../src/app/main.cpp:131
 #, kde-format
 msgid "sgnl:// or signalcaptcha:// links to open."
 msgstr "Zu öffnende sgnl://- oder signalcaptcha://-Links."
 
-#: ../src/app/main.cpp:260
+#: ../src/app/main.cpp:248
 #, kde-format
 msgid "The wallet did not hand out the key for your messages."
 msgstr ""
 "Der Passwortspeicher hat den Schlüssel für deine Nachrichten nicht "
 "herausgegeben."
 
-#: ../src/app/main.cpp:264
+#: ../src/app/main.cpp:252
 #, kde-format
 msgid "Your messages cannot be opened."
 msgstr "Deine Nachrichten können nicht geöffnet werden."
-
-#: ../src/app/main.cpp:268
-#, kde-format
-msgid "Sigmo could not start: %1"
-msgstr "Sigmo konnte nicht starten: %1"
 
 #: ../src/app/Services.cpp:165
 #, kde-format
@@ -2670,7 +2660,9 @@ msgstr "Die Schlüsseldatei %1 ist leer."
 msgid ""
 "The messages on this device are protected by a key in the wallet. Start "
 "Sigmo without --no-wallet."
-msgstr "Die Nachrichten auf diesem Gerät sind mit einem Schlüssel aus dem Passwortspeicher geschützt. Starte Sigmo ohne --no-wallet."
+msgstr ""
+"Die Nachrichten auf diesem Gerät sind mit einem Schlüssel aus dem "
+"Passwortspeicher geschützt. Starte Sigmo ohne --no-wallet."
 
 #: ../src/bridge/DatabaseKey.cpp:159 ../src/bridge/DatabaseKey.cpp:166
 #, kde-format
@@ -2704,272 +2696,309 @@ msgstr "Du"
 msgid "Invited"
 msgstr "Eingeladen"
 
-#: ../src/models/SigmoApi.cpp:215
+#: ../src/models/SigmoApi.cpp:92
+#, kde-format
+msgid ""
+"Your messages do not open with their key. The key may be wrong, or the data "
+"damaged."
+msgstr ""
+"Deine Nachrichten lassen sich mit ihrem Schlüssel nicht öffnen. Der "
+"Schlüssel ist vielleicht falsch, oder die Daten sind beschädigt."
+
+#: ../src/models/SigmoApi.cpp:94
+#, kde-format
+msgid "The data of your messages is damaged."
+msgstr "Die Daten deiner Nachrichten sind beschädigt."
+
+#: ../src/models/SigmoApi.cpp:96
+#, kde-format
+msgid "The storage of this device is full. Free some space and try again."
+msgstr ""
+"Der Speicher dieses Geräts ist voll. Schaffe etwas Platz und versuche es "
+"erneut."
+
+#: ../src/models/SigmoApi.cpp:98
+#, kde-format
+msgid "The folder with your messages cannot be read or written."
+msgstr ""
+"Der Ordner mit deinen Nachrichten lässt sich nicht lesen oder beschreiben."
+
+#: ../src/models/SigmoApi.cpp:100
+#, kde-format
+msgid "Sigmo is still shutting down. Try again in a moment."
+msgstr "Sigmo beendet sich noch. Versuche es gleich noch einmal."
+
+#: ../src/models/SigmoApi.cpp:103
+#, kde-format
+msgid "Sigmo could not open your messages."
+msgstr "Sigmo konnte deine Nachrichten nicht öffnen."
+
+#: ../src/models/SigmoApi.cpp:239
 #, kde-format
 msgctxt "@info command failed"
 msgid "Sigmo cannot open its messages right now"
 msgstr "Sigmo kann seine Nachrichten gerade nicht öffnen"
 
-#: ../src/models/SigmoApi.cpp:217
+#: ../src/models/SigmoApi.cpp:241
 #, kde-format
 msgctxt "@info command failed"
 msgid "no answer in time"
 msgstr "keine Antwort in der vorgesehenen Zeit"
 
-#: ../src/models/SigmoApi.cpp:219
+#: ../src/models/SigmoApi.cpp:243
 #, kde-format
 msgctxt "@info command failed"
 msgid "this device is not linked"
 msgstr "dieses Gerät ist nicht gekoppelt"
 
-#: ../src/models/SigmoApi.cpp:221
+#: ../src/models/SigmoApi.cpp:245
 #, kde-format
 msgctxt "@info command failed"
 msgid "too many attempts, please wait a while"
 msgstr "zu viele Versuche, bitte warte eine Weile"
 
-#: ../src/models/SigmoApi.cpp:223
+#: ../src/models/SigmoApi.cpp:247
 #, kde-format
 msgctxt "@info command failed"
 msgid "messages can only be changed for 24 hours"
 msgstr "Nachrichten lassen sich nur 24 Stunden lang ändern"
 
-#: ../src/models/SigmoApi.cpp:225
+#: ../src/models/SigmoApi.cpp:249
 #, kde-format
 msgctxt "@info command failed"
 msgid "you are not allowed to do this"
 msgstr "das darfst du nicht"
 
-#: ../src/models/SigmoApi.cpp:227
+#: ../src/models/SigmoApi.cpp:251
 #, kde-format
 msgctxt "@info command failed"
 msgid "you are not a member of this group"
 msgstr "du bist kein Mitglied dieser Gruppe"
 
-#: ../src/models/SigmoApi.cpp:229
+#: ../src/models/SigmoApi.cpp:253
 #, kde-format
 msgctxt "@info command failed"
 msgid "choose a new admin first"
 msgstr "wähle zuerst einen neuen Admin"
 
-#: ../src/models/SigmoApi.cpp:231
+#: ../src/models/SigmoApi.cpp:255
 #, kde-format
 msgctxt "@info command failed"
 msgid "not found"
 msgstr "nicht gefunden"
 
-#: ../src/models/SigmoApi.cpp:233
+#: ../src/models/SigmoApi.cpp:257
 #, kde-format
 msgctxt "@info command failed"
 msgid "the phone number is not valid"
 msgstr "die Telefonnummer ist ungültig"
 
-#: ../src/models/SigmoApi.cpp:235
+#: ../src/models/SigmoApi.cpp:259
 #, kde-format
 msgctxt "@info command failed"
 msgid "not supported yet"
 msgstr "wird noch nicht unterstützt"
 
-#: ../src/models/SigmoApi.cpp:237
+#: ../src/models/SigmoApi.cpp:261
 #, kde-format
 msgctxt "@info command failed"
 msgid "the code is wrong"
 msgstr "der Code ist falsch"
 
-#: ../src/models/SigmoApi.cpp:239
+#: ../src/models/SigmoApi.cpp:263
 #, kde-format
 msgctxt "@info command failed"
 msgid "the number is protected by a Signal PIN"
 msgstr "die Nummer ist durch eine Signal-PIN geschützt"
 
-#: ../src/models/SigmoApi.cpp:241
+#: ../src/models/SigmoApi.cpp:265
 #, kde-format
 msgctxt "@info command failed"
 msgid "the verification expired, please start again"
 msgstr "die Bestätigung ist abgelaufen, bitte beginne von vorn"
 
-#: ../src/models/SigmoApi.cpp:243
+#: ../src/models/SigmoApi.cpp:267
 #, kde-format
 msgctxt "@info command failed"
 msgid "the code expired, show a new one"
 msgstr "der Code ist abgelaufen, zeige einen neuen an"
 
-#: ../src/models/SigmoApi.cpp:245
+#: ../src/models/SigmoApi.cpp:269
 #, kde-format
 msgctxt "@info command failed"
 msgid "the phone did not complete the linking"
 msgstr "das Telefon hat das Koppeln nicht abgeschlossen"
 
-#: ../src/models/SigmoApi.cpp:247
+#: ../src/models/SigmoApi.cpp:271
 #, kde-format
 msgctxt "@info command failed"
 msgid "cancelled"
 msgstr "abgebrochen"
 
-#: ../src/models/SigmoApi.cpp:249
+#: ../src/models/SigmoApi.cpp:273
 #, kde-format
 msgctxt "@info command failed"
 msgid "this device is already set up"
 msgstr "dieses Gerät ist schon eingerichtet"
 
-#: ../src/models/SigmoApi.cpp:251
+#: ../src/models/SigmoApi.cpp:275
 #, kde-format
 msgctxt "@info command failed"
 msgid "changed meanwhile, please try again"
 msgstr "inzwischen geändert, bitte versuche es erneut"
 
-#: ../src/models/SigmoApi.cpp:253
+#: ../src/models/SigmoApi.cpp:277
 #, kde-format
 msgctxt "@info command failed"
 msgid "the server refused it"
 msgstr "der Server hat abgelehnt"
 
-#: ../src/models/SigmoApi.cpp:255
+#: ../src/models/SigmoApi.cpp:279
 #, kde-format
 msgctxt "@info command failed"
 msgid "not available in this version"
 msgstr "in dieser Version nicht verfügbar"
 
-#: ../src/models/SigmoApi.cpp:261
+#: ../src/models/SigmoApi.cpp:285
 #, kde-format
 msgctxt "@info failed action"
 msgid "Sending failed"
 msgstr "Senden fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:263
+#: ../src/models/SigmoApi.cpp:287
 #, kde-format
 msgctxt "@info failed action"
 msgid "Reaction failed"
 msgstr "Reaktion fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:265
+#: ../src/models/SigmoApi.cpp:289
 #, kde-format
 msgctxt "@info failed action"
 msgid "Editing failed"
 msgstr "Bearbeiten fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:267
+#: ../src/models/SigmoApi.cpp:291
 #, kde-format
 msgctxt "@info failed action"
 msgid "Deleting failed"
 msgstr "Löschen fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:269
+#: ../src/models/SigmoApi.cpp:293
 #, kde-format
 msgctxt "@info failed action"
 msgid "Download failed"
 msgstr "Download fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:271
+#: ../src/models/SigmoApi.cpp:295
 #, kde-format
 msgctxt "@info failed action"
 msgid "Changing the group failed"
 msgstr "Ändern der Gruppe fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:273
+#: ../src/models/SigmoApi.cpp:297
 #, kde-format
 msgctxt "@info failed action"
 msgid "Changing the chat failed"
 msgstr "Ändern des Chats fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:275
+#: ../src/models/SigmoApi.cpp:299
 #, kde-format
 msgctxt "@info failed action"
 msgid "Saving the profile failed"
 msgstr "Speichern des Profils fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:277
+#: ../src/models/SigmoApi.cpp:301
 #, kde-format
 msgctxt "@info failed action"
 msgid "Saving the setting failed"
 msgstr "Speichern der Einstellung fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:279
+#: ../src/models/SigmoApi.cpp:303
 #, kde-format
 msgctxt "@info failed action"
 msgid "Search failed"
 msgstr "Suche fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:281
+#: ../src/models/SigmoApi.cpp:305
 #, kde-format
 msgctxt "@info failed action"
 msgid "Linking failed"
 msgstr "Koppeln fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:283
+#: ../src/models/SigmoApi.cpp:307
 #, kde-format
 msgctxt "@info failed action"
 msgid "Registration failed"
 msgstr "Registrierung fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:285
+#: ../src/models/SigmoApi.cpp:309
 #, kde-format
 msgctxt "@info failed action"
 msgid "Action failed"
 msgstr "Aktion fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:286
+#: ../src/models/SigmoApi.cpp:310
 #, kde-format
 msgctxt "@info failed action: reason"
 msgid "%1: %2"
 msgstr "%1: %2"
 
-#: ../src/models/SigmoApi.cpp:864
+#: ../src/models/SigmoApi.cpp:888
 #, kde-format
 msgctxt "the user themself"
 msgid "You"
 msgstr "Du"
 
-#: ../src/models/SigmoApi.cpp:953 ../src/models/SigmoApi.cpp:974
+#: ../src/models/SigmoApi.cpp:977 ../src/models/SigmoApi.cpp:998
 #, kde-format
 msgid "Yesterday"
 msgstr "Gestern"
 
-#: ../src/models/SigmoApi.cpp:972
+#: ../src/models/SigmoApi.cpp:996
 #, kde-format
 msgid "Today"
 msgstr "Heute"
 
-#: ../src/models/SigmoApi.cpp:997
+#: ../src/models/SigmoApi.cpp:1021
 #, kde-format
 msgid "Muted"
 msgstr "Stumm"
 
-#: ../src/models/SigmoApi.cpp:1000
+#: ../src/models/SigmoApi.cpp:1024
 #, kde-format
 msgctxt "@info muted until <time>"
 msgid "Muted until %1"
 msgstr "Stumm bis %1"
 
-#: ../src/models/SigmoApi.cpp:1008
+#: ../src/models/SigmoApi.cpp:1032
 #, kde-format
 msgid "%1 week"
 msgid_plural "%1 weeks"
 msgstr[0] "%1 Woche"
 msgstr[1] "%1 Wochen"
 
-#: ../src/models/SigmoApi.cpp:1010
+#: ../src/models/SigmoApi.cpp:1034
 #, kde-format
 msgid "%1 day"
 msgid_plural "%1 days"
 msgstr[0] "%1 Tag"
 msgstr[1] "%1 Tage"
 
-#: ../src/models/SigmoApi.cpp:1012
+#: ../src/models/SigmoApi.cpp:1036
 #, kde-format
 msgid "%1 hour"
 msgid_plural "%1 hours"
 msgstr[0] "%1 Stunde"
 msgstr[1] "%1 Stunden"
 
-#: ../src/models/SigmoApi.cpp:1014
+#: ../src/models/SigmoApi.cpp:1038
 #, kde-format
 msgid "%1 minute"
 msgid_plural "%1 minutes"
 msgstr[0] "%1 Minute"
 msgstr[1] "%1 Minuten"
 
-#: ../src/models/SigmoApi.cpp:1015
+#: ../src/models/SigmoApi.cpp:1039
 #, kde-format
 msgid "%1 second"
 msgid_plural "%1 seconds"
@@ -3112,7 +3141,9 @@ msgstr "%1 von %2"
 #: ../src/platform/Notifier.cpp:294
 #, kde-format
 msgid "Sigmo cannot take calls yet. Answer on your phone or another device."
-msgstr "Sigmo kann noch keine Anrufe annehmen. Nimm ihn auf deinem Telefon oder einem anderen Gerät an."
+msgstr ""
+"Sigmo kann noch keine Anrufe annehmen. Nimm ihn auf deinem Telefon oder "
+"einem anderen Gerät an."
 
 #: ../src/platform/Notifier.cpp:313
 #, kde-format

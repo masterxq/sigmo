@@ -25,10 +25,11 @@ Kirigami.Page {
             : page.state === "keyFailed" ? i18nc("@title", "Wallet not available")
             : page.state === "databaseFailed" ? i18nc("@title", "Messages cannot be opened")
             : i18nc("@title", "Sigmo could not start")
+        // coreError is a readable sentence; coreErrorDetail the technical rest (may be English), shown small below.
         explanation: page.state === "starting" ? ""
-            : page.state === "keyFailed" ? i18n("Sigmo could not get the key for your messages from the wallet. The wallet may be locked, or the request was cancelled or not answered. Your messages are not affected.\n\nUnlock the wallet and try again.\n\nDetails: %1", Sigmo.coreError)
-            : page.state === "databaseFailed" ? i18n("Sigmo could not open its data: %1\n\nYou can start over. The old data is kept as a backup and is not deleted. Afterwards this device has to be linked or registered again.", Sigmo.coreError)
-            : i18n("Details: %1", Sigmo.coreError)
+            : page.state === "keyFailed" ? i18n("Sigmo could not get the key for your messages from the wallet. The wallet may be locked, or the request was cancelled or not answered. Your messages are not affected.\n\n%1\n\nUnlock the wallet and try again.", Sigmo.coreError)
+            : page.state === "databaseFailed" ? i18n("%1\n\nYou can start over. The old data is kept as a backup and is not deleted. Afterwards this device has to be linked or registered again.", Sigmo.coreError)
+            : Sigmo.coreError
         helpfulAction: Kirigami.Action {
             enabled: page.state === "keyFailed" || page.state === "startFailed"
             icon.name: "view-refresh"
@@ -40,6 +41,15 @@ Kirigami.Page {
             Layout.alignment: Qt.AlignHCenter
             visible: page.state === "starting"
             running: visible
+        }
+        QQC2.Label {
+            Layout.fillWidth: true
+            visible: page.state !== "starting" && text.length > 0
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            font.pointSize: Style.smallPt
+            color: Kirigami.Theme.disabledTextColor
+            text: Sigmo.coreErrorDetail
         }
         QQC2.Button {
             Layout.alignment: Qt.AlignHCenter
