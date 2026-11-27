@@ -16,7 +16,7 @@ use libsignal_service::{
     configuration::{ServiceConfiguration, SignalServers},
     content::{Content, ContentBody, Metadata},
     encrypt_device_name,
-    groups_v2::{decrypt_group, GroupsManager, InMemoryCredentialsCache},
+    groups_v2::{decrypt_group, CredentialsCache, CredentialsCacheError, GroupsManager},
     messagepipe::{Incoming, ServiceCredentials},
     prelude::{phonenumber::PhoneNumber, MessageSenderError, ProtobufMessage, Uuid},
     profile_cipher::ProfileCipher,
@@ -45,6 +45,7 @@ use libsignal_service::{
         SignalWebSocket,
     },
     zkgroup::{
+        auth::AuthCredentialWithPniResponse,
         groups::{GroupMasterKey, GroupSecretParams},
         profiles::ProfileKey,
         GroupMasterKeyBytes,
@@ -90,8 +91,47 @@ pub struct Registered {
     pub(crate) unidentified_websocket: Arc<Mutex<Option<SignalWebSocket<websocket::Unidentified>>>>,
     pub(crate) unidentified_sender_certificate: Arc<Mutex<Option<SenderCertificate>>>,
     pub(crate) link_preview_client: OnceLock<reqwest::Client>,
+    // Sigmo: group credentials shared by all groups managers of this account.
+    pub(crate) groups_credentials: Arc<std::sync::Mutex<GroupCredentials>>,
 
     pub(crate) data: Arc<RegistrationData>,
+}
+
+type GroupCredentials = std::collections::HashMap<u64, AuthCredentialWithPniResponse>;
+
+/// Sigmo: credentials cache of a groups manager backed by the account-wide cache. Group credentials are valid
+/// for a week, so groups managers created per operation do not fetch them again each time.
+pub struct SharedCredentialsCache {
+    shared: Arc<std::sync::Mutex<GroupCredentials>>,
+    local: GroupCredentials,
+}
+
+impl SharedCredentialsCache {
+    fn new(shared: Arc<std::sync::Mutex<GroupCredentials>>) -> Self {
+        let local = shared.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Self { shared, local }
+    }
+}
+
+impl CredentialsCache for SharedCredentialsCache {
+    fn clear(&mut self) -> Result<(), CredentialsCacheError> {
+        self.local.clear();
+        self.shared.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        Ok(())
+    }
+
+    fn get(
+        &self,
+        key: &u64,
+    ) -> Result<Option<&AuthCredentialWithPniResponse>, CredentialsCacheError> {
+        Ok(self.local.get(key))
+    }
+
+    fn write(&mut self, map: GroupCredentials) -> Result<(), CredentialsCacheError> {
+        *self.shared.lock().unwrap_or_else(|p| p.into_inner()) = map.clone();
+        self.local = map;
+        Ok(())
+    }
 }
 
 impl fmt::Debug for Registered {
@@ -109,6 +149,7 @@ impl Registered {
             unidentified_websocket: Default::default(),
             unidentified_sender_certificate: Default::default(),
             link_preview_client: Default::default(),
+            groups_credentials: Default::default(),
             data: Arc::new(data),
         }
     }
@@ -568,13 +609,15 @@ impl<S: Store> Manager<S, Registered> {
         Ok(Some(avatar))
     }
 
-    async fn groups_manager(
+    /// Sigmo: public, over the cached unidentified websocket and the account-wide credentials cache.
+    pub async fn groups_manager(
         &self,
-    ) -> Result<GroupsManager<InMemoryCredentialsCache>, Error<S::Error>> {
+    ) -> Result<GroupsManager<SharedCredentialsCache>, Error<S::Error>> {
         let service_configuration = self.state.service_configuration();
         let server_public_params = service_configuration.zkgroup_server_public_params;
 
-        let groups_credentials_cache = InMemoryCredentialsCache::default();
+        let groups_credentials_cache =
+            SharedCredentialsCache::new(self.state.groups_credentials.clone());
         let groups_manager = GroupsManager::new(
             self.state.data.service_ids.clone(),
             self.identified_push_service(),
@@ -626,7 +669,7 @@ impl<S: Store> Manager<S, Registered> {
             message_receiver: MessageReceiver,
             service_cipher_aci: ServiceCipher<AciStore>,
             service_cipher_pni: ServiceCipher<PniStore>,
-            groups_manager: GroupsManager<InMemoryCredentialsCache>,
+            groups_manager: GroupsManager<SharedCredentialsCache>,
             service_ids: ServiceIds,
             message_sender: MessageSender<AciStore>,
             account_entropy_pool: Option<AccountEntropyPool>,
@@ -1924,7 +1967,7 @@ pub struct StorageSync {
 async fn sync_storage_service<S: Store>(
     store: &S,
     push_service: PushService,
-    groups_manager: &mut GroupsManager<InMemoryCredentialsCache>,
+    groups_manager: &mut GroupsManager<SharedCredentialsCache>,
 ) -> Result<StorageSync, Error<S::Error>> {
     use manifest_record::identifier::Type;
     const READ_CHUNK: usize = 100;
@@ -1974,7 +2017,7 @@ async fn sync_storage_service<S: Store>(
 /// Incoming messages keep known groups current, so only unknown ones are fetched. True when one was saved.
 async fn save_unknown_group<S: Store>(
     store: &S,
-    groups_manager: &mut GroupsManager<InMemoryCredentialsCache>,
+    groups_manager: &mut GroupsManager<SharedCredentialsCache>,
     master_key_bytes: &[u8],
 ) -> Result<bool, Error<S::Error>> {
     let master_key: GroupMasterKeyBytes = master_key_bytes.try_into()?;
@@ -2002,7 +2045,7 @@ async fn save_unknown_group<S: Store>(
 
 async fn upsert_group<S: Store>(
     store: &S,
-    groups_manager: &mut GroupsManager<InMemoryCredentialsCache>,
+    groups_manager: &mut GroupsManager<SharedCredentialsCache>,
     master_key_bytes: &[u8],
     revision: &u32,
 ) -> Result<Option<Group>, Error<S::Error>> {
