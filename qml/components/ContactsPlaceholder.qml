@@ -11,7 +11,7 @@ Kirigami.PlaceholderMessage {
     property bool searching: false
     // Contacts left out because nothing identifies them (no name, number or username).
     property int hiddenCount: 0
-    readonly property var sync: Sigmo.initialSync && Sigmo.initialSync.contacts ? Sigmo.initialSync.contacts : ({})
+    readonly property var sync: Sigmo.initialSync.contacts || ({})
     readonly property bool syncing: sync.state === "requested" || sync.state === "running"
 
     icon.name: searching ? "search" : "im-user"

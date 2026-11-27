@@ -111,7 +111,7 @@ Kirigami.ScrollablePage {
             width: parent.width - Kirigami.Units.gridUnit * 4
             visible: list.count === 0
             searching: searchField.text.length > 0
-            hiddenCount: contacts.hiddenCount !== undefined ? contacts.hiddenCount : 0
+            hiddenCount: contacts.hiddenCount
         }
     }
 

@@ -48,6 +48,7 @@ qt_add_qml_module(sigmo_qml
         pages/RegisterPage.qml
         pages/SafetyNumberPage.qml
         pages/SettingsPage.qml
+        pages/StartPage.qml
         pages/WelcomePage.qml
     RESOURCES
         ${CMAKE_SOURCE_DIR}/data/icons/org.sigmo.Sigmo.svg

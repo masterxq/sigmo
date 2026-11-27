@@ -7,18 +7,29 @@ import org.kde.prison as Prison
 import org.sigmo.models
 import org.sigmo.ui
 
-// Link as secondary device: choose a name, then show the provisioning QR code for the phone to scan.
+// Link as secondary device: choose a name, then show the provisioning QR code for the phone to scan. Leaving the
+// page cancels a linking that is still waiting.
 Kirigami.ScrollablePage {
     id: page
 
     property bool started: false
+    readonly property bool linking: Sigmo.accountState === "linking"
+    readonly property bool codeShown: linking && Sigmo.provisioningUrl.length > 0
 
     title: i18nc("@title", "Link to your phone")
 
     function start() {
         started = true;
-        Sigmo.linkSecondary(nameField.text.trim() || nameField.placeholderText);
+        linkCommand.run(Sigmo.linkSecondary(nameField.text.trim() || nameField.placeholderText));
     }
+
+    // The outcome arrives as account state (linked) or Sigmo.linkError; nothing to show twice.
+    PendingCommand {
+        id: linkCommand
+        handlesErrors: true
+    }
+
+    Component.onDestruction: if (Sigmo.accountState === "linking") Sigmo.cancelLinking()
 
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
@@ -67,7 +78,7 @@ Kirigami.ScrollablePage {
                 Prison.Barcode {
                     anchors.fill: parent
                     anchors.margins: Kirigami.Units.largeSpacing
-                    visible: Sigmo.provisioningUrl.length > 0
+                    visible: page.codeShown
                     barcodeType: Prison.Barcode.QRCode
                     content: Sigmo.provisioningUrl
                     foregroundColor: "black"
@@ -75,7 +86,16 @@ Kirigami.ScrollablePage {
                 }
                 QQC2.BusyIndicator {
                     anchors.centerIn: parent
-                    running: Sigmo.provisioningUrl.length === 0
+                    running: page.linking && !page.codeShown
+                }
+                Kirigami.Icon {
+                    anchors.centerIn: parent
+                    visible: !page.linking
+                    source: "view-barcode-qr"
+                    implicitWidth: Kirigami.Units.iconSizes.huge
+                    implicitHeight: implicitWidth
+                    color: "#bbbbbb"
+                    isMask: true
                 }
             }
             Kirigami.Heading {
@@ -91,19 +111,38 @@ Kirigami.ScrollablePage {
                 Layout.alignment: Qt.AlignHCenter
                 wrapMode: Text.Wrap
                 textFormat: Text.StyledText
-                text: i18n("On your phone, open Signal, tap your profile picture, then <b>Linked devices</b> and <b>Link a new device</b>. Your messages will appear here after linking.")
+                text: i18n("On your phone, open Signal, tap your profile picture, then <b>Linked devices</b> and <b>Link a new device</b>.")
+            }
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                Layout.alignment: Qt.AlignHCenter
+                visible: !page.linking && Sigmo.linkError.length > 0
+                type: Kirigami.MessageType.Error
+                text: Sigmo.linkError
             }
             RowLayout {
                 Layout.alignment: Qt.AlignHCenter
+                visible: page.linking
                 QQC2.BusyIndicator {
-                    running: Sigmo.provisioningUrl.length > 0
+                    running: page.linking
                     implicitWidth: Kirigami.Units.iconSizes.medium
                     implicitHeight: implicitWidth
                 }
                 QQC2.Label {
-                    text: Sigmo.accountState === "linking" ? i18n("Waiting for your phone…") : i18n("Preparing…")
+                    text: page.codeShown ? i18n("Waiting for your phone…") : i18n("Preparing…")
                     color: Kirigami.Theme.disabledTextColor
                 }
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                Layout.alignment: Qt.AlignHCenter
+                visible: page.codeShown
+                wrapMode: Text.Wrap
+                font.pointSize: Style.smallPt
+                color: Kirigami.Theme.disabledTextColor
+                text: i18n("After linking, Sigmo receives your contacts, groups and new messages. Messages from before linking stay on your phone.")
             }
             QQC2.Button {
                 Layout.alignment: Qt.AlignHCenter

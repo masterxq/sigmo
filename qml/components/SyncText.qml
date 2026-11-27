@@ -29,13 +29,13 @@ QtObject {
             offline: i18nc("connection", "Offline")
         })[Sigmo.connectionState] || Sigmo.connectionState;
         const lines = [Sigmo.connectionError ? i18nc("connection", "%1: %2", state, Sigmo.connectionError) : state];
-        if ((Sigmo.lastSync || 0) > 0)
+        if (Sigmo.lastSync > 0)
             lines.push(i18nc("connection", "Last fetched %1", Sigmo.formatDateTime(Sigmo.lastSync)));
-        if ((Sigmo.retryAt || 0) > 0)
+        if (Sigmo.retryAt > 0)
             lines.push(i18nc("connection", "Next try %1", Sigmo.formatDateTime(Sigmo.retryAt)));
-        else if ((Sigmo.nextSync || 0) > 0)
+        else if (Sigmo.nextSync > 0)
             lines.push(i18nc("connection", "Next check %1", Sigmo.formatDateTime(Sigmo.nextSync)));
-        if (Sigmo.fetchNow && !Sigmo.syncing)
+        if (!Sigmo.syncing)
             lines.push(i18nc("connection", "Tap to fetch now."));
         return lines.join("\n");
     }

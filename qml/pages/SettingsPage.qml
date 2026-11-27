@@ -15,7 +15,7 @@ FormCard.FormCardPage {
     id: page
 
     readonly property QtObject s: Sigmo.settings
-    readonly property var storage: Sigmo.storageUsage ? Sigmo.storageUsage() : ({})
+    readonly property var storage: Sigmo.storageUsage()
 
     title: i18nc("@title", "Settings")
 
@@ -73,7 +73,7 @@ FormCard.FormCardPage {
             ]
             delegate: FormCard.FormButtonDelegate {
                 required property var modelData
-                readonly property var entry: Sigmo.initialSync && Sigmo.initialSync[modelData.what] ? Sigmo.initialSync[modelData.what] : ({})
+                readonly property var entry: Sigmo.initialSync[modelData.what] || ({})
                 readonly property bool running: entry.state === "requested" || entry.state === "running"
                 icon.name: entry.state === "failed" ? "dialog-warning" : entry.state === "done" ? "checkmark" : "view-refresh"
                 text: modelData.text
@@ -133,7 +133,7 @@ FormCard.FormCardPage {
             icon.name: "view-refresh"
             text: i18nc("@label", "Status")
             description: SyncText.connection()
-            enabled: !!Sigmo.fetchNow && !Sigmo.syncing
+            enabled: !Sigmo.syncing
             onClicked: Sigmo.fetchNow()
         }
     }

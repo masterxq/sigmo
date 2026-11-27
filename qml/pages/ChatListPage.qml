@@ -166,7 +166,7 @@ Kirigami.Page {
         id: threadSheet
         objectName: "threadSheet"
         property var thread: ({})
-        title: thread.kind === "self" ? i18n("Note to Self") : (thread.title || "")
+        title: thread.title || ""
         actions: [
             Kirigami.Action {
                 icon.name: "mail-mark-read"
@@ -247,7 +247,7 @@ Kirigami.Page {
                         : i18n("Offline. Messages will be sent when the connection is back.")
                 }
                 QQC2.ToolButton {
-                    visible: connBanner.state === "offline" && !!Sigmo.fetchNow
+                    visible: connBanner.state === "offline"
                     implicitWidth: Style.touchTarget
                     implicitHeight: Style.touchTarget
                     icon.name: "view-refresh"
@@ -261,7 +261,7 @@ Kirigami.Page {
         // First sync of a linked device: what comes from the phone, and that old messages do not.
         Kirigami.InlineMessage {
             id: syncBanner
-            readonly property var sync: Sigmo.initialSync || ({})
+            readonly property var sync: Sigmo.initialSync
             readonly property var kinds: ["contacts", "groups", "blocked", "config"]
             readonly property var failed: kinds.filter(k => sync[k] && sync[k].state === "failed")
             readonly property bool running: kinds.some(k => sync[k] && (sync[k].state === "requested" || sync[k].state === "running"))
@@ -369,13 +369,12 @@ Kirigami.Page {
                 required property string threadId
                 required property string title
                 required property string avatar
-                required property string kind
                 required property int unread
                 required property bool muted
                 width: ListView.view.width
                 height: Math.round(Kirigami.Units.gridUnit * 3.4)
                 Accessible.name: title
-                QQC2.ToolTip.text: kind === "self" ? i18n("Note to Self") : title
+                QQC2.ToolTip.text: title
                 QQC2.ToolTip.visible: hovered
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 onClicked: applicationWindow().openThread(threadId)

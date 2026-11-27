@@ -15,7 +15,7 @@ Kirigami.Page {
     readonly property var win: applicationWindow()
     readonly property bool isGroup: threadId.startsWith("g:")
     readonly property bool isSelf: thread.kind === "self"
-    readonly property string displayTitle: isSelf ? i18n("Note to Self") : (thread.title || "")
+    readonly property string displayTitle: thread.title || ""
     readonly property bool canWrite: !thread.blocked && !thread.left
     // Message the menu is open for (model row data).
     property var menuMessage: null

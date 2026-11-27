@@ -16,7 +16,7 @@ QtObject {
 
     function run(id) {
         commandId = id;
-        if (handlesErrors && Sigmo.claim)
+        if (handlesErrors)
             Sigmo.claim(id);
     }
 
@@ -29,7 +29,7 @@ QtObject {
             if (ok)
                 root.succeeded(data);
             else
-                root.failed(error, Sigmo.errorText ? Sigmo.errorText("", error) : error);
+                root.failed(error, Sigmo.errorText("", error));
         }
     }
 }

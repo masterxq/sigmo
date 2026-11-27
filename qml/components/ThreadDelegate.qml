@@ -26,7 +26,6 @@ QQC2.ItemDelegate {
     required property bool hasLeft
 
     property bool current: false
-    readonly property string displayTitle: kind === "self" ? i18n("Note to Self") : title
 
     signal longPressed()
 
@@ -58,7 +57,7 @@ QQC2.ItemDelegate {
         ThreadAvatar {
             key: root.threadId
             path: root.avatar
-            name: root.displayTitle
+            name: root.title
             Layout.preferredWidth: Math.round(Kirigami.Units.gridUnit * 2.8)
             Layout.preferredHeight: Layout.preferredWidth
         }
@@ -72,7 +71,7 @@ QQC2.ItemDelegate {
                 spacing: Kirigami.Units.smallSpacing
                 QQC2.Label {
                     Layout.fillWidth: true
-                    text: root.displayTitle
+                    text: root.title
                     font.weight: root.unread > 0 ? Font.Bold : Font.DemiBold
                     elide: Text.ElideRight
                     maximumLineCount: 1

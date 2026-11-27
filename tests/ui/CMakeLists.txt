@@ -35,3 +35,7 @@ target_link_libraries(tst_touch PRIVATE
     Qt6::Quick Qt6::QuickControls2 Qt6::Test KF6::I18n KF6::I18nQml)
 add_test(NAME ui-touch COMMAND tst_touch)
 set_tests_properties(ui-touch PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_MOBILE=1" TIMEOUT 120)
+
+# The onboarding pages (welcome, registration, linking) without an account.
+add_test(NAME ui-smoke-onboarding COMMAND sigmo-ui-preview --check --unregistered)
+set_tests_properties(ui-smoke-onboarding PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_MOBILE=1" TIMEOUT 120)

@@ -241,10 +241,15 @@ int main(int argc, char **argv)
                 arg = threadByTitle(arg);
             if (name == QLatin1String("captcha"))
                 core.simulateSendCaptcha();
+            // The start page states; every other state runs with a started core.
             if (name == QLatin1String("dberror"))
                 SigmoModels::api()->setCoreState(QStringLiteral("databaseFailed"), QStringLiteral("wrong_key: file is not a database"));
-            if (name == QLatin1String("keyerror"))
+            else if (name == QLatin1String("keyerror"))
                 SigmoModels::api()->setCoreState(QStringLiteral("keyFailed"), QStringLiteral("The wallet did not answer."));
+            else if (name == QLatin1String("starting"))
+                SigmoModels::api()->setCoreState(QStringLiteral("starting"));
+            else if (SigmoModels::api()->coreState() != QLatin1String("running"))
+                SigmoModels::api()->setCoreState(QStringLiteral("running"));
             if (name == QLatin1String("typing")) {
                 core.simulateTyping(arg);
                 QMetaObject::invokeMethod(window, "preview", Q_ARG(QVariant, QStringLiteral("chat")), Q_ARG(QVariant, arg));

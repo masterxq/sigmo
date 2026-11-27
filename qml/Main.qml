@@ -52,19 +52,26 @@ Kirigami.ApplicationWindow {
     onActiveChanged: Sigmo.windowActive = active && visible
     onVisibleChanged: Sigmo.windowActive = active && visible
 
+    // What the stack shows at its root: "start" (core not running), "chats" or "onboarding".
+    property string shownRoot
+    function wantedRoot() {
+        if (Sigmo.coreState !== "running")
+            return "start";
+        return Sigmo.registered ? "chats" : "onboarding";
+    }
+
     Connections {
         target: Sigmo
-        // Compare against what the stack shows, not against a property bound to Sigmo.registered: such a
-        // binding may already be updated when this handler runs, and the change would be missed.
+        // Compare against what the stack shows, not against a property bound to the account: such a binding may
+        // already be updated when this handler runs, and the change would be missed.
         function onAccountChanged() {
-            if ((root.chatListPage !== null) !== Sigmo.registered)
-                root.resetStack();
+            root.updateRoot();
         }
-        function onOpenThreadRequested(thread) {
-            if (!root.visible)
-                root.show();
-            root.requestActivate();
-            root.openThread(thread);
+        function onCoreStateChanged() {
+            root.updateRoot();
+        }
+        function onCommandFailed(id, cmd, error, text) {
+            root.showPassiveNotification(text, "long");
         }
         // Calls are not supported; a short hint instead of a dialog that interrupts whatever the user does.
         function onCallIncoming(thread, video) {
@@ -72,21 +79,7 @@ Kirigami.ApplicationWindow {
                                               Sigmo.thread(thread).title || ""), "long");
         }
         function onErrorOccurred(scope, message) {
-            // Database and wallet errors get their own dialogs (Sigmo.databaseError, Sigmo.keyError).
-            if (scope !== "database" && scope !== "keychain")
-                root.showPassiveNotification(message, "long");
-        }
-        function onKeyErrorChanged() {
-            if (Sigmo.keyError.length > 0)
-                keyDialog.open();
-            else
-                keyDialog.close();
-        }
-        function onDatabaseErrorChanged() {
-            if (Sigmo.databaseError.length > 0)
-                databaseDialog.open();
-            else
-                databaseDialog.close();
+            root.showPassiveNotification(message, "long");
         }
         function onSendCaptchaChanged() {
             if (Sigmo.sendCaptchaToken.length > 0)
@@ -103,10 +96,6 @@ Kirigami.ApplicationWindow {
     }
     Component.onCompleted: {
         resetStack();
-        if (Sigmo.databaseError.length > 0)
-            databaseDialog.open();
-        if (Sigmo.keyError.length > 0)
-            keyDialog.open();
         if (Sigmo.sendCaptchaToken.length > 0)
             openCaptchaDialog();
     }
@@ -116,45 +105,6 @@ Kirigami.ApplicationWindow {
         captchaDialog.busy = false;
         captchaField.text = "";
         captchaDialog.open();
-    }
-
-    // The message database could not be opened; offer to start over (old data is kept by the app).
-    Kirigami.PromptDialog {
-        id: databaseDialog
-        title: i18nc("@title:dialog", "Messages cannot be opened")
-        subtitle: i18n("Sigmo could not open its data: %1\n\nYou can start over. The old data is kept as a backup and is not deleted. Afterwards this device has to be linked or registered again.",
-                       Sigmo.databaseError)
-        standardButtons: Kirigami.Dialog.Cancel
-        customFooterActions: [
-            Kirigami.Action {
-                text: i18nc("@action:button", "Start over")
-                icon.name: "edit-reset"
-                onTriggered: {
-                    databaseDialog.close();
-                    Sigmo.requestDataReset();
-                }
-            }
-        ]
-    }
-
-    // The key of the message database could not be read from the wallet (locked, prompt cancelled or not
-    // answered). The data is intact; only trying again is offered, never starting over.
-    Kirigami.PromptDialog {
-        id: keyDialog
-        title: i18nc("@title:dialog", "Wallet not available")
-        subtitle: i18n("Sigmo could not get the key for your messages from the wallet. The wallet may be locked, or the request was cancelled or not answered. Your messages are not affected.\n\nUnlock the wallet and try again.\n\nDetails: %1",
-                       Sigmo.keyError)
-        standardButtons: Kirigami.Dialog.Cancel
-        customFooterActions: [
-            Kirigami.Action {
-                text: i18nc("@action:button", "Try Again")
-                icon.name: "view-refresh"
-                onTriggered: {
-                    keyDialog.close();
-                    Sigmo.retryKey();
-                }
-            }
-        ]
     }
 
     // Signal asks for a captcha before it accepts more messages.
@@ -253,17 +203,31 @@ Kirigami.ApplicationWindow {
         ownedLayers = alive;
     }
 
+    function updateRoot() {
+        if (wantedRoot() !== shownRoot)
+            resetStack();
+    }
+
     function resetStack() {
         pageStack.layers.clear();
         pageStack.clear();
         chatPage = null;
+        chatListPage = null;
         Sigmo.activeThread = "";
         listMode = "full";
-        if (Sigmo.registered) {
+        shownRoot = wantedRoot();
+        switch (shownRoot) {
+        case "start":
+            pushPage("pages/StartPage.qml");
+            break;
+        case "chats":
             chatListPage = pushPage("pages/ChatListPage.qml");
-        } else {
-            chatListPage = null;
+            break;
+        default:
             pushPage("pages/WelcomePage.qml");
+            // A linking that still runs (the window was closed meanwhile) shows its QR code again.
+            if (Sigmo.accountState === "linking")
+                pushPage("pages/LinkDevicePage.qml", { started: true });
         }
     }
 
@@ -352,8 +316,6 @@ Kirigami.ApplicationWindow {
         if (chatPage)
             chatPage.closePopups();
         captchaDialog.close();
-        databaseDialog.close();
-        keyDialog.close();
         pageStack.layers.clear();
         if (!Sigmo.registered)
             resetStack();
@@ -416,18 +378,19 @@ Kirigami.ApplicationWindow {
         case "captcha":
             openCaptchaDialog();
             return true;
-        case "dberror":
-            databaseDialog.open();
-            return true;
-        case "keyerror":
-            keyDialog.open();
-            return true;
         case "incoming-call":
             Sigmo.callIncoming(arg, false);
             return true;
+        case "starting":
+        case "dberror":
+        case "keyerror":
+            return shownRoot === "start";
         case "welcome":
         case "register":
         case "link":
+            // From the welcome page, also when a linking page of an earlier state is still open.
+            while (pageStack.depth > 1)
+                pageStack.pop();
             if (pageStack.currentItem && pageStack.currentItem.previewStep)
                 return pageStack.currentItem.previewStep(state, arg);
             return false;
