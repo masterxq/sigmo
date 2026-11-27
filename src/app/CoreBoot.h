@@ -33,7 +33,7 @@ public:
         std::function<bool()> shutdown;
     };
 
-    CoreBoot(const QString &dataDir, bool useKeychain, Core core, QObject *parent = nullptr);
+    CoreBoot(const QString &dataDir, bool useSecretService, Core core, QObject *parent = nullptr);
     ~CoreBoot() override;
 
     State state() const;
@@ -69,7 +69,7 @@ private:
     QString backupPath() const;
 
     QString m_dataDir;
-    bool m_useKeychain;
+    bool m_useSecretService;
     Core m_core;
     State m_state = State::Idle;
     QString m_error;

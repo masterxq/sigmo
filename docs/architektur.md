@@ -116,7 +116,7 @@ mit den QML-Modellen (`setUpModels`, ohne Tray, Benachrichtigungen und D-Bus). A
   Nicht über die veraltete KWallet-D-Bus-Schnittstelle. Ist der Dienst beim Start (noch) nicht auf dem Bus, startet
   Sigmo einmal ksecretd über `org.kde.secretservicecompat` (ksecretd hat keine Aktivierungsdatei für
   `org.freedesktop.secrets`) und versucht es 5 s lang erneut. Gibt es danach keinen Secret Service (oder mit
-  `--no-keychain`), liegt der Schlüssel in `database.key` (0600) im Datenordner; das schützt weniger als der
+  `--no-wallet`), liegt der Schlüssel in `database.key` (0600) im Datenordner; das schützt weniger als der
   Passwortspeicher. Für vorhandene Datenbanken wird nie ein neuer Schlüssel erzeugt.
 - Anhänge liegen derzeit entschlüsselt (0600) unter `attachments/`, Vorschaubilder klein vorberechnet. Offen:
   verschlüsselter Cache (Entscheidung steht aus).

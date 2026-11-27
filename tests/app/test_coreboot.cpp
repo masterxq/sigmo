@@ -90,7 +90,7 @@ private Q_SLOTS:
     }
 #endif
 
-    // Existing databases never get a new key: not with --no-keychain, not by falling back to a key file.
+    // Existing databases never get a new key: not with --no-wallet, not by falling back to a key file.
     void noNewKeyForExistingDatabases_data()
     {
         QTest::addColumn<QString>("database");
@@ -109,7 +109,7 @@ private Q_SLOTS:
         Failures key(&boot, CoreBoot::State::KeyFailed);
         boot.start();
         QTRY_COMPARE(key.count(), 1);
-        QVERIFY2(key.first().first().toString().contains(u"--no-keychain"_s), qPrintable(key.first().first().toString()));
+        QVERIFY2(key.first().first().toString().contains(u"--no-wallet"_s), qPrintable(key.first().first().toString()));
         QVERIFY(!QFile::exists(dir + u"/database.key"_s));
         QVERIFY(core.keys.isEmpty());
     }

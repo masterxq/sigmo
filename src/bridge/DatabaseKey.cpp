@@ -93,9 +93,9 @@ DatabaseKey::~DatabaseKey()
     }
 }
 
-void DatabaseKey::setUseKeychain(bool use)
+void DatabaseKey::setUseSecretService(bool use)
 {
-    m_useKeychain = use;
+    m_useSecretService = use;
 }
 
 QString DatabaseKey::keyFilePath() const
@@ -143,8 +143,8 @@ void DatabaseKey::load()
         Q_EMIT ready(key);
         return;
     }
-    if (!m_useKeychain) {
-        if (refuseNewKey(i18n("The messages on this device are protected by a key in the wallet. Start Sigmo without --no-keychain."))) {
+    if (!m_useSecretService) {
+        if (refuseNewKey(i18n("The messages on this device are protected by a key in the wallet. Start Sigmo without --no-wallet."))) {
             return;
         }
         fallbackToFile();

@@ -128,7 +128,7 @@ int main(int argc, char *argv[])
     about.setupCommandLine(&parser);
     parser.addOption({u"background"_s, i18n("Start without a window and keep running in the background.")});
     parser.addOption({{u"demo"_s, u"mock"_s}, i18n("Show sample data instead of a Signal account; nothing is stored.")});
-    parser.addOption({u"no-keychain"_s, i18n("Keep the database key in a file instead of the wallet.")});
+    parser.addOption({{u"no-wallet"_s, u"no-keychain"_s}, i18n("Keep the database key in a file instead of the wallet.")});
     parser.addOption({u"data-dir"_s, i18n("Directory for account data and databases."), u"dir"_s});
     parser.addPositionalArgument(u"urls"_s, i18n("sgnl:// or signalcaptcha:// links to open."), u"[urls...]"_s);
     parser.process(qapp);
@@ -237,10 +237,10 @@ int main(int argc, char *argv[])
             // Not AppDataLocation: that follows the application name.
             dataDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + u"/sigmo"_s;
         }
-        const bool useKeychain = !parser.isSet(u"no-keychain"_s);
+        const bool useSecretService = !parser.isSet(u"no-wallet"_s);
 
         auto *boot = new CoreBoot(dataDir,
-                                  useKeychain,
+                                  useSecretService,
                                   {[rustCore](const QString &dir, const QString &key) {
                                        return rustCore->start(dir, key);
                                    },

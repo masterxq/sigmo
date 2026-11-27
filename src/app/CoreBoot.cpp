@@ -18,10 +18,10 @@
 
 using namespace Qt::StringLiterals;
 
-CoreBoot::CoreBoot(const QString &dataDir, bool useKeychain, Core core, QObject *parent)
+CoreBoot::CoreBoot(const QString &dataDir, bool useSecretService, Core core, QObject *parent)
     : QObject(parent)
     , m_dataDir(dataDir)
-    , m_useKeychain(useKeychain)
+    , m_useSecretService(useSecretService)
     , m_core(std::move(core))
 {
 }
@@ -94,7 +94,7 @@ void CoreBoot::loadKey()
         m_key->deleteLater();
     }
     m_key = new DatabaseKey(m_dataDir, this);
-    m_key->setUseKeychain(m_useKeychain);
+    m_key->setUseSecretService(m_useSecretService);
     connect(m_key, &DatabaseKey::ready, this, &CoreBoot::onKey);
     connect(m_key, &DatabaseKey::failed, this, &CoreBoot::onKeyFailed);
     m_key->load();

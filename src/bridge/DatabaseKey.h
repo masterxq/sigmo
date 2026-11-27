@@ -18,7 +18,7 @@ public:
     ~DatabaseKey() override;
 
     // Skip the Secret Service and keep the key in a file (development, systems without a wallet).
-    void setUseKeychain(bool use);
+    void setUseSecretService(bool use);
 
     // Starts the lookup; emits ready() or failed() exactly once. failed() also follows when the Secret Service does
     // not answer within the timeout (e.g. a wallet password prompt nobody answers).
@@ -46,7 +46,7 @@ private:
     void finish();
 
     QString m_dataDir;
-    bool m_useKeychain = true;
+    bool m_useSecretService = true;
     bool m_done = false;
     bool m_startTried = false;
     int m_retries = 0;
