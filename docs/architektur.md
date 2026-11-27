@@ -58,9 +58,13 @@ liegt in C++ und steuert den Kern über wenige Befehle. Damit bleibt der Kern oh
   (SQLCipher, `presage.db`).
 - Timeline (Threads, Nachrichten, Reaktionen, Bearbeitungsstände, Zitate, Löschmarken, Zustellstatus, Anhänge,
   Entwürfe, Ungelesen-Zähler) in einer eigenen SQLCipher-Datenbank `sigmo.db`, zugeschnitten auf seitenweises Laden.
-- Schlüssel der Datenbanken: 32 Zufallsbytes, im Secret Service (ksecretd/KWallet) abgelegt. Gibt es keinen
-  Secret Service (oder mit `--no-keychain`), liegt der Schlüssel in `database.key` (0600) im Datenordner; das schützt
-  weniger als der Passwortspeicher. Für vorhandene Datenbanken wird nie ein neuer Schlüssel erzeugt.
+- Schlüssel der Datenbanken: 32 Zufallsbytes, über libsecret im Secret Service (`org.freedesktop.secrets`: ksecretd,
+  gnome-keyring, oo7, KeePassXC) abgelegt, Schema `org.sigmo.Sigmo`, Attribut `entry=database-key`, Standardsammlung.
+  Nicht über die veraltete KWallet-D-Bus-Schnittstelle. Ist der Dienst beim Start (noch) nicht auf dem Bus, startet
+  Sigmo einmal ksecretd über `org.kde.secretservicecompat` (ksecretd hat keine Aktivierungsdatei für
+  `org.freedesktop.secrets`) und versucht es 5 s lang erneut. Gibt es danach keinen Secret Service (oder mit
+  `--no-keychain`), liegt der Schlüssel in `database.key` (0600) im Datenordner; das schützt weniger als der
+  Passwortspeicher. Für vorhandene Datenbanken wird nie ein neuer Schlüssel erzeugt.
 - Anhänge liegen derzeit entschlüsselt (0600) unter `attachments/`, Vorschaubilder klein vorberechnet. Offen:
   verschlüsselter Cache (Entscheidung steht aus).
 - Volltextsuche über eine FTS5-Trigrammtabelle in `sigmo.db`.

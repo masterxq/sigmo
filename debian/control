@@ -24,6 +24,7 @@ Build-Depends:
  libkf6windowsystem-dev (>= 6.10),
  libkirigami-dev (>= 6.10),
  libkunifiedpush-dev,
+ libsecret-1-dev,
  ninja-build,
  pkgconf,
  protobuf-compiler,
@@ -32,7 +33,6 @@ Build-Depends:
  qt6-base-dev (>= 6.8),
  qt6-declarative-dev (>= 6.8),
  qt6-svg-dev (>= 6.8),
- qtkeychain-qt6-dev,
  rustc (>= 1.94),
 Standards-Version: 4.7.2
 Homepage: https://github.com/masterxq/sigmo
@@ -62,7 +62,7 @@ Depends:
  ${shlibs:Depends},
 Recommends:
  ca-certificates,
- kwallet6 | gnome-keyring,
+ kwallet6 (>= 6.18) | gnome-keyring,
 Description: unofficial Signal messenger for Linux phones (Qt 6, Kirigami)
  Sigmo is an unofficial client for the Signal messenger, made for phones with
  Plasma Mobile. The interface is written with Qt 6 and Kirigami, the protocol
@@ -71,7 +71,7 @@ Description: unofficial Signal messenger for Linux phones (Qt 6, Kirigami)
  device.
  .
  Sigmo starts in the background at login and receives messages without an open
- window. The database key is kept in the Secret Service (KWallet or
- gnome-keyring).
+ window. The database key is kept in the Secret Service
+ (org.freedesktop.secrets: ksecretd, gnome-keyring or another provider).
  .
  Sigmo is not affiliated with Signal Messenger LLC.

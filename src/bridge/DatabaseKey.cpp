@@ -1,17 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "DatabaseKey.h"
 
+// GLib names a struct member "signals"; keep Qt's macro away from it.
+#pragma push_macro("signals")
+#undef signals
+#include <libsecret/secret.h>
+#pragma pop_macro("signals")
+
 #include <KLocalizedString>
+#include <QAbstractEventDispatcher>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusPendingCallWatcher>
 #include <QDir>
 #include <QFile>
 #include <QLoggingCategory>
+#include <QPointer>
 #include <QRandomGenerator>
 #include <QSaveFile>
 #include <QTimer>
-#include <qt6keychain/keychain.h>
 
 #include <cerrno>
 #include <cstring>
+#include <memory>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -19,11 +30,25 @@ Q_LOGGING_CATEGORY(lcKey, "sigmo.key")
 
 namespace
 {
-const QString kService = QStringLiteral("org.sigmo.Sigmo");
-const QString kEntry = QStringLiteral("database-key");
 const QString kKeyFile = QStringLiteral("database.key");
 // Databases the key protects; when one exists, a new key would lock it out for good.
 const QStringList kDatabases = {QStringLiteral("sigmo.db"), QStringLiteral("presage.db")};
+// ksecretd (KWallet >= 6.18) owns org.freedesktop.secrets but ships no activation file for it, only for this name.
+const QString kKsecretd = QStringLiteral("org.kde.secretservicecompat");
+constexpr int kServiceRetries = 10;
+
+const SecretSchema *schema()
+{
+    static const SecretSchema s = [] {
+        SecretSchema v{};
+        v.name = "org.sigmo.Sigmo";
+        v.flags = SECRET_SCHEMA_NONE;
+        v.attributes[0] = {"entry", SECRET_SCHEMA_ATTRIBUTE_STRING};
+        return v;
+    }();
+    return &s;
+}
+constexpr const char *kEntry = "database-key";
 
 QString randomKey()
 {
@@ -31,12 +56,41 @@ QString randomKey()
     QRandomGenerator::system()->fillRange(reinterpret_cast<quint32 *>(raw.data()), raw.size() / sizeof(quint32));
     return QString::fromLatin1(raw.toHex());
 }
+
+// libsecret answers on the GLib main context, which Qt's event loop drives on Linux. The object may be gone by
+// then (its destructor cancels the call), hence the guard.
+struct Call {
+    QPointer<DatabaseKey> self;
+    QString key;
+};
+
+template<typename Outcome>
+Outcome classify(const GError *error)
+{
+    if (g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN)
+        || g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER)
+        || g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_SPAWN_SERVICE_NOT_FOUND)) {
+        return Outcome::NoService;
+    }
+    if (g_error_matches(error, SECRET_ERROR, SECRET_ERROR_IS_LOCKED)) {
+        return Outcome::Locked;
+    }
+    return Outcome::Error;
+}
 }
 
 DatabaseKey::DatabaseKey(const QString &dataDir, QObject *parent)
     : QObject(parent)
     , m_dataDir(dataDir)
 {
+}
+
+DatabaseKey::~DatabaseKey()
+{
+    if (m_cancel) {
+        g_cancellable_cancel(m_cancel);
+        g_object_unref(m_cancel);
+    }
 }
 
 void DatabaseKey::setUseKeychain(bool use)
@@ -105,70 +159,149 @@ void DatabaseKey::load()
             Q_EMIT failed(i18n("The wallet did not answer."));
         }
     });
-
-    auto *job = new QKeychain::ReadPasswordJob(kService, this);
-    job->setKey(kEntry);
-    job->setAutoDelete(true);
-    connect(job, &QKeychain::Job::finished, this, [this, job] {
-        switch (job->error()) {
-        case QKeychain::NoError:
-            if (!job->textData().isEmpty()) {
-                Q_EMIT ready(job->textData());
-                return;
-            }
-            [[fallthrough]];
-        case QKeychain::EntryNotFound:
-            // A missing entry with existing databases means the wallet was replaced or reset; a new key would
-            // not open them.
-            if (refuseNewKey(i18n("The wallet has no key for the existing messages."))) {
-                return;
-            }
-            create();
-            return;
-        case QKeychain::NoBackendAvailable:
-        case QKeychain::NotImplemented:
-            qCWarning(lcKey) << "no Secret Service:" << job->errorString();
-            if (refuseNewKey(i18n("No wallet is available: %1", job->errorString()))) {
-                return;
-            }
-            fallbackToFile();
-            return;
-        default:
-            // Access denied or wallet locked: do not silently create a second key.
-            Q_EMIT failed(job->errorString());
-        }
-    });
-    job->start();
+    // Without the GLib event loop libsecret would never answer.
+    const auto *dispatcher = QAbstractEventDispatcher::instance();
+    if (!dispatcher || !dispatcher->inherits("QEventDispatcherGlib")) {
+        qCWarning(lcKey) << "the event loop does not run GLib (QT_NO_GLIB?), the Secret Service cannot answer";
+        Q_EMIT failed(i18n("The wallet did not answer."));
+        return;
+    }
+    m_cancel = g_cancellable_new();
+    lookup();
 }
 
 void DatabaseKey::finish()
 {
     m_done = true;
     disconnect(this, nullptr, nullptr, nullptr);
+    if (m_cancel) {
+        g_cancellable_cancel(m_cancel);
+    }
+}
+
+void DatabaseKey::lookup()
+{
+    if (m_done) {
+        return;
+    }
+    if (!QDBusConnection::sessionBus().isConnected()) {
+        onLookup(Outcome::NoService, {}, QStringLiteral("no session bus"));
+        return;
+    }
+    const auto done = [](GObject *, GAsyncResult *result, gpointer data) {
+        std::unique_ptr<Call> call(static_cast<Call *>(data));
+        GError *error = nullptr;
+        gchar *secret = secret_password_lookup_finish(result, &error);
+        if (call->self && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            if (error) {
+                call->self->onLookup(classify<Outcome>(error), {}, QString::fromUtf8(error->message));
+            } else if (secret && *secret) {
+                call->self->onLookup(Outcome::Found, QString::fromUtf8(secret), {});
+            } else {
+                call->self->onLookup(Outcome::NotFound, {}, {});
+            }
+        }
+        if (secret) {
+            secret_password_free(secret);
+        }
+        g_clear_error(&error);
+    };
+    secret_password_lookup(schema(), m_cancel, done, new Call{this, {}}, "entry", kEntry, nullptr);
+}
+
+void DatabaseKey::onLookup(Outcome outcome, const QString &key, const QString &error)
+{
+    switch (outcome) {
+    case Outcome::Found:
+        Q_EMIT ready(key);
+        return;
+    case Outcome::NotFound:
+        // A missing entry with existing databases means the wallet was replaced or reset; a new key would
+        // not open them.
+        if (refuseNewKey(i18n("The wallet has no key for the existing messages."))) {
+            return;
+        }
+        create();
+        return;
+    case Outcome::NoService:
+        qCWarning(lcKey) << "no Secret Service:" << error;
+        startService(&DatabaseKey::lookup);
+        return;
+    case Outcome::Locked:
+    case Outcome::Error:
+    case Outcome::Stored:
+        // Locked or refused: do not silently create a second key.
+        qCWarning(lcKey) << "Secret Service lookup failed:" << error;
+        Q_EMIT failed(error);
+        return;
+    }
 }
 
 void DatabaseKey::create()
 {
-    if (refuseNewKey(i18n("The wallet has no key for the existing messages."))) {
+    if (m_done || refuseNewKey(i18n("The wallet has no key for the existing messages."))) {
+        return;
+    }
+    if (!QDBusConnection::sessionBus().isConnected()) {
+        onStored(Outcome::NoService, {}, QStringLiteral("no session bus"));
         return;
     }
     const QString key = randomKey();
-    auto *job = new QKeychain::WritePasswordJob(kService, this);
-    job->setKey(kEntry);
-    job->setTextData(key);
-    job->setAutoDelete(true);
-    connect(job, &QKeychain::Job::finished, this, [this, job, key] {
-        if (job->error() == QKeychain::NoError) {
-            Q_EMIT ready(key);
-        } else if (job->error() == QKeychain::NoBackendAvailable || job->error() == QKeychain::NotImplemented) {
-            fallbackToFile();
-        } else {
-            Q_EMIT failed(job->errorString());
+    const auto done = [](GObject *, GAsyncResult *result, gpointer data) {
+        std::unique_ptr<Call> call(static_cast<Call *>(data));
+        GError *error = nullptr;
+        secret_password_store_finish(result, &error);
+        if (call->self && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            if (error) {
+                call->self->onStored(classify<Outcome>(error), {}, QString::fromUtf8(error->message));
+            } else {
+                call->self->onStored(Outcome::Stored, call->key, {});
+            }
         }
-    });
-    job->start();
+        g_clear_error(&error);
+    };
+    secret_password_store(schema(), SECRET_COLLECTION_DEFAULT, "Sigmo database key", key.toLatin1().constData(), m_cancel,
+                          done, new Call{this, key}, "entry", kEntry, nullptr);
 }
 
+void DatabaseKey::onStored(Outcome outcome, const QString &key, const QString &error)
+{
+    if (outcome == Outcome::Stored) {
+        Q_EMIT ready(key);
+    } else if (outcome == Outcome::NoService) {
+        qCWarning(lcKey) << "no Secret Service:" << error;
+        startService(&DatabaseKey::create);
+    } else {
+        qCWarning(lcKey) << "Secret Service store failed:" << error;
+        Q_EMIT failed(error);
+    }
+}
+
+void DatabaseKey::startService(void (DatabaseKey::*retry)())
+{
+    // At login Sigmo may come up before the Secret Service. Services with an activation file for
+    // org.freedesktop.secrets are started by the bus itself; ksecretd is started through its compat name.
+    if (!m_startTried) {
+        m_startTried = true;
+        QDBusConnectionInterface *bus = QDBusConnection::sessionBus().interface();
+        if (bus && bus->activatableServiceNames().value().contains(kKsecretd)) {
+            qCInfo(lcKey) << "starting ksecretd";
+            auto *watcher = new QDBusPendingCallWatcher(bus->asyncCall(QStringLiteral("StartServiceByName"), kKsecretd, 0u), this);
+            connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, retry] {
+                watcher->deleteLater();
+                m_retries = kServiceRetries;
+                (this->*retry)();
+            });
+            return;
+        }
+    } else if (m_retries > 0) {
+        // The compat name comes up first, org.freedesktop.secrets right after.
+        --m_retries;
+        QTimer::singleShot(std::chrono::milliseconds(500), this, retry);
+        return;
+    }
+    fallbackToFile();
+}
 void DatabaseKey::fallbackToFile()
 {
     if (refuseNewKey(i18n("No wallet is available for the existing messages."))) {
