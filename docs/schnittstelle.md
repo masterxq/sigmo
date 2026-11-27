@@ -128,9 +128,9 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
   8000: Zeit von `provisioning_url` bis zum Abschluss des Koppelns), `simulate` (bool, Vorgabe false: solange
   verbunden alle 9 s Tippen und eine Nachricht in einem von vier Chats).
 - Mit `state:"registered"` ist das Konto vollständig, wenn `sigmo_core_start_demo` zurückkehrt (Debug-Bau etwa
-  1,5 s, Bilder werden erzeugt): Abfragen sehen sofort alle Daten. Ereignisse aus dem Befüllen gibt es nicht; nach
-  dem Start kommen `account_state` und `unread_total` wie beim echten Kern. Nach Koppeln/Registrieren kommen nach
-  dem Befüllen `account_state`, `profile_updated`, `contacts_changed`, `thread_updated` je Chat und `unread_total`.
+  1,5 s, Bilder werden erzeugt): Abfragen sehen sofort alle Daten. Einzelereignisse des Befüllens gibt es nicht;
+  danach (beim Start also schon während `sigmo_core_start_demo`, nach Koppeln/Registrieren später) kommen
+  `account_state`, `profile_updated`, `contacts_changed`, `thread_updated` je Chat und `unread_total`.
 - Wie echt: gesendet wird erst nach `connect` (dann `sent`, nach 0,6 s `delivered`, nach 2 s `read`); ohne
   Verbindung bleiben Nachrichten `pending`. Die Nachricht an „Bist du noch dabei?“ (Kontakt ohne Signal-Konto)
   wird nach dem ersten `connect` `failed` (mit `error {scope:"send"}`). Ein gekoppeltes Demo-Gerät fordert wie
@@ -301,7 +301,7 @@ Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs 
 | `options` | | `{read_receipts, typing_indicators, link_previews, auto_download_max_bytes}` |
 | `sync_state` | | `{contacts, groups, blocked, config, queue}` je `{state, count?, error?, at}` (`state:"none"` = nie gelaufen), dazu `history:"unsupported"` |
 | `storage` | | `{db_bytes, attachments_bytes, avatars_bytes}` - Platzbedarf im Datenordner (beide Datenbanken samt WAL, Anhänge, Profilbilder) |
-| `contacts` | `filter` (optional) | `[{aci, name, number, username, avatar, blocked, about, about_emoji}]` (`about`/`about_emoji`: Info aus dem Profil, leer wenn unbekannt) |
+| `contacts` | `filter` (optional) | `[{aci, name, number, username, avatar, blocked, about, about_emoji}]`, nach `name` sortiert (`name` wie `thread.title`; Kontakte ohne Namen, Nummer und Benutzernamen fehlen; `about`/`about_emoji`: Info aus dem Profil, leer wenn unbekannt) |
 | `profile` | | `{given_name, family_name, about, avatar, number, username}` |
 | `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [{aci, name}], invite_link, i_am_admin}` oder `null` |
 | `identity` | `aci` | `{safety_number, verified}` |

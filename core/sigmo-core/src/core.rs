@@ -363,10 +363,9 @@ async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
         Ok(n) => tracing::info!(count = n, "interrupted downloads reset"),
         Err(e) => warn!(error = %e, "cannot reset interrupted downloads"),
     }
+    // A demo core loaded its account before the start returned.
     if core.demo.is_none() {
         crate::account::load_on_start(&core).await;
-    } else {
-        core.emit_account_state();
     }
     // Tray and launcher badge start with the stored count, not with zero.
     core.emit_unread_total();

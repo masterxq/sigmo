@@ -4,9 +4,10 @@
 //! Reads one JSON object per line from stdin: objects with "cmd" are queued as commands, objects with "q"
 //! are answered as queries. Events and query answers are written to stdout, one JSON object per line.
 //!
-//!     sigmo-cli <data-dir> [--key <db-key>] [--linger <seconds>]
+//!     sigmo-cli <data-dir> [--key <db-key>] [--demo <options-json>] [--linger <seconds>]
 //!
-//! The key may also come from SIGMO_DB_KEY. After stdin ends the core keeps running for `--linger` seconds
+//! `--demo` starts the core in demo mode (empty or demo data directory, no network; options as in
+//! docs/schnittstelle.md, `{}` for the defaults). The key may also come from SIGMO_DB_KEY. After stdin ends the core keeps running for `--linger` seconds
 //! (default 2, -1 = until interrupted) so that events of running commands still arrive.
 
 use std::io::{BufRead, Write};
@@ -32,12 +33,14 @@ fn main() -> Result<()> {
     let mut data_dir = None;
     let mut key = std::env::var("SIGMO_DB_KEY").unwrap_or_default();
     let mut linger: i64 = 2;
+    let mut demo: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--key" => key = args.next().context("--key needs a value")?,
+            "--demo" => demo = Some(args.next().context("--demo needs options (JSON, {} for the defaults)")?),
             "--linger" => linger = args.next().context("--linger needs a value")?.parse()?,
             "-h" | "--help" => {
-                println!("usage: sigmo-cli <data-dir> [--key <db-key>] [--linger <seconds>]");
+                println!("usage: sigmo-cli <data-dir> [--key <db-key>] [--demo <options-json>] [--linger <seconds>]");
                 return Ok(());
             }
             _ if data_dir.is_none() => data_dir = Some(a),
@@ -45,7 +48,10 @@ fn main() -> Result<()> {
         }
     }
     let data_dir = data_dir.context("missing data directory")?;
-    let core = sigmo_core::start(Config::new(data_dir, key), Box::new(Stdout))?;
+    let core = match demo {
+        Some(options) => sigmo_core::start_demo(data_dir, &options, Box::new(Stdout))?,
+        None => sigmo_core::start(Config::new(data_dir, key), Box::new(Stdout))?,
+    };
 
     for line in std::io::stdin().lock().lines() {
         let line = line?;
