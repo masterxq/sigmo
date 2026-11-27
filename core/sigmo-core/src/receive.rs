@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use anyhow::{bail, Result};
 use base64::Engine;
-use futures::StreamExt;
+use futures::channel::oneshot;
+use futures::{FutureExt, StreamExt};
 use presage::libsignal_service::content::{Content, ContentBody};
 use presage::libsignal_service::prelude::ProtobufMessage;
 use presage::libsignal_service::proto::{
@@ -19,15 +20,24 @@ use presage::store::Thread;
 use presage::Manager;
 use presage_store_sqlite::SqliteStore;
 use serde_json::{json, Value};
-use tracing::{debug, info, warn};
+use tokio::task::AbortHandle;
+use tracing::{info, trace, warn};
 
 use crate::core::Core;
 use crate::ids::{self, SELF_THREAD};
 use crate::timeline::{now_ms, NewMessage};
 
-const FLAG_EXPIRATION_TIMER_UPDATE: u32 = 2;
+/// `DataMessage.flags`: the message changes the chat's disappearing-messages timer.
+pub(crate) const FLAG_EXPIRATION_TIMER_UPDATE: u32 = 2;
 /// `AttachmentPointer.flags`: recorded voice message.
 pub(crate) const FLAG_VOICE_MESSAGE: u32 = 1;
+
+/// The running receive loop of a connection.
+pub struct ReceiveTask {
+    /// Ends the loop between two items (dropping it does too).
+    stop: Option<oneshot::Sender<()>>,
+    abort: AbortHandle,
+}
 
 /// Opens the receive connection. On a running connection only the mode changes; `drain` on a connection whose
 /// queue is already empty reports `queue_empty` again and disconnects. Reconnecting after a loss is up to the caller.
@@ -45,7 +55,6 @@ pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
                     return;
                 }
                 core.emit.emit("queue_empty", json!({}));
-                crate::presage_ext::prune_message_store(&core).await;
                 stop(&core);
                 core.emit.emit("connection", json!({"state": "offline"}));
             });
@@ -57,9 +66,22 @@ pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     stop(core);
     core.receive_drain.set(drain);
     let generation = core.receive_generation.get();
+    info!(mode = if drain { "drain" } else { "persistent" }, "connecting");
     core.emit.emit("connection", json!({"state": "connecting"}));
-    let task = tokio::task::spawn_local(receive_loop(core.clone(), manager, generation));
-    *core.receiving.borrow_mut() = Some(task.abort_handle());
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let task = tokio::task::spawn_local(receive_loop(core.clone(), manager, generation, stop_rx));
+    *core.receiving.borrow_mut() = Some(ReceiveTask { stop: Some(stop_tx), abort: task.abort_handle() });
+    // A loop that ends by a panic does not report itself.
+    let watcher = core.clone();
+    tokio::task::spawn_local(async move {
+        if let Err(e) = task.await {
+            if e.is_panic() {
+                warn!("receive loop panicked");
+                finish(&watcher, generation, Some("internal error".to_owned()));
+            }
+        }
+        watcher.receive_ended.notify_waiters();
+    });
     Ok(json!({}))
 }
 
@@ -68,27 +90,58 @@ pub async fn disconnect(core: &Rc<Core>) -> Result<Value> {
     if core.manager.borrow().is_none() {
         bail!("not_registered");
     }
+    let generation = core.receive_generation.get();
     if core.online.get() {
         crate::send::finish_pending(core, std::time::Duration::from_secs(2)).await;
     }
-    stop(core);
-    core.emit.emit("connection", json!({"state": "offline"}));
-    Ok(json!({}))
+    // A newer connect while the queue was flushed owns the connection now.
+    if core.receive_generation.get() == generation {
+        stop(core);
+        core.emit.emit("connection", json!({"state": "offline"}));
+    }
+    Ok(json!({"generation_changed": core.receive_generation.get() != generation}))
 }
 
 const DRAIN_FLUSH: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Stops the receive loop without emitting events.
+/// Ends the receive loop without emitting events. The loop finishes the item it is processing; envelopes it
+/// has not processed stay unacknowledged and come again on the next connection.
 pub fn stop(core: &Core) {
-    if let Some(h) = core.receiving.borrow_mut().take() {
-        h.abort();
+    if let Some(mut t) = core.receiving.borrow_mut().take() {
+        if let Some(s) = t.stop.take() {
+            let _ = s.send(());
+        }
     }
     core.receive_generation.set(core.receive_generation.get() + 1);
     core.online.set(false);
 }
 
-async fn receive_loop(core: Rc<Core>, mut manager: Manager<SqliteStore, Registered>, generation: u64) {
-    let stream = match manager.receive_messages().await {
+/// Stops receiving and waits up to `limit` for the loop to end; aborts it after that.
+pub async fn stop_and_wait(core: &Core, limit: std::time::Duration) {
+    let Some(mut t) = core.receiving.borrow_mut().take() else {
+        stop(core);
+        return;
+    };
+    if let Some(s) = t.stop.take() {
+        let _ = s.send(());
+    }
+    stop(core);
+    if !t.abort.is_finished() && tokio::time::timeout(limit, core.receive_ended.notified()).await.is_err() {
+        warn!("receive loop did not end in time, aborting");
+        t.abort.abort();
+    }
+}
+
+/// Minimum time between two `sync {what:"queue", state:"running"}` reports.
+const QUEUE_REPORT_MS: i64 = 1000;
+
+async fn receive_loop(
+    core: Rc<Core>,
+    mut manager: Manager<SqliteStore, Registered>,
+    generation: u64,
+    stop: oneshot::Receiver<()>,
+) {
+    let stream = match manager.receive_messages_until(stop.map(|_| ())).await {
         Ok(s) => s,
         Err(e) => {
             finish(&core, generation, Some(e.to_string()));
@@ -97,15 +150,31 @@ async fn receive_loop(core: Rc<Core>, mut manager: Manager<SqliteStore, Register
     };
     futures::pin_mut!(stream);
     let state = if core.receive_drain.get() { "draining" } else { "online" };
+    info!(state, "connected");
     core.emit.emit("connection", json!({"state": state}));
+    let started = now_ms();
+    let (mut count, mut reported, mut queue_done) = (0usize, 0i64, false);
     let mut error = Some("connection closed".to_owned());
     while let Some(item) = stream.next().await {
+        if !queue_done && !matches!(item, Received::QueueEmpty) {
+            count += 1;
+            let now = now_ms();
+            if now - reported >= QUEUE_REPORT_MS {
+                reported = now;
+                crate::sync::set(&core, "queue", "running", Some(count), None);
+            }
+        }
         match item {
             Received::QueueEmpty => {
-                debug!("queue empty");
+                if !queue_done {
+                    queue_done = true;
+                    info!(count, ms = now_ms() - started, "queue empty");
+                    crate::sync::set(&core, "queue", "done", Some(count), None);
+                }
                 core.online.set(true);
                 core.emit.emit("queue_empty", json!({}));
                 crate::profile::refresh_identities(&core).await;
+                crate::sync::on_queue_empty(&core);
                 core.outbox_wake.notify_one();
                 if core.receive_drain.get() {
                     // Send what is queued before closing.
@@ -114,7 +183,7 @@ async fn receive_loop(core: Rc<Core>, mut manager: Manager<SqliteStore, Register
                     break;
                 }
             }
-            Received::Contacts { .. } => crate::profile::sync_contacts_from_store(&core).await,
+            Received::Contacts { complete, contacts } => crate::sync::contacts_received(&core, complete, contacts).await,
             Received::DecryptionError(sender) => {
                 warn!(sender = %sender.service_id_string(), "message could not be decrypted");
             }
@@ -135,9 +204,12 @@ fn finish(core: &Core, generation: u64, error: Option<String>) {
     core.receiving.borrow_mut().take();
     core.online.set(false);
     let mut ev = json!({"state": "offline"});
-    if let Some(e) = error {
-        info!(error = %e, "receive loop ended");
-        ev["error"] = json!(e);
+    match error {
+        Some(e) => {
+            info!(error = %e, "receive loop ended");
+            ev["error"] = json!(e);
+        }
+        None => info!("disconnected"),
     }
     core.emit.emit("connection", ev);
 }
@@ -220,15 +292,22 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 }
             }
             match &sm.content {
-                Some(sync_message::Content::Blocked(b)) => crate::profile::apply_blocked_sync(core, b),
-                Some(sync_message::Content::Verified(v)) => crate::profile::apply_verified_sync(core, v),
-                Some(sync_message::Content::Configuration(c)) => crate::options::apply_config_sync(core, c),
-                Some(sync_message::Content::FetchLatest(f))
-                    if f.r#type() == sync_message::fetch_latest::Type::LocalProfile =>
-                {
-                    crate::profile::refetch_profile(core, &self_aci);
+                Some(sync_message::Content::Blocked(b)) => {
+                    crate::profile::apply_blocked_sync(core, b);
+                    crate::sync::set(core, "blocked", "done", Some(b.acis.len() + b.acis_binary.len() + b.group_ids.len()), None);
                 }
-                _ => {}
+                Some(sync_message::Content::Verified(v)) => crate::profile::apply_verified_sync(core, v),
+                Some(sync_message::Content::Configuration(c)) => {
+                    crate::options::apply_config_sync(core, c);
+                    crate::sync::set(core, "config", "done", None, None);
+                }
+                Some(sync_message::Content::FetchLatest(f)) => match f.r#type() {
+                    sync_message::fetch_latest::Type::LocalProfile => crate::profile::refetch_profile(core, &self_aci),
+                    sync_message::fetch_latest::Type::StorageManifest => crate::sync::storage(core),
+                    other => trace!(kind = ?other, "fetch-latest request not handled"),
+                },
+                Some(sync_message::Content::Sent(_)) | None => {}
+                Some(other) => trace!(kind = sync_kind(other), "sync message not handled"),
             }
             if !sm.read.is_empty() {
                 let refs: Vec<(String, i64)> = sm
@@ -297,9 +376,38 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 core.emit.emit("call_incoming", json!({"thread": ids::contact_thread(&sender), "video": video}));
             }
         }
-        _ => {}
+        ContentBody::NullMessage(_) => {}
+        ContentBody::StoryMessage(_) => trace!("story not handled"),
+        ContentBody::DecryptionErrorMessage(_) => trace!("decryption error message not handled"),
     }
     Ok(())
+}
+
+/// Name of a sync message variant for the log (never its content).
+fn sync_kind(c: &sync_message::Content) -> &'static str {
+    use sync_message::Content as C;
+    match c {
+        C::Sent(_) => "sent",
+        C::Contacts(_) => "contacts",
+        C::Request(_) => "request",
+        C::Blocked(_) => "blocked",
+        C::Verified(_) => "verified",
+        C::Configuration(_) => "configuration",
+        C::ViewOnceOpen(_) => "view_once_open",
+        C::FetchLatest(_) => "fetch_latest",
+        C::Keys(_) => "keys",
+        C::MessageRequestResponse(_) => "message_request_response",
+        C::OutgoingPayment(_) => "outgoing_payment",
+        C::PniChangeNumber(_) => "pni_change_number",
+        C::CallEvent(_) => "call_event",
+        C::CallLinkUpdate(_) => "call_link_update",
+        C::CallLogEvent(_) => "call_log_event",
+        C::DeleteForMe(_) => "delete_for_me",
+        C::DeviceNameChange(_) => "device_name_change",
+        C::AttachmentBackfillRequest(_) => "attachment_backfill_request",
+        C::AttachmentBackfillResponse(_) => "attachment_backfill_response",
+        C::UsernameChange(_) => "username_change",
+    }
 }
 
 /// Content from a blocked contact, or in a blocked group, is dropped.
@@ -382,12 +490,7 @@ async fn refresh_group(core: &Rc<Core>, thread: &str, dm: &DataMessage) -> Optio
 
 fn group_needs_refresh(core: &Core, thread: &str, dm: &DataMessage) -> bool {
     let Some(ctx) = &dm.group_v2 else { return false };
-    let known: i64 = core
-        .db
-        .borrow()
-        .conn()
-        .query_row("SELECT revision FROM threads WHERE id = ?1", [thread], |r| r.get(0))
-        .unwrap_or(-1);
+    let known = core.db.borrow().thread_revision(thread).ok().flatten().unwrap_or(-1);
     ctx.group_change.is_some() || i64::from(ctx.revision.unwrap_or(0)) > known || known < 0
 }
 
@@ -522,7 +625,7 @@ async fn data_message(
         core.emit_unread_total();
         notify(core, thread, id, author, &msg);
     }
-    crate::profile::auto_download(core, id);
+    crate::attachments::auto_download(core, id);
     Ok(())
 }
 

@@ -16,9 +16,6 @@ use tracing::{debug, warn};
 
 use crate::core::Core;
 
-/// Pictures, stickers and voice notes up to this size are downloaded on arrival.
-pub const AUTO_DOWNLOAD_MAX_BYTES: u64 = 2 * 1024 * 1024;
-
 thread_local! {
     /// Downloads in flight (message id, index); everything runs on the core thread.
     static RUNNING: RefCell<HashSet<(i64, u64)>> = RefCell::new(HashSet::new());
@@ -42,12 +39,18 @@ fn index_of(a: &Value) -> Option<u64> {
     a["index"].as_u64()
 }
 
-/// Whether an attachment is fetched without asking.
-pub fn wants_auto_download(a: &Value) -> bool {
+/// Whether an attachment is fetched without asking: pictures, stickers and voice notes up to `max_bytes`; on a
+/// metered network only voice notes.
+pub fn wants_auto_download(a: &Value, max_bytes: u64, metered: bool) -> bool {
     let mime = a["mime"].as_str().unwrap_or_default();
     let size = a["size"].as_u64().unwrap_or(u64::MAX);
-    let kind_ok = mime.starts_with("image/") || mime.starts_with("audio/") || a["sticker"].as_bool() == Some(true);
-    kind_ok && size <= AUTO_DOWNLOAD_MAX_BYTES && a["state"].as_str() == Some("remote")
+    let voice = a["voice_note"].as_bool() == Some(true);
+    let kind_ok = if metered {
+        voice
+    } else {
+        mime.starts_with("image/") || mime.starts_with("audio/") || a["sticker"].as_bool() == Some(true)
+    };
+    kind_ok && size <= max_bytes && a["state"].as_str() == Some("remote")
 }
 
 /// File name extension: from the original name, else from the MIME type.
@@ -128,8 +131,10 @@ async fn attachment_download_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value>
 
 /// Downloads every small picture, sticker and voice note of a new message in the background.
 pub fn auto_download(core: &Rc<Core>, message_id: i64) {
+    let max = crate::options::current(core).auto_download_max_bytes;
+    let metered = core.metered.get();
     let list = core.db.borrow().attachments_raw(message_id).unwrap_or_default();
-    for a in list.into_iter().filter(wants_auto_download) {
+    for a in list.into_iter().filter(|a| wants_auto_download(a, max, metered)) {
         let Some(index) = index_of(&a) else { continue };
         let Some(running) = Running::start((message_id, index)) else { continue };
         let core = core.clone();
@@ -146,12 +151,19 @@ async fn download(core: &Rc<Core>, message_id: i64, index: u64, entry: &Value) -
     let pointer = entry["_pointer"].as_str().ok_or_else(|| anyhow!("attachment has no pointer"))?;
     let pointer = AttachmentPointer::decode(base64::engine::general_purpose::STANDARD.decode(pointer)?.as_slice())?;
     let manager = core.manager()?;
+    let epoch = core.epoch.get();
     update(core, message_id, index, |a| a["state"] = json!("loading"));
     let result = async {
         let plain = manager.get_attachment(&pointer).await.map_err(|e| anyhow!("download failed: {e}"))?;
+        if core.epoch.get() != epoch {
+            bail!("account removed");
+        }
         store(core, message_id, index, entry, plain).await
     }
     .await;
+    if core.epoch.get() != epoch {
+        return result.map(|s| s.file);
+    }
     match result {
         Ok(Stored { file, thumb, width: w, height: h, size, duration_ms }) => {
             update(core, message_id, index, |a| {
@@ -246,16 +258,20 @@ mod tests {
 
     #[test]
     fn auto_download_rules() {
+        let max = 2 * 1024 * 1024;
         let img = json!({"index": 0, "mime": "image/jpeg", "size": 1000, "state": "remote"});
-        assert!(wants_auto_download(&img));
-        let big = json!({"index": 0, "mime": "image/jpeg", "size": AUTO_DOWNLOAD_MAX_BYTES + 1, "state": "remote"});
-        assert!(!wants_auto_download(&big));
+        assert!(wants_auto_download(&img, max, false));
+        assert!(!wants_auto_download(&img, 0, false), "0 switches it off");
+        assert!(!wants_auto_download(&img, max, true), "metered: no pictures");
+        let big = json!({"index": 0, "mime": "image/jpeg", "size": max + 1, "state": "remote"});
+        assert!(!wants_auto_download(&big, max, false));
         let pdf = json!({"index": 0, "mime": "application/pdf", "size": 10, "state": "remote"});
-        assert!(!wants_auto_download(&pdf));
-        let voice = json!({"index": 0, "mime": "audio/aac", "size": 10, "state": "remote"});
-        assert!(wants_auto_download(&voice));
+        assert!(!wants_auto_download(&pdf, max, false));
+        let voice = json!({"index": 0, "mime": "audio/aac", "size": 10, "state": "remote", "voice_note": true});
+        assert!(wants_auto_download(&voice, max, false));
+        assert!(wants_auto_download(&voice, max, true), "metered: voice notes");
         let done = json!({"index": 0, "mime": "image/png", "size": 10, "state": "ready"});
-        assert!(!wants_auto_download(&done));
+        assert!(!wants_auto_download(&done, max, false));
     }
 
     #[test]

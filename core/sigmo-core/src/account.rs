@@ -42,11 +42,13 @@ pub struct RegistrationSession {
 }
 
 fn set_state(core: &Core, state: &str) {
-    let _ = core.db.borrow().kv_set("state", state);
+    if let Err(e) = core.db.borrow().kv_set("state", state) {
+        warn!(error = %e, "cannot store the account state");
+    }
     core.emit_account_state();
 }
 
-/// Called once when the core starts: loads a registered account if there is one.
+/// Called once when the core starts: loads a registered account if there is one. Never touches the network.
 pub async fn load_on_start(core: &Rc<Core>) {
     if core.store.is_registered().await {
         match Manager::load_registered(core.store.clone()).await {
@@ -54,14 +56,27 @@ pub async fn load_on_start(core: &Rc<Core>) {
                 activate(core, manager).await;
                 return;
             }
-            Err(e) => core.emit_error("account", format!("cannot load account: {e}")),
+            Err(e) => {
+                warn!(error = %e, "cannot load the account");
+                core.emit_error("account", format!("cannot load account: {e}"));
+            }
         }
     }
-    let _ = core.db.borrow().kv_set("state", "unregistered");
-    core.emit_account_state();
+    set_state(core, "unregistered");
 }
 
-/// Makes a registered manager the active account and publishes its state.
+/// Files of the account outside the databases.
+fn remove_account_files(core: &Core) {
+    for dir in [core.attachments_dir(), core.avatars_dir()] {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                warn!(error = %e, "cannot remove account files");
+            }
+        }
+    }
+}
+
+/// Makes a registered manager the active account and publishes its state. Local only (no network).
 pub(crate) async fn activate(core: &Rc<Core>, manager: Manager<SqliteStore, Registered>) {
     let data = manager.registration_data();
     let aci = data.service_ids.aci.to_string();
@@ -73,48 +88,76 @@ pub(crate) async fn activate(core: &Rc<Core>, manager: Manager<SqliteStore, Regi
         if let Err(e) = core.db.borrow_mut().clear_account_data() {
             warn!(error = %e, "cannot clear the old timeline");
         }
-        let _ = std::fs::remove_dir_all(core.attachments_dir());
-        let _ = std::fs::remove_dir_all(core.avatars_dir());
+        remove_account_files(core);
     }
     let number = data.phone_number.to_string();
     let device_id = u32::from(manager.device_id());
     let primary = manager.registration_type() == RegistrationType::Primary;
-    let own_key = manager
-        .store()
-        .aci_protocol_store()
-        .get_identity_key_pair()
-        .await
-        .ok()
-        .map(|kp| hex::encode(kp.identity_key().serialize()));
-    {
-        let mut db = core.db.borrow_mut();
-        let _ = db.set_self_aci(&aci);
-        let _ = db.kv_set("number", &number);
-        let _ = db.kv_set("device_id", &device_id.to_string());
-        let _ = db.kv_set("primary", if primary { "1" } else { "0" });
-        if let Some(k) = own_key {
-            let _ = db.kv_set("identity_key", &k);
+    let own_key = match manager.store().aci_protocol_store().get_identity_key_pair().await {
+        Ok(kp) => Some(hex::encode(kp.identity_key().serialize())),
+        Err(e) => {
+            warn!(error = %e, "cannot read the own identity key");
+            None
         }
-        let _ = db.ensure_thread("n:self", "self", "");
-        let _ = db.kv_set("state", "registered");
+    };
+    let stored = (|| -> Result<()> {
+        let mut db = core.db.borrow_mut();
+        db.set_self_aci(&aci)?;
+        db.kv_set("number", &number)?;
+        db.kv_set("device_id", &device_id.to_string())?;
+        db.kv_set("primary", if primary { "1" } else { "0" })?;
+        if let Some(k) = &own_key {
+            db.kv_set("identity_key", k)?;
+        }
+        db.ensure_thread(crate::ids::SELF_THREAD, "self", "")?;
+        db.kv_set("state", "registered")?;
+        Ok(())
+    })();
+    if let Err(e) = stored {
+        warn!(error = %e, "cannot store the account");
+        core.emit_error("account", format!("cannot store account: {e}"));
     }
+    info!(primary, device_id, "account loaded");
     *core.manager.borrow_mut() = Some(manager);
+    // Versions before the presage change kept a copy of every message there.
     crate::presage_ext::prune_message_store(core).await;
     core.emit_account_state();
     crate::groups::sync_all_from_store(core).await;
-    crate::profile::sync_contacts_from_store(core).await;
+    // Our own name and avatar, possibly changed on another device.
+    if !aci.is_empty() {
+        crate::profile::schedule_profile_fetch(core, &aci);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------- linking
+
+/// Starts a new attempt; earlier ones count as cancelled.
+fn next_linking_attempt(core: &Core) -> u64 {
+    if let Some(prev) = core.linking.borrow_mut().take() {
+        prev.abort();
+    }
+    core.linking_attempt.set(core.linking_attempt.get() + 1);
+    core.linking_attempt.get()
+}
+
+fn linking_error(e: &presage::Error<presage_store_sqlite::SqliteStoreError>) -> anyhow::Error {
+    use presage::Error as E;
+    match e {
+        // The provisioning socket closed before the primary device sent the account (the code expired).
+        E::NoProvisioningMessageReceived
+        | E::ProvisioningError(ProvisioningError::MissingMessage | ProvisioningError::WsClosing | ProvisioningError::WsError { .. }) => {
+            anyhow!("provisioning_expired")
+        }
+        other => anyhow!("linking_failed: {other}"),
+    }
+}
 
 pub async fn link_secondary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     if core.manager.borrow().is_some() {
         bail!("already_registered");
     }
     let device_name = cmd["device_name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Sigmo").to_owned();
-    if let Some(prev) = core.linking.borrow_mut().take() {
-        prev.abort();
-    }
+    let attempt = next_linking_attempt(core);
     set_state(core, "linking");
 
     let (tx, rx) = oneshot::channel();
@@ -128,30 +171,53 @@ pub async fn link_secondary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let emit = core.emit.clone();
     tokio::task::spawn_local(async move {
         if let Ok(url) = rx.await {
+            info!("provisioning code ready");
             emit.emit("provisioning_url", json!({"url": url.to_string()}));
         }
     });
 
     let res = task.await;
-    core.linking.borrow_mut().take();
+    // A newer attempt or `cancel_linking` owns the state now.
+    let current = core.linking_attempt.get() == attempt;
+    if current {
+        core.linking.borrow_mut().take();
+    }
     match res {
-        Ok(Ok(mut manager)) => {
+        Ok(Ok(manager)) => {
             info!("linked as secondary device");
-            if let Err(e) = manager.request_contacts().await {
-                warn!(error = %e, "contact sync request failed");
-            }
             activate(core, manager).await;
+            crate::sync::after_linking(core);
             Ok(json!({}))
         }
         Ok(Err(e)) => {
-            set_state(core, "unregistered");
-            Err(anyhow!("linking failed: {e}"))
+            let err = linking_error(&e);
+            warn!(error = %err, "linking failed");
+            if current {
+                set_state(core, "unregistered");
+            }
+            Err(err)
         }
         Err(_) => {
-            set_state(core, "unregistered");
+            if current {
+                set_state(core, "unregistered");
+            }
             Err(anyhow!("cancelled"))
         }
     }
+}
+
+/// `cancel_linking`: ends a running `link_secondary` (it answers `cancelled`).
+pub fn cancel_linking(core: &Rc<Core>) -> Result<Value> {
+    if core.manager.borrow().is_some() {
+        bail!("already_registered");
+    }
+    let running = core.linking.borrow().is_some();
+    next_linking_attempt(core);
+    if running {
+        info!("linking cancelled");
+        set_state(core, "unregistered");
+    }
+    Ok(json!({"cancelled": running}))
 }
 
 // ----------------------------------------------------------------------------------------------- registration
@@ -384,13 +450,8 @@ pub async fn confirm_code(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let VerifyAccountResponse { aci, pni, .. } = match res {
         Ok(r) => r,
         Err(ProvisioningError::ServiceError(ServiceError::Locked(lock))) => {
-            *core.registration.borrow_mut() = Some(session);
-            emit_step(
-                core,
-                "pin_required",
-                json!({"message": "registration lock is set; restoring it is not supported yet",
-                       "time_remaining": lock.time_remaining}),
-            );
+            // Restoring a registration lock needs the PIN and SVR2, which this client does not support.
+            emit_step(core, "failed", json!({"message": "registration_lock", "time_remaining": lock.time_remaining}));
             bail!("registration_lock");
         }
         Err(e) => {
@@ -457,10 +518,11 @@ pub async fn unlink_device(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 
 /// Removes the account from this device. A linked device also unlinks itself on the server.
 pub async fn logout(core: &Rc<Core>) -> Result<Value> {
-    crate::receive::stop(core);
-    if let Some(l) = core.linking.borrow_mut().take() {
-        l.abort();
-    }
+    // Background work of this account stops writing from here on.
+    core.epoch.set(core.epoch.get() + 1);
+    core.profile_queue.borrow_mut().clear();
+    crate::receive::stop_and_wait(core, std::time::Duration::from_secs(2)).await;
+    next_linking_attempt(core);
     core.registration.borrow_mut().take();
     let manager = core.manager.borrow_mut().take();
     if let Some(m) = &manager {
@@ -474,8 +536,8 @@ pub async fn logout(core: &Rc<Core>) -> Result<Value> {
     store.clear_registration().await?;
     store.clear_contents().await?;
     core.db.borrow_mut().clear_account_data()?;
-    let _ = std::fs::remove_dir_all(core.attachments_dir());
-    let _ = std::fs::remove_dir_all(core.avatars_dir());
+    remove_account_files(core);
+    info!("logged out");
     set_state(core, "unregistered");
     core.emit_unread_total();
     Ok(json!({}))

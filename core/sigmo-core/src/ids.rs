@@ -43,6 +43,11 @@ pub fn parse_thread(id: &str) -> Result<ThreadRef> {
     bail!("invalid thread id: {id}")
 }
 
+/// An ACI given by the interface: a UUID, also as contact thread id ("c:<aci>").
+pub fn parse_aci(s: &str) -> Result<Uuid> {
+    Uuid::parse_str(s.strip_prefix("c:").unwrap_or(s)).map_err(|_| anyhow!("invalid aci: {s}"))
+}
+
 /// An ACI given as string or as 16 byte binary (protobuf fields come in both forms).
 pub fn aci_of(s: Option<&str>, binary: Option<&[u8]>) -> Option<String> {
     if let Some(b) = binary {

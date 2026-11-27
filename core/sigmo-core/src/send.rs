@@ -19,7 +19,9 @@ use presage::libsignal_service::proto::{
 use presage::libsignal_service::protocol::{Aci, ServiceId};
 use presage::libsignal_service::sender::AttachmentSpec;
 use serde_json::{json, Value};
-use tracing::{debug, warn};
+use base64::Engine;
+use presage::libsignal_service::prelude::ProtobufMessage;
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::core::Core;
@@ -61,6 +63,20 @@ fn queue(core: &Core, kind: &str, thread: &str, payload: Value, message_id: Opti
     core.db.borrow().outbox_push(kind, thread, &payload, message_id)?;
     core.outbox_wake.notify_one();
     Ok(())
+}
+
+fn b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn unb64(s: &str) -> Result<Vec<u8>> {
+    Ok(base64::engine::general_purpose::STANDARD.decode(s)?)
+}
+
+/// Queues a sync message to our other devices; it is sent with padding once online.
+pub(crate) fn queue_sync(core: &Core, content: sync_message::Content) -> Result<()> {
+    let message = SyncMessage { content: Some(content), ..Default::default() };
+    queue(core, "sync", ids::SELF_THREAD, json!({"proto": b64(&message.encode_to_vec())}), None)
 }
 
 // ---------------------------------------------------------------------------------------------------- commands
@@ -144,12 +160,7 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         _ => None,
     };
     let ts = own_timestamp(core);
-    let expires_in: i64 = core
-        .db
-        .borrow()
-        .conn()
-        .query_row("SELECT expire_timer FROM threads WHERE id = ?1", [&thread], |r| r.get(0))
-        .unwrap_or(0);
+    let expires_in = core.db.borrow().expire_timer(&thread).map(|(t, _)| t).unwrap_or(0);
     ensure_own_thread(core, &thread, &tref)?;
     let id = {
         let db = core.db.borrow();
@@ -290,24 +301,18 @@ pub async fn typing(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     if !core.online.get() || !crate::options::current(core).typing_indicators {
         return Ok(json!({"sent": false}));
     }
-    let mut manager = core.manager()?;
     let ts = now_ms() as u64;
-    let mut msg = TypingMessage {
+    let group_id = match tref {
+        ThreadRef::SelfNote => return Ok(json!({"sent": false})),
+        ThreadRef::Group(gid) => Some(hex::decode(gid)?),
+        ThreadRef::Contact(_) => None,
+    };
+    let msg = TypingMessage {
         timestamp: Some(ts),
         action: Some(if started { typing_message::Action::Started } else { typing_message::Action::Stopped }.into()),
-        group_id: None,
+        group_id,
     };
-    match tref {
-        ThreadRef::Contact(u) => {
-            manager.send_message(ServiceId::Aci(Aci::from(u)), msg, ts).await?;
-        }
-        ThreadRef::Group(gid) => {
-            let mk = master_key(core, &thread)?;
-            msg.group_id = Some(hex::decode(gid)?);
-            manager.send_message_to_group(&mk, msg, ts).await?;
-        }
-        ThreadRef::SelfNote => {}
-    }
+    deliver(core, &thread, ContentBody::TypingMessage(msg), ts).await?;
     Ok(json!({"sent": true}))
 }
 
@@ -449,8 +454,9 @@ impl Drop for FlushGuard<'_> {
     }
 }
 
-/// Sends all queued items in order. Stops at the first temporary failure (the network is probably gone) and
-/// while the server asks for a captcha.
+/// Sends all queued items in order, then the delivery receipts (batched per sender; they never hold up
+/// messages). Stops at the first temporary failure (the network is probably gone) and while the server asks
+/// for a captcha.
 pub async fn flush_outbox(core: &Rc<Core>) {
     if core.flushing.replace(true) {
         return;
@@ -460,24 +466,85 @@ pub async fn flush_outbox(core: &Rc<Core>) {
         return;
     }
     let items = core.db.borrow().outbox_items().unwrap_or_default();
+    if items.is_empty() {
+        return;
+    }
+    let (receipts, items): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| i.kind == "delivery");
+    let (mut sent, mut failed) = (0usize, 0usize);
     for item in items {
         if !core.online.get() {
-            break;
+            return;
         }
         match send_item(core, &item).await {
             Ok(()) => {
-                let _ = core.db.borrow().outbox_done(item.id);
+                sent += 1;
+                if let Err(e) = core.db.borrow().outbox_done(item.id) {
+                    warn!(error = %e, "cannot remove a sent item from the outbox");
+                }
                 if let Some(id) = item.message_id.filter(|_| carries_message(&item)) {
                     mark_status(core, id, "sent");
                 }
             }
             Err(e) => {
+                failed += 1;
                 if !on_send_error(core, &item, &e) {
-                    break;
+                    info!(sent, failed, "outbox flush interrupted");
+                    return;
                 }
             }
         }
     }
+    let receipts = send_receipts(core, receipts).await;
+    if sent + failed + receipts > 0 {
+        info!(sent, failed, receipts, "outbox flushed");
+    }
+}
+
+/// Sends queued delivery receipts, one message per sender. Returns the number of receipts sent.
+async fn send_receipts(core: &Rc<Core>, items: Vec<OutboxItem>) -> usize {
+    let mut by_author: Vec<(String, Vec<u64>, Vec<OutboxItem>)> = Vec::new();
+    for item in items {
+        let author = item.payload["author"].as_str().unwrap_or_default().to_owned();
+        let ts = item.payload["ts"].as_u64().unwrap_or(0);
+        match by_author.iter_mut().find(|(a, _, _)| *a == author) {
+            Some((_, list, its)) => {
+                list.push(ts);
+                its.push(item);
+            }
+            None => by_author.push((author, vec![ts], vec![item])),
+        }
+    }
+    let mut sent = 0;
+    for (author, timestamps, items) in by_author {
+        if !core.online.get() {
+            break;
+        }
+        let result = async {
+            let u = Uuid::parse_str(&author).map_err(|_| anyhow!("permanent: bad author"))?;
+            let receipt = ReceiptMessage { r#type: Some(receipt_message::Type::Delivery.into()), timestamp: timestamps };
+            let mut manager = core.manager()?;
+            manager.send_message(ServiceId::Aci(Aci::from(u)), receipt, now_ms() as u64).await?;
+            anyhow::Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                sent += items.len();
+                for item in &items {
+                    let _ = core.db.borrow().outbox_done(item.id);
+                }
+            }
+            Err(e) => {
+                // A receipt that cannot be sent costs attempts but never blocks the others.
+                for item in &items {
+                    if !on_send_error(core, item, &e) && matches!(classify(&e), Failure::Network | Failure::Proof { .. }) {
+                        return sent;
+                    }
+                }
+            }
+        }
+    }
+    sent
 }
 
 /// Handles a failed item. Returns true when the flush may go on with the next item.
@@ -501,7 +568,10 @@ pub(crate) fn on_send_error(core: &Core, item: &OutboxItem, e: &anyhow::Error) -
         _ => {}
     }
     let permanent = matches!(failure, Failure::Permanent | Failure::Proof { .. });
-    let attempts = core.db.borrow().outbox_failed(item.id, &text).unwrap_or(MAX_ATTEMPTS);
+    let attempts = core.db.borrow().outbox_failed(item.id, &text).unwrap_or_else(|e| {
+        warn!(error = %e, "cannot record a failed attempt");
+        MAX_ATTEMPTS
+    });
     warn!(kind = %item.kind, attempts, permanent, error = %text, "sending failed");
     if permanent || attempts >= MAX_ATTEMPTS {
         let _ = core.db.borrow().outbox_done(item.id);
@@ -606,11 +676,7 @@ fn master_key(core: &Core, thread: &str) -> Result<[u8; 32]> {
 
 fn group_context(core: &Core, thread: &str) -> Result<GroupContextV2> {
     let mk = master_key(core, thread)?;
-    let revision: i64 = core
-        .db
-        .borrow()
-        .conn()
-        .query_row("SELECT revision FROM threads WHERE id = ?1", [thread], |r| r.get(0))?;
+    let revision = core.db.borrow().thread_revision(thread)?.ok_or_else(|| anyhow!("permanent: unknown group"))?;
     Ok(GroupContextV2 { master_key: Some(mk.to_vec()), revision: Some(revision as u32), group_change: None })
 }
 
@@ -633,9 +699,6 @@ async fn deliver(core: &Rc<Core>, thread: &str, body: ContentBody, ts: u64) -> R
     Ok(())
 }
 
-/// `DataMessage.flags`: the message changes the chat's disappearing-messages timer.
-const FLAG_EXPIRATION_TIMER_UPDATE: u32 = 2;
-
 /// A data message with the thread's group context and its current disappearing-messages timer. Every message
 /// of a one-to-one chat carries timer and timer version, as in Signal's clients (a receiver adopts a timer with a
 /// newer version); groups keep the timer in the group state.
@@ -651,12 +714,19 @@ pub(crate) fn data_message_base(core: &Core, thread: &str, ts: u64) -> Result<Da
     Ok(dm)
 }
 
+/// Largest attachment the service accepts.
+const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
+
 async fn upload(core: &Rc<Core>, files: &[OutgoingFile]) -> Result<Vec<AttachmentPointer>> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
     let mut specs = Vec::new();
     for f in files {
+        let size = std::fs::metadata(&f.path)?.len();
+        if size > MAX_ATTACHMENT_BYTES {
+            bail!("permanent: attachment too large ({size} bytes)");
+        }
         let bytes = std::fs::read(&f.path)?;
         let p = std::path::Path::new(&f.path);
         specs.push((
@@ -684,6 +754,46 @@ async fn upload(core: &Rc<Core>, files: &[OutgoingFile]) -> Result<Vec<Attachmen
         .collect()
 }
 
+/// Attachments of a queued message: uploaded once, the pointers are kept in the item for later attempts.
+async fn item_attachments(core: &Rc<Core>, item: &OutboxItem) -> Result<Vec<AttachmentPointer>> {
+    let p = &item.payload;
+    if let Some(done) = p["uploaded"].as_array() {
+        return done
+            .iter()
+            .map(|v| Ok(AttachmentPointer::decode(unb64(v.as_str().unwrap_or_default())?.as_slice())?))
+            .collect();
+    }
+    let pointers = upload(core, &outgoing_files(&p["attachments"])).await?;
+    if !pointers.is_empty() {
+        let mut payload = p.clone();
+        payload["uploaded"] = json!(pointers.iter().map(|a| b64(&a.encode_to_vec())).collect::<Vec<_>>());
+        if let Err(e) = core.db.borrow().outbox_set_payload(item.id, &payload) {
+            warn!(error = %e, "cannot keep the uploaded attachments");
+        }
+    }
+    Ok(pointers)
+}
+
+/// The request of a sync from the primary device.
+fn sync_request(what: &str) -> Result<SyncMessage> {
+    use sync_message::request::Type;
+    let t = match what {
+        "contacts" => Type::Contacts,
+        "blocked" => Type::Blocked,
+        "config" => Type::Configuration,
+        other => bail!("permanent: unknown sync request {other}"),
+    };
+    Ok(SyncMessage { content: Some(sync_message::Content::Request(sync_message::Request { r#type: Some(t.into()) })), ..Default::default() })
+}
+
+async fn send_sync(core: &Rc<Core>, message: SyncMessage) -> Result<()> {
+    let message = SyncMessage { padding: SyncMessage::with_padding(&mut rand::rng()).padding, ..message };
+    let mut manager = core.manager()?;
+    let me = manager.registration_data().service_ids.aci();
+    manager.send_message(ServiceId::Aci(me), message, now_ms() as u64).await?;
+    Ok(())
+}
+
 async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
     let p = &item.payload;
     let ts = p["ts"].as_i64().unwrap_or_else(now_ms) as u64;
@@ -706,12 +816,12 @@ async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
                     ..Default::default()
                 });
             }
-            dm.attachments = upload(core, &outgoing_files(&p["attachments"])).await?;
+            dm.attachments = item_attachments(core, item).await?;
             deliver(core, &item.thread, dm.into(), ts).await
         }
         "expire_timer" => {
             let mut dm = data_message_base(core, &item.thread, ts)?;
-            dm.flags = Some(FLAG_EXPIRATION_TIMER_UPDATE);
+            dm.flags = Some(crate::receive::FLAG_EXPIRATION_TIMER_UPDATE);
             dm.expire_timer = Some(p["seconds"].as_u64().and_then(|s| u32::try_from(s).ok()).unwrap_or(0));
             dm.expire_timer_version = p["version"].as_u64().and_then(|v| u32::try_from(v).ok());
             deliver(core, &item.thread, dm.into(), ts).await
@@ -740,31 +850,12 @@ async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
             deliver(core, &item.thread, dm.into(), ts).await
         }
         "read" => send_read(core, p).await,
-        "config" => {
-            let mut manager = core.manager()?;
-            let me = manager.registration_data().service_ids.aci();
-            let sync = SyncMessage {
-                content: Some(sync_message::Content::Configuration(sync_message::Configuration {
-                    read_receipts: p["read_receipts"].as_bool(),
-                    unidentified_delivery_indicators: None,
-                    typing_indicators: p["typing_indicators"].as_bool(),
-                    link_previews: p["link_previews"].as_bool(),
-                })),
-                ..SyncMessage::with_padding(&mut rand::rng())
-            };
-            manager.send_message(ServiceId::Aci(me), sync, now_ms() as u64).await?;
-            Ok(())
+        "sync" => {
+            let message = SyncMessage::decode(unb64(p["proto"].as_str().unwrap_or_default())?.as_slice())
+                .map_err(|e| anyhow!("permanent: bad sync message: {e}"))?;
+            send_sync(core, message).await
         }
-        "delivery" => {
-            let u = Uuid::parse_str(p["author"].as_str().unwrap_or_default()).map_err(|_| anyhow!("permanent: bad author"))?;
-            let receipt = ReceiptMessage {
-                r#type: Some(receipt_message::Type::Delivery.into()),
-                timestamp: vec![p["ts"].as_u64().unwrap_or(0)],
-            };
-            let mut manager = core.manager()?;
-            manager.send_message(ServiceId::Aci(Aci::from(u)), receipt, now_ms() as u64).await?;
-            Ok(())
-        }
+        "sync_request" => send_sync(core, sync_request(p["what"].as_str().unwrap_or_default())?).await,
         other => Err(anyhow!("permanent: unknown outbox kind {other}")),
     }
 }
@@ -803,8 +894,7 @@ async fn send_read(core: &Rc<Core>, p: &Value) -> Result<()> {
         })
         .collect();
     if !read.is_empty() {
-        let sync = SyncMessage { read, ..SyncMessage::with_padding(&mut rand::rng()) };
-        manager.send_message(ServiceId::Aci(me), sync, now).await?;
+        send_sync(core, SyncMessage { read, ..Default::default() }).await?;
     }
     Ok(())
 }

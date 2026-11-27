@@ -18,6 +18,7 @@ pub mod profile;
 pub mod receive;
 pub mod send;
 pub mod service;
+pub mod sync;
 pub mod timeline;
 
 #[cfg(test)]

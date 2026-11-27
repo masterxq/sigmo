@@ -18,7 +18,6 @@ use presage::Manager;
 use presage_store_sqlite::{OnNewIdentity, SqliteConnectOptions, SqliteStore};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify};
-use tokio::task::AbortHandle;
 use tracing::{debug, warn};
 
 use crate::timeline::{Reader, Timeline};
@@ -104,6 +103,7 @@ pub struct CoreHandle {
     done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     sink: Arc<Gate>,
+    data_dir: PathBuf,
     /// `shutdown` was called (dropping the handle then does not wait again).
     stopping: AtomicBool,
 }
@@ -123,12 +123,15 @@ impl CoreHandle {
         id
     }
 
-    /// Answers a read-only query from the timeline database.
+    /// Answers a read-only query from the timeline database (`storage`: from the data directory).
     pub fn query(&self, json: &str) -> String {
         let q: Value = match serde_json::from_str(json) {
             Ok(q) => q,
             Err(e) => return json!({"error": format!("invalid query: {e}")}).to_string(),
         };
+        if q["q"] == "storage" {
+            return storage_json(&self.data_dir).to_string();
+        }
         let reader = match self.reader.lock() {
             Ok(r) => r,
             Err(p) => p.into_inner(),
@@ -175,6 +178,30 @@ impl Drop for CoreHandle {
             self.shutdown();
         }
     }
+}
+
+/// Bytes of a file or of all files below a directory (0 when missing).
+fn disk_usage(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    std::fs::read_dir(path)
+        .map(|entries| entries.filter_map(|e| e.ok()).map(|e| disk_usage(&e.path())).sum())
+        .unwrap_or(0)
+}
+
+/// Answer of the query `storage`: bytes used by the databases (with their WAL files), attachments and avatars.
+fn storage_json(dir: &Path) -> Value {
+    let db: u64 = ["sigmo.db", "sigmo.db-wal", "presage.db", "presage.db-wal", "presage.db-shm", "sigmo.db-shm"]
+        .iter()
+        .map(|f| disk_usage(&dir.join(f)))
+        .sum();
+    json!({
+        "db_bytes": db,
+        "attachments_bytes": disk_usage(&dir.join("attachments")),
+        "avatars_bytes": disk_usage(&dir.join("avatars")),
+    })
 }
 
 fn deliver(sink: &dyn EventSink, ev: &str, mut v: Value) {
@@ -230,6 +257,7 @@ fn start_inner(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
     let dir_lock = DirLock::acquire(&config.data_dir)?;
     restrict_permissions(&config.data_dir);
     let timeline_path = config.data_dir.join("sigmo.db");
+    let data_dir = config.data_dir.clone();
     let timeline = Timeline::open(&timeline_path, &config.db_key)?;
     let reader = Reader::open(&timeline_path, &config.db_key)?;
     let sink = Arc::new(Gate { sink, open: RwLock::new(true) });
@@ -287,6 +315,7 @@ fn start_inner(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
         done: Mutex::new(Some(done_rx)),
         thread: Mutex::new(Some(thread)),
         sink,
+        data_dir,
         stopping: AtomicBool::new(false),
     })
 }
@@ -312,7 +341,14 @@ pub(crate) async fn open_store(config: &Config) -> Result<SqliteStore> {
 }
 
 async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), servers = ?core.config.servers, "core started");
     crate::options::apply(&core);
+    // Downloads do not survive the process.
+    match core.db.borrow().reset_loading_attachments() {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(count = n, "interrupted downloads reset"),
+        Err(e) => warn!(error = %e, "cannot reset interrupted downloads"),
+    }
     crate::account::load_on_start(&core).await;
     // Tray and launcher badge start with the stored count, not with zero.
     core.emit_unread_total();
@@ -341,7 +377,7 @@ async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
             Msg::Shutdown => break,
         }
     }
-    crate::receive::stop(&core);
+    crate::receive::stop_and_wait(&core, Duration::from_secs(1)).await;
     core.store.close().await;
 }
 
@@ -349,6 +385,7 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
     use crate::{account, groups, profile, receive, send};
     match name {
         "link_secondary" => account::link_secondary(core, cmd).await,
+        "cancel_linking" => account::cancel_linking(core),
         "register_primary" => account::register_primary(core, cmd).await,
         "confirm_code" => account::confirm_code(core, cmd).await,
         "set_pin" => account::set_pin(core, cmd).await,
@@ -375,11 +412,16 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "group_leave" => groups::leave(core, cmd).await,
         "profile_set" => profile::profile_set(core, cmd).await,
         "contact_lookup" => profile::contact_lookup(core, cmd).await,
-        "attachment_download" => profile::attachment_download(core, cmd).await,
+        "attachment_download" => crate::attachments::attachment_download(core, cmd).await,
         "block" => profile::block(core, cmd).await,
         "verify_identity" => profile::verify_identity(core, cmd).await,
         "set_options" => crate::options::set_options(core, cmd).await,
         "submit_captcha" => send::submit_captcha(core, cmd).await,
+        "request_sync" => crate::sync::request(core, cmd["what"].as_str().unwrap_or_default()).map(|()| json!({})),
+        "network" => {
+            core.metered.set(cmd["metered"].as_bool().unwrap_or(false));
+            Ok(json!({"metered": core.metered.get()}))
+        }
         other => {
             let _ = id;
             Err(anyhow!("unknown_command: {other}"))
@@ -405,9 +447,23 @@ pub struct Core {
     pub store: SqliteStore,
     pub manager: RefCell<Option<Manager<SqliteStore, Registered>>>,
     pub registration: RefCell<Option<crate::account::RegistrationSession>>,
-    pub linking: RefCell<Option<AbortHandle>>,
+    pub linking: RefCell<Option<tokio::task::AbortHandle>>,
+    /// Counts `link_secondary` attempts; only the latest one may change the account state.
+    pub linking_attempt: Cell<u64>,
     /// Running receive loop.
-    pub receiving: RefCell<Option<AbortHandle>>,
+    pub receiving: RefCell<Option<crate::receive::ReceiveTask>>,
+    /// Signalled whenever a receive loop has ended.
+    pub receive_ended: Notify,
+    /// Incremented when the account goes away (logout); background tasks of the old account check it before
+    /// writing.
+    pub epoch: Cell<u64>,
+    /// A storage service read is running.
+    pub storage_running: Cell<bool>,
+    /// Profiles waiting to be fetched (ACIs) and whether the fetch worker runs.
+    pub profile_queue: RefCell<std::collections::VecDeque<String>>,
+    pub profile_worker: Cell<bool>,
+    /// The network is metered (command `network`): only voice notes are downloaded automatically.
+    pub metered: Cell<bool>,
     /// Mode of the connection: drain closes it after `queue_empty`.
     pub receive_drain: Cell<bool>,
     /// Incremented on every connect/stop, so a finishing loop knows whether it is still current.
@@ -436,7 +492,14 @@ impl Core {
             manager: RefCell::new(None),
             registration: RefCell::new(None),
             linking: RefCell::new(None),
+            linking_attempt: Cell::new(0),
             receiving: RefCell::new(None),
+            receive_ended: Notify::new(),
+            epoch: Cell::new(0),
+            storage_running: Cell::new(false),
+            profile_queue: RefCell::new(Default::default()),
+            profile_worker: Cell::new(false),
+            metered: Cell::new(false),
             receive_drain: Cell::new(false),
             receive_generation: Cell::new(0),
             online: Cell::new(false),

@@ -67,15 +67,16 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 
 | cmd | Felder | Wirkung / Folgeereignisse |
 |---|---|---|
-| `link_secondary` | `device_name` | `provisioning_url {url}` (als QR anzeigen), dann `account_state`; `result` erst nach dem Koppeln (oder Fehler `linking failed: …`, `cancelled`) |
+| `link_secondary` | `device_name` | `provisioning_url {url}` (als QR anzeigen), dann `account_state`; `result` erst nach dem Koppeln oder mit Fehler `provisioning_expired` (Code serverseitig abgelaufen; erneut `link_secondary` für einen neuen Code), `linking_failed: …`, `cancelled`. Ein neuer `link_secondary` beendet einen laufenden (der antwortet `cancelled`, ohne den Zustand zu ändern). Danach fordert der Kern Kontakte, Blockliste und Einstellungen beim Hauptgerät an und liest den Storage Service (siehe Sync) |
+| `cancel_linking` | | beendet ein laufendes Koppeln (`account_state` `unregistered`); `data {cancelled}` (false: lief keins) |
 | `register_primary` | `phone` (E.164), `captcha` (optional), `transport` `sms`/`voice` | `registration {step, ...}`; Sitzung bleibt erhalten, `voice` danach in derselben Sitzung |
-| `confirm_code` | `code`, `pin` (optional) | `account_state` |
+| `confirm_code` | `code`, `pin` (optional, wird nicht verwendet) | `account_state`; bei Registrierungssperre `registration {step:"failed", message:"registration_lock"}` und Fehler `registration_lock` (nicht unterstützt) |
 | `set_pin` | `pin` | Signal-PIN (SVR) setzen; derzeit immer Fehler `not_supported: …` |
 | `logout` | | Konto lokal entfernen |
 | `devices` | | `result.data.devices [{id, name, created, last_seen, this_device}]` |
 | `unlink_device` | `device_id` | |
 | `connect` | `mode` `persistent`/`drain` | `connection`; bei `drain` nach `queue_empty` selbst trennen (siehe Verbindung) |
-| `disconnect` | | `connection {state:"offline"}` |
+| `disconnect` | | `connection {state:"offline"}`; hat inzwischen ein neuerer `connect` die Verbindung übernommen, bleibt sie bestehen (`data {generation_changed:true}`) |
 | `send` | `thread`, `body`, `quote` `{author, ts}` (optional), `attachments` `[path` oder `{path, voice_note}]` (`voice_note:true` = Sprachnachricht), `local_id` | `message_new` sofort (Status `pending`), später `message_updated`; `result.data {message_id, ts}`; leert den Entwurf des Threads |
 | `react` | `thread`, `target_author`, `target_ts`, `emoji`, `remove` | `message_updated`; `data {message_id}` |
 | `edit` | `thread`, `target_ts`, `body` | `message_updated` (nur eigene, Signal-Grenze 24 h, sonst `edit_window_expired`); `data {message_id}` |
@@ -95,17 +96,20 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `profile_set` | `given_name`, `family_name`, `about`, `avatar` (Pfad, `""` entfernt, fehlt = unverändert) | `profile_updated`; `data` wie Abfrage `profile` |
 | `contact_lookup` | `phone` oder `username` | `result.data {aci, name}` oder Fehler `not_found` |
 | `attachment_download` | `message_id`, `index` | `message_updated`; `data {file}` oder `{already:true}` |
-| `block` | `aci` oder `group`, `blocked` | `thread_updated`; `data {blocked, synced}` |
+| `block` | `aci` oder `group`, `blocked` | `thread_updated`, `contacts_changed`; `data {blocked, synced}` (`synced`: Blocklisten-Sync an die eigenen Geräte liegt in der Warteschlange) |
 | `verify_identity` | `aci`, `verified` | `data {safety_number, verified}` |
 | `submit_captcha` | `captcha` (Token aus `signalcaptcha://…`, Präfix wird entfernt), `token` (aus `captcha_required`, optional = der offene) | löst die Server-Prüfung, danach sendet die Warteschlange weiter; Fehler `no_challenge`, `captcha rejected: …` |
-| `set_options` | `read_receipts`, `typing_indicators`, `link_previews` (je bool, optional; fehlt = unverändert) | `data` wie Abfrage `options`; bei Änderung Ereignis `options`; auf dem Hauptgerät Sync an gekoppelte Geräte |
+| `set_options` | `read_receipts`, `typing_indicators`, `link_previews` (je bool), `auto_download_max_bytes` (Zahl, 0 = aus), je optional, fehlt = unverändert | `data` wie Abfrage `options`; bei Änderung Ereignis `options`; auf dem Hauptgerät Sync der Schalter an gekoppelte Geräte |
+| `request_sync` | `what` `contacts`/`blocked`/`config`/`groups` | fordert beim Hauptgerät erneut an (`contacts` liest zusätzlich den Storage Service) bzw. liest den Storage Service (`groups`); Ereignisse `sync`; nur auf gekoppelten Geräten (sonst `not_supported`) |
+| `network` | `metered` (bool) | Laufzeitzustand, nicht gespeichert: bei Volumentarif lädt der Kern nur noch Sprachnachrichten automatisch; `data {metered}` |
 
 Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung nach `:`): `not_registered`,
 `already_registered`, `unknown_command`, `not_found`, `not_member`, `forbidden`, `last_admin`, `conflict`,
 `rate_limited`, `rejected`, `invalid_phone`, `no_identity`, `not_supported`, `edit_window_expired`,
 `no_registration_session`, `wrong_code`, `registration_lock`, `session_expired`, `unknown group: …`,
 `invalid group: …`, `invalid thread id: …`, `message not found`, `empty message`, `missing seconds`,
-`invalid seconds: …`. Andere Fehler sind freier Text. Beim Start (`sigmo_core_start`) zusätzlich `core_running: …`.
+`invalid seconds: …`, `provisioning_expired`, `linking_failed: …`, `cancelled`. Andere Fehler sind freier Text.
+Fehler von `sigmo_core_start` siehe Brücke.
 
 ## Ereignisse (`EventSink::deliver`)
 
@@ -113,9 +117,11 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 |---|---|
 | `account_state` | `state` `unregistered`/`linking`/`registering`/`registered`, `number`, `aci`, `device_id`, `primary` |
 | `provisioning_url` | `url` |
-| `registration` | `step` `captcha_required`/`code_sent`/`voice_available` `{in_seconds}`/`pin_required`/`failed`, `message` (Felder je Schritt siehe unten) |
+| `registration` | `step` `captcha_required`/`code_sent`/`voice_available` `{in_seconds}`/`failed`, `message` (Felder je Schritt siehe unten) |
 | `connection` | `state` `offline`/`connecting`/`online`/`draining`, `error` (nur bei `offline` nach Abbruch) |
 | `queue_empty` | (je Verbindung, siehe Verbindung) |
+| `sync` | `what`, `state`, `count` (optional), `error` (optional), `at` - siehe Sync |
+| `contacts_changed` | (keine Felder) - Kontakte oder Profile haben sich geändert (Kontakt-Sync, Storage Service, Profilabruf, `contact_lookup`, Blockieren): Abfrage `contacts` neu laden |
 | `message_new` | `message` (siehe unten) |
 | `message_updated` | `message` |
 | `message_removed` | `thread`, `id` |
@@ -127,10 +133,10 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 | `notify_clear` | `thread` - auf anderem Gerät gelesen |
 | `profile_updated` | `profile` |
 | `group_updated` | `thread` (Thread-ID als Zeichenkette, kein Objekt; Objekt per Abfrage `thread`) |
-| `identity_changed` | `aci` |
+| `identity_changed` | `aci` - der Sicherheitsschlüssel hat sich geändert; im Chat `c:<aci>` steht zusätzlich die Systemnachricht `identity_changed` |
 | `call_incoming` | `thread`, `video` - Platzhalter, Anrufe noch nicht umgesetzt |
 | `error` | `scope` (`account`, `send`), `message` |
-| `options` | `read_receipts`, `typing_indicators`, `link_previews` - nach `set_options` oder Sync vom Hauptgerät |
+| `options` | `read_receipts`, `typing_indicators`, `link_previews`, `auto_download_max_bytes` - nach `set_options` oder Sync vom Hauptgerät |
 | `captcha_required` | `scope` (`send`), `token`, `options` (z. B. `["recaptcha","pushChallenge"]`) - der Server nimmt erst nach einer Prüfung wieder Nachrichten an (siehe unten) |
 
 ### Felder von `registration`
@@ -140,8 +146,7 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 | `code_sent` | `transport` (`sms`/`voice`), `next_sms`, `next_call`, `next_verification_attempt` (Sekunden oder null) |
 | `voice_available` | `in_seconds`; kommt direkt nach `code_sent`, sobald der Server `nextCall` liefert |
 | `captcha_required` | - (Captcha von `https://signalcaptchas.org/registration/generate.html`, dann `register_primary` mit `captcha`) |
-| `pin_required` | `message`, `time_remaining` (Registrierungssperre; Wiederherstellen per PIN ist nicht umgesetzt) |
-| `failed` | `message` (`rate_limited`, `wrong code`, `verification session expired` oder Servertext), ggf. `retry_after` (Sekunden), `next_sms`, `next_call` |
+| `failed` | `message` (`rate_limited`, `wrong code`, `verification session expired`, `registration_lock` (mit `time_remaining`; Wiederherstellen per PIN ist nicht umgesetzt) oder Servertext), ggf. `retry_after` (Sekunden), `next_sms`, `next_call` |
 
 ### Verbindung
 
@@ -155,6 +160,9 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 4. Bei Verbindungsabbruch kommt `connection{state:"offline", error}`. Der Kern verbindet nicht selbst neu; das
    entscheidet die Plattform (SyncScheduler).
 5. Ohne Konto schlägt `connect` mit `not_registered` fehl.
+6. Der Kern quittiert eine Nachricht dem Server erst, wenn er sie verarbeitet hat. Trennen (`disconnect`, Ende einer
+   `drain`-Verbindung, `logout`, `shutdown`) wartet das laufende Element ab; nicht verarbeitete Nachrichten liefert der
+   Server bei der nächsten Verbindung erneut. `offline` kann deshalb nach dem Trennen kurz verzögert kommen.
 
 ### Captcha beim Senden
 
@@ -165,10 +173,35 @@ Die Oberfläche zeigt `https://signalcaptchas.org/challenge/generate.html` (nich
 Ohne `recaptcha` in `options` (nur Push-Prüfung, die Sigmo nicht kann) wird die Nachricht `failed` und es kommt
 `error {scope:"send"}`. Nach einem Neustart fragt der Server beim nächsten Versuch erneut.
 
-### Datenschutz-Optionen
+### Sync
+
+Was die eigenen Geräte und der Storage Service übergeben haben, je Bereich (`what`) mit Zustand (`state`
+`none`/`requested`/`running`/`done`/`failed`), gespeichert und als Ereignis `sync` gemeldet:
+
+| what | Bedeutung |
+|---|---|
+| `contacts` | Kontakt-Sync des Hauptgeräts (Namen aus dessen Adressbuch, Nummern). `done` mit `count`; `failed` mit `error` (`download_failed`) |
+| `groups` | Storage Service: Gruppen und Kontaktdatensätze (Namen, Nummern, Profilschlüssel). `running` während des Lesens, `done` mit `count` (Gruppen) |
+| `blocked` | Blocklisten-Sync des Hauptgeräts |
+| `config` | Einstellungs-Sync des Hauptgeräts (siehe Optionen) |
+| `queue` | Abholen der Server-Warteschlange der aktuellen Verbindung: `running` mit `count` (bisher verarbeitet, höchstens einmal je Sekunde), `done` mit `count` bei `queue_empty` |
+
+- Nach dem Koppeln fordert der Kern `contacts`, `blocked` und `config` über die Warteschlange an (gesendet nach dem
+  ersten `queue_empty`) und liest den Storage Service. Unbeantwortete Anforderungen wiederholt er bei einem späteren
+  `queue_empty` nach einer Stunde, fehlgeschlagene sofort; ein fehlgeschlagener Storage-Service-Lauf wird nach
+  10 min wiederholt. Ein Hauptgerät fordert nichts an.
+- Der Gesprächsverlauf des Hauptgeräts wird nie übertragen (keine Unterstützung für die Verlaufsübertragung beim
+  Koppeln); die Abfrage `sync_state` meldet das als `history:"unsupported"`. Sichtbar sind nur Nachrichten ab dem
+  Koppeln.
+- Kontakte entstehen aus dem Kontakt-Sync, dem Storage Service, Profilabrufen (Absender, Gruppenmitglieder) und
+  `contact_lookup`. Profile werden in einer gedrosselten Warteschlange geholt; Änderungen melden `contacts_changed`.
+
+### Optionen
 
 Gespeichert in `sigmo.db` (bleiben nach `logout`), Vorgaben `read_receipts:true`, `typing_indicators:true`,
-`link_previews:false`. Wie bei Signal gegenseitig:
+`link_previews:false`, `auto_download_max_bytes:2097152` (Bilder, Sticker und Sprachnachrichten bis zu dieser Größe
+werden beim Empfang geladen; 0 = nie; bei `network {metered:true}` nur Sprachnachrichten). Wie bei Signal
+gegenseitig:
 - `read_receipts:false`: `mark_read` schickt keine Lesebestätigungen an Absender (der Gelesen-Sync an eigene Geräte
   geht weiter); eingehende Lese-/Angesehen-Bestätigungen werden ignoriert (Status bleibt höchstens `delivered`).
   Zustellbestätigungen gehen immer.
@@ -187,6 +220,7 @@ anderen Gerät). Der Kern erzeugt derzeit:
 |---|---|
 | `group_update` | Gruppe geändert (Titel, Mitglieder, Rechte, Bild ...) |
 | `expire_timer:<sekunden>` | Zeit für verschwindende Nachrichten gesetzt, `0` = aus |
+| `identity_changed` | Sicherheitsschlüssel des Kontakts hat sich geändert (`author` = Kontakt; Sicherheitsnummer neu prüfen) |
 
 Systemnachrichten zählen nicht als ungelesen, lösen kein `notify` aus und werden nicht zu `thread.last_snippet`.
 Eigene Änderungen (Gruppenänderungen, Timer, auch von einem anderen eigenen Gerät) haben `author` = eigene ACI und
@@ -217,7 +251,9 @@ Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs 
 | `message` | `id` | `message` oder `null` |
 | `search` | `text`, `thread` (optional, ohne = alle Chats), `limit` (Vorgabe 50, höchstens 500) | `[message]`, neueste zuerst (siehe unten) |
 | `unread_total` | | Zahl, wie Ereignis `unread_total` |
-| `options` | | `{read_receipts, typing_indicators, link_previews}` |
+| `options` | | `{read_receipts, typing_indicators, link_previews, auto_download_max_bytes}` |
+| `sync_state` | | `{contacts, groups, blocked, config, queue}` je `{state, count?, error?, at}` (`state:"none"` = nie gelaufen), dazu `history:"unsupported"` |
+| `storage` | | `{db_bytes, attachments_bytes, avatars_bytes}` - Platzbedarf im Datenordner (beide Datenbanken samt WAL, Anhänge, Profilbilder) |
 | `contacts` | `filter` (optional) | `[{aci, name, number, username, avatar, blocked}]` |
 | `profile` | | `{given_name, family_name, about, avatar, number, username}` |
 | `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [{aci, name}], invite_link, i_am_admin}` oder `null` |

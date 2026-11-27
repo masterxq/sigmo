@@ -814,6 +814,50 @@ impl Timeline {
         Ok(())
     }
 
+    /// Blocked contacts (ACI, number) and blocked groups (thread ids).
+    pub fn blocked_lists(&self) -> Result<(Vec<(String, String)>, Vec<String>)> {
+        let contacts = self
+            .conn
+            .prepare("SELECT aci, number FROM contacts WHERE blocked = 1")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let groups = self
+            .conn
+            .prepare("SELECT id FROM threads WHERE kind = 'group' AND blocked = 1")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((contacts, groups))
+    }
+
+    /// The contact with this phone number.
+    pub fn contact_by_number(&self, number: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT aci FROM contacts WHERE number = ?1", [number], |r| r.get(0)).optional()?)
+    }
+
+    /// ACIs of all known contacts and contact threads (without ourselves).
+    pub fn known_acis(&self) -> Result<Vec<String>> {
+        let rows = self
+            .conn
+            .prepare("SELECT aci FROM contacts UNION SELECT substr(id, 3) FROM threads WHERE kind = 'contact'")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows.into_iter().filter(|a| *a != self.self_aci).collect())
+    }
+
+    /// Group revision of a thread (None for unknown threads).
+    pub fn thread_revision(&self, id: &str) -> Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT revision FROM threads WHERE id = ?1", [id], |r| r.get(0)).optional()?)
+    }
+
+    /// Attachments left in state `loading` by an ended process go back to `remote`. Returns the number of messages.
+    pub fn reset_loading_attachments(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE messages SET attachments = replace(attachments, '\"state\":\"loading\"', '\"state\":\"remote\"')
+             WHERE attachments LIKE '%\"state\":\"loading\"%'",
+            [],
+        )?)
+    }
+
     pub fn contact_blocked(&self, aci: &str) -> Result<bool> {
         Ok(self
             .conn
@@ -898,6 +942,12 @@ impl Timeline {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(items)
+    }
+
+    /// Replaces the payload of a queued item (for example with the pointers of uploaded attachments).
+    pub fn outbox_set_payload(&self, id: i64, payload: &Value) -> Result<()> {
+        self.conn.execute("UPDATE outbox SET payload = ?2 WHERE id = ?1", params![id, payload.to_string()])?;
+        Ok(())
     }
 
     pub fn outbox_len(&self) -> Result<i64> {
@@ -1374,6 +1424,7 @@ pub fn query(conn: &Connection, q: &Value) -> Result<Value> {
         "message" => Ok(message_json(conn, q["id"].as_i64().unwrap_or(0))?.unwrap_or(Value::Null)),
         "search" => search_json(conn, s("thread"), s("text"), q["limit"].as_i64().unwrap_or(50)),
         "contacts" => contacts_json(conn, s("filter")),
+        "sync_state" => Ok(crate::sync::state_json(conn)),
         "profile" => profile_json(conn),
         "group" => group_json(conn, s("group")),
         "identity" => identity_json(conn, s("aci")),

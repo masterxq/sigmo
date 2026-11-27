@@ -355,7 +355,7 @@ fn privacy_options() {
         let f = Fixture::new().await;
         assert_eq!(
             f.query(json!({"q": "options"})),
-            json!({"read_receipts": true, "typing_indicators": true, "link_previews": false})
+            json!({"read_receipts": true, "typing_indicators": true, "link_previews": false, "auto_download_max_bytes": 2097152})
         );
         crate::options::apply(&f.core);
         assert!(!presage::model::previews::link_previews_enabled());
@@ -364,7 +364,13 @@ fn privacy_options() {
         let o = crate::options::set_options(&f.core, &json!({"read_receipts": false, "typing_indicators": false}))
             .await
             .unwrap();
-        assert_eq!(o, json!({"read_receipts": false, "typing_indicators": false, "link_previews": false}));
+        assert_eq!(
+            o,
+            json!({"read_receipts": false, "typing_indicators": false, "link_previews": false, "auto_download_max_bytes": 2097152})
+        );
+        let o = crate::options::set_options(&f.core, &json!({"auto_download_max_bytes": 0})).await.unwrap();
+        assert_eq!(o["auto_download_max_bytes"], 0);
+        assert!(crate::options::set_options(&f.core, &json!({"auto_download_max_bytes": -1})).await.is_err());
         assert!(f.take_events().iter().any(|e| e["ev"] == "options" && e["read_receipts"] == false));
         assert_eq!(f.query(json!({"q": "options"}))["typing_indicators"], false);
 
@@ -406,7 +412,7 @@ fn privacy_options() {
         crate::receive::ingest(&f.core, &f.content(f.me, ts + 4, sync.into())).await.unwrap();
         assert_eq!(
             f.query(json!({"q": "options"})),
-            json!({"read_receipts": true, "typing_indicators": false, "link_previews": true})
+            json!({"read_receipts": true, "typing_indicators": false, "link_previews": true, "auto_download_max_bytes": 0})
         );
         assert!(presage::model::previews::link_previews_enabled());
         crate::options::set_options(&f.core, &json!({"link_previews": false})).await.unwrap();
@@ -793,4 +799,123 @@ fn shutdown_ends_the_core_and_its_events() {
     // The directory is free again.
     let again = crate::core::start(Config::new(dir.path(), key), Box::new(Collect(events.clone()))).unwrap();
     assert!(again.shutdown());
+}
+
+#[test]
+fn contact_sync_and_sync_state() {
+    run(async {
+        let f = Fixture::new().await;
+        f.core.db.borrow().kv_set("primary", "0").unwrap();
+        // After linking: requests to the primary device go through the outbox, nothing waits for the network.
+        crate::sync::after_linking(&f.core);
+        let kinds: Vec<String> = f.core.db.borrow().outbox_items().unwrap().into_iter().map(|i| i.payload["what"].to_string()).collect();
+        assert_eq!(kinds, vec!["\"contacts\"", "\"blocked\"", "\"config\""]);
+        let state = f.query(json!({"q": "sync_state"}));
+        assert_eq!(state["contacts"]["state"], "requested");
+        assert_eq!(state["history"], "unsupported");
+        assert!(f.take_events().iter().any(|e| e["ev"] == "sync" && e["what"] == "contacts" && e["state"] == "requested"));
+
+        // A sync that could not be downloaded is a failure and is requested again on the next queue_empty.
+        crate::sync::contacts_received(&f.core, true, None).await;
+        assert_eq!(f.query(json!({"q": "sync_state"}))["contacts"]["state"], "failed");
+        f.core.db.borrow().conn().execute("DELETE FROM outbox", []).unwrap();
+        f.core.storage_running.set(true); // no storage service here
+        crate::sync::on_queue_empty(&f.core);
+        let items = f.core.db.borrow().outbox_items().unwrap();
+        assert_eq!(items.len(), 1, "only the failed contacts sync is repeated: {items:?}");
+        assert_eq!(items[0].kind, "sync_request");
+
+        // The contacts arrive: names and numbers, an event to reload the list, and the phase is done.
+        let carol = Uuid::new_v4();
+        let contacts = vec![
+            presage::model::contacts::Contact {
+                uuid: carol,
+                phone_number: Some(PhoneNumber::from_str("+4915100000003").unwrap()),
+                name: "Carol".into(),
+                verified: Default::default(),
+                profile_key: vec![],
+                expire_timer: 0,
+                expire_timer_version: 1,
+                inbox_position: 0,
+                avatar: None,
+            },
+            presage::model::contacts::Contact {
+                uuid: f.me,
+                phone_number: None,
+                name: "Me".into(),
+                verified: Default::default(),
+                profile_key: vec![],
+                expire_timer: 0,
+                expire_timer_version: 1,
+                inbox_position: 0,
+                avatar: None,
+            },
+        ];
+        f.take_events();
+        crate::sync::contacts_received(&f.core, true, Some(contacts)).await;
+        let list = f.query(json!({"q": "contacts"}));
+        assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+        assert_eq!(list[0]["name"], "Carol");
+        assert_eq!(list[0]["number"], "+4915100000003");
+        let ev = f.take_events();
+        assert!(ev.iter().any(|e| e["ev"] == "contacts_changed"), "{ev:?}");
+        assert!(ev.iter().any(|e| e["ev"] == "sync" && e["what"] == "contacts" && e["state"] == "done" && e["count"] == 2));
+        // Done: not requested again.
+        f.core.db.borrow().conn().execute("DELETE FROM outbox", []).unwrap();
+        crate::sync::on_queue_empty(&f.core);
+        assert!(f.core.db.borrow().outbox_items().unwrap().is_empty());
+
+        // A primary device never asks.
+        f.core.db.borrow().kv_set("primary", "1").unwrap();
+        assert!(crate::sync::request(&f.core, "contacts").is_err());
+        assert!(crate::sync::request(&f.core, "everything").is_err());
+    });
+}
+
+#[test]
+fn block_list_and_options_sync_through_the_outbox() {
+    run(async {
+        let f = Fixture::new().await;
+        f.core.db.borrow().kv_set("primary", "1").unwrap();
+        let r = crate::profile::block(&f.core, &json!({"aci": f.bob.to_string(), "blocked": true})).await.unwrap();
+        assert_eq!(r["synced"], true);
+        crate::options::set_options(&f.core, &json!({"read_receipts": false})).await.unwrap();
+        let items = f.core.db.borrow().outbox_items().unwrap();
+        let kinds: Vec<&str> = items.iter().map(|i| i.kind.as_str()).collect();
+        assert_eq!(kinds, vec!["sync", "sync"]);
+        use presage::libsignal_service::prelude::ProtobufMessage;
+        use base64::Engine;
+        let decode = |i: &crate::timeline::OutboxItem| {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(i.payload["proto"].as_str().unwrap()).unwrap();
+            SyncMessage::decode(bytes.as_slice()).unwrap()
+        };
+        match decode(&items[0]).content {
+            Some(sync_message::Content::Blocked(b)) => assert_eq!(b.acis, vec![f.bob.to_string()]),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(decode(&items[1]).content, Some(sync_message::Content::Configuration(_))));
+    });
+}
+
+#[test]
+fn identity_change_shows_in_the_chat() {
+    run(async {
+        let f = Fixture::new().await;
+        crate::receive::ingest(&f.core, &f.text(1000, "hi")).await.unwrap();
+        let verified = |key: u8| presage::libsignal_service::proto::Verified {
+            destination_aci: Some(f.bob.to_string()),
+            destination_aci_binary: None,
+            identity_key: Some(vec![key; 33]),
+            state: Some(0),
+            null_message: None,
+        };
+        let sync = |v| SyncMessage { content: Some(sync_message::Content::Verified(v)), ..Default::default() };
+        crate::receive::ingest(&f.core, &f.content(f.me, 2000, sync(verified(1)).into())).await.unwrap();
+        crate::receive::ingest(&f.core, &f.content(f.me, 3000, sync(verified(2)).into())).await.unwrap();
+        let msgs = f.query(json!({"q": "messages", "thread": f.bob_thread()}));
+        let system: Vec<&Value> = msgs.as_array().unwrap().iter().filter(|m| m["kind"] == "system").collect();
+        assert_eq!(system.len(), 1, "{msgs}");
+        assert_eq!(system[0]["body"], "identity_changed");
+        assert!(f.take_events().iter().any(|e| e["ev"] == "identity_changed"));
+    });
 }

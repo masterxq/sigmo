@@ -303,8 +303,7 @@ fn validate_description(d: &str) -> Result<String> {
 }
 
 fn parse_aci(s: &str) -> Result<Aci> {
-    let s = s.strip_prefix("c:").unwrap_or(s);
-    Ok(Aci::from(Uuid::parse_str(s).map_err(|_| anyhow!("invalid aci: {s}"))?))
+    Ok(Aci::from(ids::parse_aci(s)?))
 }
 
 /// A list of ACIs without duplicates and without ourselves.
@@ -615,7 +614,11 @@ async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group, emit: bool) 
         let timer = group.disappearing_messages_timer.as_ref().map_or(0, |t| t.duration);
         let _ = db.set_expire_timer(&id, i64::from(timer));
     }
-    update_avatar(core, mk, &id, &group.avatar, group.revision).await;
+    learn_member_profiles(core, group, &self_aci).await;
+    if core.db.borrow().kv_get(&format!("group_avatar_key:{id}")).ok().flatten().unwrap_or_default() != group.avatar {
+        let (core, mk, id, key, revision) = (core.clone(), *mk, id.clone(), group.avatar.clone(), group.revision);
+        tokio::task::spawn_local(async move { update_avatar(&core, &mk, &id, &key, revision).await });
+    }
     if emit {
         core.emit_thread(&id);
         core.emit.emit("group_updated", json!({"thread": id}));
@@ -623,13 +626,31 @@ async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group, emit: bool) 
     id
 }
 
+/// The group state carries every member's profile key: store new ones and fetch the profiles, so that members
+/// who never wrote to us get names.
+async fn learn_member_profiles(core: &Rc<Core>, group: &Group, self_aci: &str) {
+    let mut store = core.store.clone();
+    for m in &group.members {
+        let aci = m.aci.service_id_string();
+        if aci == self_aci || m.profile_key.get_bytes() == [0u8; 32] {
+            continue;
+        }
+        let sid = ServiceId::Aci(m.aci);
+        let known = store.profile_key(&sid).await.ok().flatten();
+        if known.is_none_or(|k| k.get_bytes() != m.profile_key.get_bytes()) {
+            if let Err(e) = store.upsert_profile_key(&Uuid::from(m.aci), m.profile_key).await {
+                warn!(error = %e, "cannot store a member's profile key");
+                continue;
+            }
+        }
+        crate::profile::schedule_profile_fetch(core, &aci);
+    }
+}
+
 /// Downloads the group avatar when its CDN key changed.
 async fn update_avatar(core: &Rc<Core>, mk: &[u8; 32], id: &str, key: &str, revision: u32) {
     let kv_key = format!("group_avatar_key:{id}");
-    let known = core.db.borrow().kv_get(&kv_key).ok().flatten().unwrap_or_default();
-    if known == key {
-        return;
-    }
+    let epoch = core.epoch.get();
     let path = core.avatars_dir().join(format!("{}.img", id.replace(':', "_")));
     if key.is_empty() {
         let _ = std::fs::remove_file(&path);
@@ -640,7 +661,11 @@ async fn update_avatar(core: &Rc<Core>, mk: &[u8; 32], id: &str, key: &str, revi
     }
     let Ok(mut manager) = core.manager() else { return };
     let context = GroupContextV2 { master_key: Some(mk.to_vec()), revision: Some(revision), group_change: None };
-    match manager.retrieve_group_avatar(context).await {
+    let result = manager.retrieve_group_avatar(context).await;
+    if core.epoch.get() != epoch {
+        return;
+    }
+    match result {
         Ok(Some(bytes)) => {
             let _ = std::fs::create_dir_all(core.avatars_dir());
             if std::fs::write(&path, bytes).is_ok() {
@@ -870,7 +895,7 @@ mod future_size {
             size(&|c, v| crate::send::thread_set_expiry(c, v)),
             size(&|c, v| crate::profile::profile_set(c, v)),
             size(&|c, v| crate::profile::contact_lookup(c, v)),
-            size(&|c, v| crate::profile::attachment_download(c, v)),
+            size(&|c, v| crate::attachments::attachment_download(c, v)),
             size(&|c, v| crate::profile::block(c, v)),
             size(&|c, v| crate::profile::verify_identity(c, v)),
         ];
