@@ -301,7 +301,7 @@ Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs 
 | `options` | | `{read_receipts, typing_indicators, link_previews, auto_download_max_bytes}` |
 | `sync_state` | | `{contacts, groups, blocked, config, queue}` je `{state, count?, error?, at}` (`state:"none"` = nie gelaufen), dazu `history:"unsupported"` |
 | `storage` | | `{db_bytes, attachments_bytes, avatars_bytes}` - Platzbedarf im Datenordner (beide Datenbanken samt WAL, Anhänge, Profilbilder) |
-| `contacts` | `filter` (optional) | `[{aci, name, number, username, avatar, blocked}]` |
+| `contacts` | `filter` (optional) | `[{aci, name, number, username, avatar, blocked, about, about_emoji}]` (`about`/`about_emoji`: Info aus dem Profil, leer wenn unbekannt) |
 | `profile` | | `{given_name, family_name, about, avatar, number, username}` |
 | `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [{aci, name}], invite_link, i_am_admin}` oder `null` |
 | `identity` | `aci` | `{safety_number, verified}` |

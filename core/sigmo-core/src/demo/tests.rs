@@ -117,6 +117,7 @@ fn sample_account_is_complete_at_start() {
     assert_eq!(find("Tobias Lang").unwrap()["blocked"], true);
     assert_eq!(find("Clara Wagner").unwrap()["number"], "+4915100000105");
     assert!(!find("Clara Wagner").unwrap()["avatar"].as_str().unwrap().is_empty());
+    assert_eq!(find("Clara Wagner").unwrap()["about"], "Fotografie und Berge");
     let sync = d.q(json!({"q": "sync_state"}));
     for what in ["contacts", "groups", "blocked", "config"] {
         assert_eq!(sync[what]["state"], "done", "{what}");

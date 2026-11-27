@@ -281,6 +281,8 @@ fn apply_profile(core: &Core, aci: &str, is_self: bool, profile: &Profile, avata
         if let Some(a) = &avatar {
             changed |= db.set_contact_avatar(aci, a).is_ok();
         }
+        let about = (profile.about.as_deref().unwrap_or_default(), profile.about_emoji.as_deref().unwrap_or_default());
+        changed |= db.set_contact_about(aci, about.0, about.1).unwrap_or(false);
         (changed, db.refresh_contact_thread_title(aci).ok().flatten())
     };
     if let Some(t) = thread {

@@ -92,7 +92,9 @@ CREATE TABLE IF NOT EXISTS contacts (
     avatar TEXT NOT NULL DEFAULT '',
     blocked INTEGER NOT NULL DEFAULT 0,
     identity_key BLOB,
-    verified INTEGER NOT NULL DEFAULT 0
+    verified INTEGER NOT NULL DEFAULT 0,
+    about TEXT NOT NULL DEFAULT '',
+    about_emoji TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY,
@@ -155,6 +157,12 @@ fn migrate(conn: &Connection) -> Result<()> {
     };
     if !has_column("threads", "expire_version")? {
         conn.execute_batch("ALTER TABLE threads ADD COLUMN expire_version INTEGER NOT NULL DEFAULT 1")?;
+    }
+    if !has_column("contacts", "about")? {
+        conn.execute_batch(
+            "ALTER TABLE contacts ADD COLUMN about TEXT NOT NULL DEFAULT '';
+             ALTER TABLE contacts ADD COLUMN about_emoji TEXT NOT NULL DEFAULT '';",
+        )?;
     }
     let fts_exists: bool = conn
         .prepare("SELECT 1 FROM sqlite_master WHERE name = 'messages_fts'")?
@@ -785,6 +793,17 @@ impl Timeline {
         Ok(n > 0)
     }
 
+    /// The "about" text of a contact's profile. Returns whether it changed.
+    pub fn set_contact_about(&self, aci: &str, about: &str, emoji: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "INSERT INTO contacts (aci, about, about_emoji) VALUES (?1, ?2, ?3)
+             ON CONFLICT (aci) DO UPDATE SET about = excluded.about, about_emoji = excluded.about_emoji
+             WHERE about <> excluded.about OR about_emoji <> excluded.about_emoji",
+            params![aci, about, emoji],
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn set_contact_avatar(&self, aci: &str, path: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO contacts (aci, avatar) VALUES (?1, ?2) ON CONFLICT (aci) DO UPDATE SET avatar = excluded.avatar",
@@ -1272,7 +1291,7 @@ fn search_json(conn: &Connection, thread: &str, text: &str, limit: i64) -> Resul
 fn contacts_json(conn: &Connection, filter: &str) -> Result<Value> {
     let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
     let mut stmt = conn.prepare(
-        "SELECT aci, name, profile_name, number, username, avatar, blocked FROM contacts
+        "SELECT aci, name, profile_name, number, username, avatar, blocked, about, about_emoji FROM contacts
          WHERE aci <> ?1 AND (name <> '' OR profile_name <> '' OR number <> '' OR username <> '')
          ORDER BY CASE WHEN name <> '' THEN name WHEN profile_name <> '' THEN profile_name ELSE number END COLLATE NOCASE",
     )?;
@@ -1297,6 +1316,8 @@ fn contacts_json(conn: &Connection, filter: &str) -> Result<Value> {
                 "username": username,
                 "avatar": r.get::<_, String>(5)?,
                 "blocked": r.get::<_, bool>(6)?,
+                "about": r.get::<_, String>(7)?,
+                "about_emoji": r.get::<_, String>(8)?,
             }))
         })?
         .filter_map(|r| r.ok())
