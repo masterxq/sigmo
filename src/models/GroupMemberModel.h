@@ -51,6 +51,8 @@ public:
     QStringList memberAcis() const;
 
     Q_INVOKABLE void reload();
+    // The row of a member or invitation as a map with the role names as keys; empty when aci is neither (any more).
+    Q_INVOKABLE QVariantMap member(const QString &aci) const;
 
 Q_SIGNALS:
     void groupChanged();

@@ -91,6 +91,20 @@ QStringList GroupMemberModel::memberAcis() const
     return out;
 }
 
+QVariantMap GroupMemberModel::member(const QString &aci) const
+{
+    for (int row = 0; row < m_rows.size(); ++row) {
+        if (m_rows.at(row).value(QStringLiteral("aci")).toString() != aci)
+            continue;
+        QVariantMap out;
+        const auto roles = roleNames();
+        for (auto it = roles.cbegin(); it != roles.cend(); ++it)
+            out.insert(QString::fromLatin1(it.value()), data(index(row), it.key()));
+        return out;
+    }
+    return {};
+}
+
 void GroupMemberModel::reload()
 {
     beginResetModel();

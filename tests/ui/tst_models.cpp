@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Model behaviour against MockCore: paging, live updates, grouping, thread ordering.
 #include "ContactModel.h"
+#include "GroupMemberModel.h"
 #include "MessageModel.h"
 #include "MockCore.h"
 #include "MockPhoneBook.h"
@@ -165,6 +166,20 @@ private Q_SLOTS:
         QTRY_VERIFY(!resultFor().isEmpty());
         QVERIFY(resultFor().at(1).toBool());
         QVERIFY(resultFor().at(3).toMap().value(QStringLiteral("thread")).toString().startsWith(QStringLiteral("g:")));
+    }
+
+    void groupMember()
+    {
+        GroupMemberModel model;
+        model.setGroup(hike);
+        QVERIFY(model.memberCount() > 1);
+        const QString aci = model.index(model.rowCount() - 1).data(GroupMemberModel::AciRole).toString();
+        const QVariantMap m = model.member(aci);
+        QCOMPARE(m.value(QStringLiteral("aci")).toString(), aci);
+        QCOMPARE(m.value(QStringLiteral("name")), model.index(model.rowCount() - 1).data(GroupMemberModel::NameRole));
+        QVERIFY(m.contains(QStringLiteral("isAdmin")));
+        QVERIFY(m.contains(QStringLiteral("pending")));
+        QVERIFY(model.member(QStringLiteral("00000000-0000-4000-8000-000000000000")).isEmpty());
     }
 
     void snippetsAndLastAuthor()
