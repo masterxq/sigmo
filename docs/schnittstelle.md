@@ -132,7 +132,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
   danach (beim Start also schon während `sigmo_core_start_demo`, nach Koppeln/Registrieren später) kommen
   `account_state`, `profile_updated`, `contacts_changed`, `thread_updated` je Chat und `unread_total`.
 - Wie echt: gesendet wird erst nach `connect` (dann `sent`, nach 0,6 s `delivered`, nach 2 s `read`); ohne
-  Verbindung bleiben Nachrichten `pending`. Die Nachricht an „Bist du noch dabei?“ (Kontakt ohne Signal-Konto)
+  Verbindung bleiben Nachrichten `pending`. Die Nachricht „Bist du noch dabei?“ an Robert Kühn (Kontakt ohne Signal-Konto)
   wird nach dem ersten `connect` `failed` (mit `error {scope:"send"}`). Ein gekoppeltes Demo-Gerät fordert wie
   echt Kontakte, Blockliste und Einstellungen an und bekommt sie.
 - Registrieren: `register_primary` ohne `captcha` -> `captcha_required`, mit beliebigem `captcha` -> `code_sent`

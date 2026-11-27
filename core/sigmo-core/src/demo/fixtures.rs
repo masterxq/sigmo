@@ -69,7 +69,7 @@ pub struct People {
 pub fn people() -> People {
     type Look = Option<(Avatar, [u8; 3], [u8; 3], u64)>;
     #[rustfmt::skip]
-    let list: [(&str, &str, &str, &str, &str, &str, Look); 16] = [
+    let list: [(&str, &str, &str, &str, &str, &str, Look); 17] = [
         ("mia", "Mia", "Hoffmann", "+4915100000101", "", "Kaffee zuerst ☕", Some((Avatar::Portrait, [0xf2, 0xa6, 0x8a], [0xc0, 0x5a, 0x6a], 3))),
         ("jonas", "Jonas", "Weber", "+4915100000102", "", "", Some((Avatar::Portrait, [0x7f, 0xb7, 0xd9], [0x2f, 0x5f, 0x7f], 8))),
         ("lena", "Lena", "Fischer", "+4915100000103", "", "Immer draußen", Some((Avatar::Bokeh, [0x9b, 0x6b, 0xd6], [0xe0, 0x7b, 0x9a], 21))),
@@ -86,6 +86,7 @@ pub fn people() -> People {
         ("kai", "", "", "+4915100000114", "", "", None),
         ("ghost", "", "", "", "", "", None),
         ("paula", "Paula", "Richter", "+4915100000116", "", "Neu hier", Some((Avatar::Bokeh, [0xf0, 0xb8, 0x6e], [0x6b, 0x8e, 0xd6], 51))),
+        ("robert", "Robert", "Kühn", "+4915100000117", "", "", None),
     ];
     let people = list
         .into_iter()
@@ -100,9 +101,9 @@ pub fn people() -> People {
             about,
             avatar: look.map(|(kind, a, b, seed)| media::avatar(kind, a, b, seed)),
             profile_key: ProfileKey::create(seed_bytes(100 + n)),
-            has_profile: !given.is_empty(),
+            has_profile: !given.is_empty() && key != "robert",
             in_address_book: !number.is_empty() && key != "paula",
-            reachable: key != "ghost",
+            reachable: key != "robert",
             seed: 200 + n,
         })
         .collect();
@@ -716,11 +717,11 @@ pub(crate) async fn fill(core: &Rc<Core>, server: &Rc<Server>) -> Result<()> {
         crate::receive::ingest(core, &server.content(server.me, 1, now_ms() as u64, body.into())).await?;
     }
 
-    // Emma's safety number changed: known identity first, then a new one.
+    // Mia's safety number changed (she is the newest chat anyway): known identity first, then a new one.
     crate::profile::refresh_identities(core).await;
-    let emma = server.person_by_key("emma");
-    let address = ProtocolAddress::new(emma.aci.service_id_string(), 1u8.try_into()?);
-    let new_identity = IdentityKeyPair::generate(&mut StdRng::seed_from_u64(emma.seed + 1000));
+    let mia = server.person_by_key("mia");
+    let address = ProtocolAddress::new(mia.aci.service_id_string(), 1u8.try_into()?);
+    let new_identity = IdentityKeyPair::generate(&mut StdRng::seed_from_u64(mia.seed + 1000));
     core.store.aci_protocol_store().save_identity(&address, new_identity.identity_key()).await?;
     crate::profile::refresh_identities(core).await;
 
@@ -733,8 +734,8 @@ pub(crate) async fn fill(core: &Rc<Core>, server: &Rc<Server>) -> Result<()> {
     for t in [thread("david"), group("move")] {
         crate::send::thread_archive(core, &json!({"thread": t, "archived": true}))?;
     }
-    // Ghost has no Signal account any more: this message fails once the device is online.
-    crate::send::send(core, &json!({"thread": thread("ghost"), "body": "Bist du noch dabei?"})).await?;
+    // Robert (address book) has no Signal account any more: this message fails once the device is online.
+    crate::send::send(core, &json!({"thread": thread("robert"), "body": "Bist du noch dabei?"})).await?;
 
     settle(core).await;
     Ok(())

@@ -107,8 +107,14 @@ fn sample_account_is_complete_at_start() {
     assert!(jonas.iter().any(|m| m["deleted"] == true));
     assert!(jonas.iter().any(|m| m["attachments"][0]["state"] == "remote"));
     assert_eq!(jonas.last().unwrap()["status"], "delivered");
-    let emma = d.q(json!({"q": "messages", "thread": d.thread_of("Emma Klein")["id"]}));
-    assert_eq!(emma.as_array().unwrap().last().unwrap()["body"], "identity_changed");
+    assert!(messages.iter().any(|m| m["kind"] == "system" && m["body"] == "identity_changed"));
+    // Receipts and system entries of the past do not move older chats up.
+    let emma = d.thread_of("Emma Klein");
+    let threads = d.q(json!({"q": "threads"}));
+    let position = |id: &Value| threads.as_array().unwrap().iter().position(|t| &t["id"] == id).unwrap();
+    assert!(position(&emma["id"]) > position(&d.thread_of("Lena Fischer")["id"]));
+    // The message that fails goes to a named contact.
+    assert_eq!(d.thread_of("Robert Kühn")["last_snippet"], "Bist du noch dabei?");
 
     // Contacts: names from the address book and profiles, a blocked one, a number without name.
     let contacts = d.q(json!({"q": "contacts"}));
