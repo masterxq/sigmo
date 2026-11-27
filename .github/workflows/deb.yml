@@ -31,9 +31,16 @@ jobs:
           path: ${{ runner.temp }}/cargo-home
           key: cargo-vendor-${{ hashFiles('core/Cargo.lock') }}
           restore-keys: cargo-vendor-
+      # Compiler cache (sccache: Rust, C, C++): the newest one is restored, each run saves its own
+      - uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-${{ github.run_id }}
+          restore-keys: sccache-
       - id: build
         env:
           SIGMO_CARGO_HOME: ${{ runner.temp }}/cargo-home
+          SIGMO_SCCACHE_DIR: ${{ runner.temp }}/sccache
         run: |
           debian/build.sh "$RUNNER_TEMP/deb"
           cat "$RUNNER_TEMP/deb/VERSION" >> "$GITHUB_OUTPUT"

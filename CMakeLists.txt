@@ -6,6 +6,15 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
+# Compiler cache, used when SCCACHE_DIR names a cache directory (debian/build.sh, local development): sccache for
+# the C++ here and, through core/CMakeLists.txt, for Rust and the C of crates (cc-rs wraps itself in sccache when
+# RUSTC_WRAPPER is sccache). Hits need the same absolute source path from build to build.
+if(DEFINED ENV{SCCACHE_DIR})
+    find_program(SIGMO_SCCACHE sccache REQUIRED)
+    set(CMAKE_CXX_COMPILER_LAUNCHER ${SIGMO_SCCACHE})
+    message(STATUS "Compiler cache: ${SIGMO_SCCACHE}, directory $ENV{SCCACHE_DIR}")
+endif()
+
 find_package(ECM 6.0 REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 include(KDEInstallDirs)

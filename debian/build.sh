@@ -27,6 +27,9 @@
 #   SUITE             Debian suite (default forky)
 #   SIGMO_CARGO_HOME  host directory kept as cargo home for vendoring (cache
 #                     of downloaded crates and git sources); default: none
+#   SIGMO_SCCACHE_DIR host directory kept as sccache cache (Rust, C and C++
+#                     objects); default: none, no compiler cache
+#   SCCACHE_CACHE_SIZE  size limit of that cache (default 3G)
 #   DOCKER_RUN_OPTS   further options of docker run, e.g. "--memory 6g"
 #   PARALLEL          parallel build jobs (default: number of CPUs); fewer
 #                     when the memory limit is below about 1 GB per job
@@ -49,7 +52,8 @@ echo "sigmo $V for $ARCH"
 
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-S=$W/sigmo-$V
+# The same source path in every build, so that the compiler cache hits (absolute paths are part of its keys).
+S=$W/sigmo
 mkdir -p "$S"
 git archive HEAD | tar -x -C "$S"
 [ ! -e "$S/vendor" ] && [ ! -e "$S/.cargo" ] || fail "vendor/ or .cargo/ is part of the repository"
@@ -72,7 +76,7 @@ fi
 
 cat > "$W/inner.sh" <<'EOF'
 set -eu
-trap 'chown -R "$HUID:$HGID" /out /b /cargo' EXIT
+trap 'chown -R "$HUID:$HGID" /out /b /cargo /sccache' EXIT
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 log() { echo "== $*"; }
 apt() { apt-get "$@" >> /b/apt.log 2>&1 || { tail -40 /b/apt.log; exit 1; }; }
@@ -90,9 +94,15 @@ ls /var/lib/apt/lists/codeberg.org_api_packages_moblix_*_Packages* > /dev/null 2
 ls /var/lib/apt/lists/repo.mobian.org_*_Packages* > /dev/null 2>&1 || { echo "Mobian not reachable"; exit 1; }
 apt dist-upgrade -y --allow-downgrades --no-install-recommends
 apt install -y --no-install-recommends build-essential dpkg-dev fakeroot cargo git curl xz-utils
+if [ -n "${SCCACHE_DIR:-}" ]; then
+	# CMakeLists.txt turns the cache on when SCCACHE_DIR is set (C++, Rust and the C of crates)
+	apt install -y --no-install-recommends sccache
+	export SCCACHE_CACHE_SIZE=${SCCACHE_CACHE_SIZE:-3G}
+	log "compiler cache: $(du -sh /sccache | cut -f1) in /sccache, limit $SCCACHE_CACHE_SIZE"
+fi
 
 log "vendoring crates"
-cd /b/sigmo-$V
+cd /b/sigmo
 # crates with local fixes (core/patches) into core/third_party, before cargo resolves anything
 core/patches/prepare.sh
 export CARGO_HOME=/cargo CARGO_TERM_COLOR=never
@@ -141,6 +151,10 @@ export DEB_BUILD_OPTIONS="nocheck noautodbgsym parallel=${PARALLEL:-$(nproc)}"
 t0=$(date +%s)
 dpkg-buildpackage --build=source,any -us -uc > /b/build.log 2>&1 || { tail -100 /b/build.log; exit 1; }
 echo "built in $(( ($(date +%s) - t0) / 60 )) min"
+if [ -n "${SCCACHE_DIR:-}" ]; then
+	sccache --show-stats | grep -E '^(Compile requests|Cache hits|Cache misses|Non-cacheable calls|Cache size)' || true
+	sccache --stop-server > /dev/null 2>&1 || true
+fi
 if grep -E '^ +(Updating (crates\.io|git)|Downloading crates|Downloaded )' /b/build.log; then
 	echo "cargo used the network during the build"; exit 1
 fi
@@ -153,16 +167,24 @@ if ldd /usr/bin/sigmo | grep 'not found'; then echo "unresolved libraries"; exit
 mkdir -p /tmp/rt && chmod 700 /tmp/rt
 QT_QPA_PLATFORM=offscreen XDG_RUNTIME_DIR=/tmp/rt sigmo --version
 QT_QPA_PLATFORM=offscreen XDG_RUNTIME_DIR=/tmp/rt sigmo --help > /tmp/help.txt 2>&1 || { cat /tmp/help.txt; exit 1; }
-grep -q -- '--mock' /tmp/help.txt || { cat /tmp/help.txt; echo "sigmo --help without the options"; exit 1; }
+grep -q -- '--demo' /tmp/help.txt || { cat /tmp/help.txt; echo "sigmo --help without the options"; exit 1; }
 
 cp sigmo_$V*.deb sigmo_$V.dsc sigmo_$V.tar.* sigmo_$V*.buildinfo /out/
 gzip -9n < build.log > /out/sigmo_${V}_build.log.gz
 EOF
 
 mkdir -p "$CH"
+SC=$W/sccache
+CACHE_OPTS=()
+if [ -n "${SIGMO_SCCACHE_DIR:-}" ]; then
+	mkdir -p "$SIGMO_SCCACHE_DIR"
+	SC=$(cd "$SIGMO_SCCACHE_DIR" && pwd)
+	CACHE_OPTS=(-e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-}")
+fi
+mkdir -p "$SC"
 # shellcheck disable=SC2086
 docker run --rm ${DOCKER_RUN_OPTS:-} --platform "linux/$ARCH" -e V="$V" -e SUITE="$SUITE" -e PARALLEL="${PARALLEL:-}" -e HUID="$(id -u)" -e HGID="$(id -g)" \
-	-v "$W:/b" -v "$OUT:/out" -v "$CH:/cargo" "$IMAGE" sh /b/inner.sh
+	"${CACHE_OPTS[@]}" -v "$W:/b" -v "$OUT:/out" -v "$CH:/cargo" -v "$SC:/sccache" "$IMAGE" sh /b/inner.sh
 
 cd "$OUT"
 deb=sigmo_${V}_$ARCH.deb

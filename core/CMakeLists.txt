@@ -16,6 +16,10 @@ corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml CRAT
 if(DEFINED ENV{PROTOC})
     corrosion_set_env_vars(sigmo_ffi "PROTOC=$ENV{PROTOC}")
 endif()
+# Compiler cache (top-level CMakeLists.txt), likewise kept for builds started without the environment.
+if(SIGMO_SCCACHE)
+    corrosion_set_env_vars(sigmo_ffi "RUSTC_WRAPPER=${SIGMO_SCCACHE}" "SCCACHE_DIR=$ENV{SCCACHE_DIR}")
+endif()
 
 corrosion_add_cxxbridge(sigmo_core CRATE sigmo_ffi FILES lib.rs)
 target_include_directories(sigmo_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/sigmo-ffi/include)
