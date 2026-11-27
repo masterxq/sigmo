@@ -189,6 +189,18 @@ private Q_SLOTS:
         QVERIFY(api->coreError().isEmpty());
     }
 
+    void contactAbout()
+    {
+        auto *api = SigmoModels::api();
+        QString clara;
+        for (const auto &c : core->query({{QStringLiteral("q"), QStringLiteral("contacts")}}).toArray())
+            if (c.toObject().value(QStringLiteral("name")).toString() == QStringLiteral("Clara Wagner"))
+                clara = c.toObject().value(QStringLiteral("aci")).toString();
+        QVERIFY(!clara.isEmpty());
+        QCOMPARE(api->contact(clara).value(QStringLiteral("about")).toString(), QStringLiteral("Fotografie und Berge"));
+        QVERIFY(api->contact(clara).contains(QStringLiteral("about_emoji")));
+    }
+
     void groupMember()
     {
         GroupMemberModel model;

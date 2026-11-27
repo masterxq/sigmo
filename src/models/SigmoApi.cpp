@@ -864,7 +864,8 @@ QVariantMap SigmoApi::contact(const QString &aci) const
     if (c.isEmpty())
         return {};
     return {{QStringLiteral("aci"), c.aci},           {QStringLiteral("name"), c.name},     {QStringLiteral("number"), c.number},
-            {QStringLiteral("username"), c.username}, {QStringLiteral("avatar"), c.avatar}, {QStringLiteral("blocked"), c.blocked}};
+            {QStringLiteral("username"), c.username}, {QStringLiteral("avatar"), c.avatar}, {QStringLiteral("about"), c.about},
+            {QStringLiteral("about_emoji"), c.aboutEmoji}, {QStringLiteral("blocked"), c.blocked}};
 }
 
 QVariantMap SigmoApi::storageUsage() const

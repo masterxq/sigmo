@@ -228,7 +228,7 @@ public:
     Q_INVOKABLE QVariantMap thread(const QString &thread) const;
     Q_INVOKABLE QVariantMap group(const QString &group) const;
     Q_INVOKABLE QVariantMap identity(const QString &aci) const;
-    // {aci, name, number, username, avatar, blocked} as the core has it; empty when unknown.
+    // {aci, name, number, username, avatar, about, about_emoji, blocked} as the core has it; empty when unknown.
     Q_INVOKABLE QVariantMap contact(const QString &aci) const;
     // {db_bytes, attachments_bytes, avatars_bytes}
     Q_INVOKABLE QVariantMap storageUsage() const;

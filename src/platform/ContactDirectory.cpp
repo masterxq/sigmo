@@ -82,8 +82,9 @@ void ContactDirectory::reload()
         list.reserve(contacts.size());
         for (const QJsonValue &v : contacts) {
             const QJsonObject o = v.toObject();
-            Contact c{o.value(u"aci").toString(), o.value(u"name").toString(), o.value(u"number").toString(),
-                      o.value(u"username").toString(), o.value(u"avatar").toString(), o.value(u"blocked").toBool()};
+            Contact c{o.value(u"aci").toString(),      o.value(u"name").toString(),  o.value(u"number").toString(),
+                      o.value(u"username").toString(), o.value(u"avatar").toString(), o.value(u"about").toString(),
+                      o.value(u"about_emoji").toString(), o.value(u"blocked").toBool()};
             if (c.aci.isEmpty()) {
                 continue;
             }

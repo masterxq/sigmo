@@ -27,6 +27,8 @@ public:
         QString number; // E.164 or empty
         QString username;
         QString avatar; // local path or empty
+        QString about; // profile "about" text and its emoji, empty when unknown
+        QString aboutEmoji;
         bool blocked = false;
         bool isEmpty() const { return aci.isEmpty(); }
     };
