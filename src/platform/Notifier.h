@@ -92,6 +92,7 @@ private:
     };
     struct Note {
         QPointer<KNotification> notification;
+        // Newest lines; empty for the shared notification of the hidden preview.
         QList<Entry> entries;
         // Chats counted in this notification (one, or several for the hidden preview), in order of arrival.
         QHash<QString, Chat> chats;

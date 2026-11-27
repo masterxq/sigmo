@@ -494,6 +494,75 @@ private Q_SLOTS:
         bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
     }
 
+    // Hidden preview: the shared notification counts several chats; reading one chat elsewhere keeps the others,
+    // "Mark as Read" reads every chat it counts.
+    void notifierHiddenPreview()
+    {
+        FakeNotifications server;
+        QDBusConnection bus = fakeBus();
+        QVERIFY(bus.registerObject(u"/org/freedesktop/Notifications"_s, &server, QDBusConnection::ExportScriptableContents));
+        QVERIFY(bus.registerService(u"org.freedesktop.Notifications"_s));
+
+        QStringList log;
+        FakeCore core(&log);
+        core.queryReply = QJsonObject{{u"ts"_s, 1000}};
+        Notifier notifier(&core);
+        notifier.setPreview(Settings::Preview::Hidden);
+        auto notify = [&](const QString &thread, qint64 id) {
+            core.emitEvent(u"notify"_s,
+                           QJsonObject{{u"thread"_s, thread}, {u"message_id"_s, id}, {u"title"_s, thread}, {u"body"_s, u"secret"_s}});
+        };
+
+        notify(u"c:a"_s, 1);
+        QTRY_COMPARE(server.shown.size(), 1);
+        const uint shared = server.shown[0].id;
+        notify(u"c:a"_s, 2);
+        QTRY_COMPARE(server.shown.last().body, u"2 new messages"_s);
+        notify(u"c:a"_s, 3);
+        QTRY_COMPARE(server.shown.last().body, u"3 new messages"_s);
+        notify(u"c:b"_s, 4);
+        QTRY_COMPARE(server.shown.last().body, u"4 new messages"_s);
+        QCOMPARE(server.shown.last().replaces, shared);
+        QCOMPARE(notifier.activeThreads(), QStringList{u"*"_s});
+
+        // Chat b read on another device: the notification stays for a with its count.
+        core.emitEvent(u"notify_clear"_s, QJsonObject{{u"thread"_s, u"c:b"_s}});
+        QTRY_COMPARE(server.shown.last().body, u"3 new messages"_s);
+        QCOMPARE(server.shown.last().replaces, shared);
+        QVERIFY(!server.closed.contains(shared));
+        // A chat that is not counted changes nothing.
+        const auto shownBefore = server.shown.size();
+        core.emitEvent(u"notify_clear"_s, QJsonObject{{u"thread"_s, u"c:zzz"_s}});
+        QTest::qWait(100);
+        QCOMPARE(server.shown.size(), shownBefore);
+
+        // "Mark as Read" reads every counted chat up to its newest message.
+        notify(u"c:b"_s, 5);
+        QTRY_COMPARE(server.shown.last().body, u"4 new messages"_s);
+        core.commands.clear();
+        core.queries.clear();
+        server.invoke(shared, server.actionId(shared, u"Mark as Read"_s));
+        QTRY_VERIFY(server.closed.contains(shared));
+        QStringList read;
+        for (const QJsonObject &c : std::as_const(core.commands)) {
+            QCOMPARE(c.value("cmd"_L1).toString(), u"mark_read"_s);
+            QCOMPARE(c.value("up_to_ts"_L1).toInteger(), 1000);
+            read.append(c.value("thread"_L1).toString());
+        }
+        read.sort();
+        QCOMPARE(read, (QStringList{u"c:a"_s, u"c:b"_s}));
+        QList<qint64> asked;
+        for (const QJsonObject &q : std::as_const(core.queries)) {
+            asked.append(q.value("id"_L1).toInteger());
+        }
+        std::sort(asked.begin(), asked.end());
+        QCOMPARE(asked, (QList<qint64>{3, 5}));
+        QVERIFY(notifier.activeThreads().isEmpty());
+
+        bus.unregisterService(u"org.freedesktop.Notifications"_s);
+        bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
+    }
+
     // ---- TrayIndicator ----
 
     // A start-up problem in the background: one persistent notification whose click opens the window.

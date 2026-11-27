@@ -201,9 +201,13 @@ void Notifier::show(const QJsonObject &notify)
     chat.lastMessageId = notify.value("message_id"_L1).toInteger();
     ++chat.count;
     note.lastThread = thread;
-    note.entries.append({senderFor(thread, notify.value("sender_name"_L1).toString()), MessageText::snippet(notify.value("body"_L1).toString())});
-    while (note.entries.size() > MaxLines) {
-        note.entries.removeFirst();
+    // The shared notification of the hidden preview shows no lines, and its count follows the chats alone (a chat
+    // read elsewhere leaves it).
+    if (key != HiddenKey) {
+        note.entries.append({senderFor(thread, notify.value("sender_name"_L1).toString()), MessageText::snippet(notify.value("body"_L1).toString())});
+        while (note.entries.size() > MaxLines) {
+            note.entries.removeFirst();
+        }
     }
     qCDebug(lcNotify) << "notification for" << thread << "messages:" << note.total();
     present(key, note);
@@ -380,6 +384,7 @@ void Notifier::clearThread(const QString &thread)
     if (it == m_notes.end() || !it->chats.contains(thread)) {
         return;
     }
+    qCDebug(lcNotify) << "notification withdrawn for" << thread;
     if (it->chats.size() > 1) {
         // Hidden preview: the other chats keep their part of the shared notification.
         it->chats.remove(thread);

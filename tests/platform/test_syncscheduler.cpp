@@ -621,6 +621,141 @@ private Q_SLOTS:
         QCOMPARE(sched->state(), State::Connected);
     }
 
+    // The offline of the own disconnect is no loss, also when the next connect is already on its way.
+    void ownDisconnectIsNoLoss()
+    {
+        settlePersistent();
+        clock->sleepFor(60 * Minute);
+        sched->resumed();
+        log.clear();
+        core->connection(u"offline"_s);
+        QCOMPARE(sched->state(), State::Fetching);
+        QVERIFY(!sched->retryAt().isValid());
+        QVERIFY(log.isEmpty());
+        core->connection(u"connecting"_s);
+        core->connection(u"online"_s);
+        core->emitEvent(u"queue_empty"_s);
+        QCOMPARE(sched->state(), State::Connected);
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+    }
+
+    // After "connecting" an offline belongs to the new connection: without a disconnect of ours it is a loss.
+    void offlineAfterConnectingIsLoss()
+    {
+        settlePersistent();
+        sched->mediumChanged();
+        core->connection(u"connecting"_s);
+        log.clear();
+        core->connection(u"offline"_s);
+        QCOMPARE(sched->state(), State::Backoff);
+        QVERIFY(sched->retryAt().isValid());
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+    }
+
+    // An offline with an error is a loss even while a disconnect of ours is pending.
+    void offlineWithErrorIsLossDespiteDisconnect()
+    {
+        settlePersistent();
+        sched->mediumChanged();
+        log.clear();
+        core->connection(u"offline"_s, u"timeout"_s);
+        QCOMPARE(sched->state(), State::Backoff);
+    }
+
+    // ---- medium and fetch on request ----
+
+    void mediumChangeReconnectsPersistent()
+    {
+        settlePersistent();
+        sched->mediumChanged();
+        QCOMPARE(log.filter(u"connect"_s), (QStringList{u"disconnect"_s, u"connect:persistent"_s}));
+        // The old connection reports offline for our disconnect; no backoff, no further connect.
+        core->connection(u"offline"_s);
+        QCOMPARE(sched->state(), State::Connected);
+        QVERIFY(!sched->retryAt().isValid());
+        core->connection(u"connecting"_s);
+        core->connection(u"online"_s);
+        core->emitEvent(u"queue_empty"_s);
+        QCOMPARE(log.filter(u"connect"_s), (QStringList{u"disconnect"_s, u"connect:persistent"_s}));
+        QCOMPARE(sched->state(), State::Connected);
+    }
+
+    void mediumChangeIgnoredWithoutConnection()
+    {
+        settleSparse();
+        sched->mediumChanged();
+        QVERIFY(log.isEmpty());
+        QCOMPARE(sched->state(), State::Idle);
+
+        // Persistent wanted, but the core is not online yet: nothing to rebuild.
+        make();
+        startBackground(Sync::Mode::Persistent);
+        log.clear();
+        sched->mediumChanged();
+        QVERIFY(log.isEmpty());
+    }
+
+    void mediumChangeDuringBackoffRetries()
+    {
+        settlePersistent();
+        core->connection(u"offline"_s, u"timeout"_s);
+        QCOMPARE(sched->state(), State::Backoff);
+        log.clear();
+        sched->mediumChanged();
+        QCOMPARE(log, QStringList{u"connect:persistent"_s});
+        QCOMPARE(sched->state(), State::Connected);
+        QVERIFY(!sched->retryAt().isValid());
+    }
+
+    void fetchNowInSparseMode()
+    {
+        settleSparse();
+        QSignalSpy status(sched.get(), &SyncScheduler::statusChanged);
+        sched->fetchNow();
+        QCOMPARE(log, (QStringList{u"block"_s, u"connect:drain"_s}));
+        QCOMPARE(sched->state(), State::Fetching);
+        QVERIFY(sched->syncing());
+        QVERIFY(status.size() >= 1);
+        const QDateTime before = sched->lastSync();
+        clock->advance(1000);
+        core->connection(u"draining"_s);
+        core->emitEvent(u"queue_empty"_s);
+        core->connection(u"offline"_s);
+        QCOMPARE(sched->state(), State::Idle);
+        QVERIFY(!sched->syncing());
+        QVERIFY(sched->lastSync() > before);
+        QCOMPARE(sleep->activeBlockers, 0);
+    }
+
+    void fetchNowWhileConnectedOnlyMarksSynced()
+    {
+        settlePersistent();
+        clock->advance(1000);
+        QSignalSpy last(sched.get(), &SyncScheduler::lastSyncChanged);
+        sched->fetchNow();
+        QVERIFY(log.filter(u"connect"_s).isEmpty());
+        QCOMPARE(last.size(), 1);
+        QCOMPARE(sched->state(), State::Connected);
+    }
+
+    void fetchNowAsleepResumes()
+    {
+        settleSparse();
+        goToSleep();
+        sched->fetchNow();
+        QCOMPARE(sched->state(), State::Fetching);
+        QCOMPARE(log.filter(u"connect"_s), QStringList{u"connect:drain"_s});
+    }
+
+    void fetchNowBeforeStartDoesNothing()
+    {
+        sched->setNetwork(Sync::Network::Online);
+        sched->setAccountReady(true);
+        log.clear();
+        sched->fetchNow();
+        QVERIFY(log.isEmpty());
+    }
+
     void stateSignal()
     {
         QSignalSpy spy(sched.get(), &SyncScheduler::stateChanged);
