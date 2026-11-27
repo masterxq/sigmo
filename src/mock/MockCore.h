@@ -15,7 +15,7 @@ class QTimer;
 // would send. Optionally simulates incoming messages and typing.
 //
 // Onboarding: start with StartState::Unregistered. register_primary without captcha asks for one; any captcha
-// works; confirm_code accepts any code, a code starting with "9" asks for the PIN first. link_secondary shows a
+// works; confirm_code accepts any code of six digits, one starting with "9" fails with the registration lock. link_secondary shows a
 // provisioning URL and completes after linkDelayMs.
 class MockCore : public CoreBackend
 {
@@ -94,7 +94,6 @@ private:
     QString m_avatar;
     QString m_username = QStringLiteral("alex.07");
     QString m_pendingPhone;
-    bool m_pinAsked = false;
 
     QHash<QString, Contact> m_contacts; // by aci
     QHash<QString, QString> m_keys;     // short key -> aci

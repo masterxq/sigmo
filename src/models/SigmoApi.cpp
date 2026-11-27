@@ -239,6 +239,12 @@ QString SigmoApi::errorText(const QString &cmd, const QString &error) const
         reason = i18nc("@info command failed", "the number is protected by a Signal PIN");
     else if (code == QLatin1String("session_expired") || code == QLatin1String("no_registration_session"))
         reason = i18nc("@info command failed", "the verification expired, please start again");
+    else if (code == QLatin1String("provisioning_expired"))
+        reason = i18nc("@info command failed", "the code expired, show a new one");
+    else if (code == QLatin1String("linking_failed") || code == QLatin1String("linking failed"))
+        reason = i18nc("@info command failed", "the phone did not complete the linking");
+    else if (code == QLatin1String("cancelled"))
+        reason = i18nc("@info command failed", "cancelled");
     else if (code == QLatin1String("already_registered"))
         reason = i18nc("@info command failed", "this device is already set up");
     else if (code == QLatin1String("conflict"))

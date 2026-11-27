@@ -782,11 +782,12 @@ qint64 MockCore::sendCommand(const QJsonObject &c)
     } else if (cmd == u"confirm_code"_s) {
         const QString code = c.value(u"code"_s).toString();
         if (code.size() < 6) {
-            emitLater(400, u"registration"_s, {{u"step"_s, u"failed"_s}, {u"message"_s, u"The code is incorrect."_s}});
-            finish(id, false, u"bad_code"_s);
-        } else if (code.startsWith(u'9') && c.value(u"pin"_s).toString().isEmpty()) {
-            emitLater(400, u"registration"_s, {{u"step"_s, u"pin_required"_s}});
-            finish(id, false, u"pin_required"_s);
+            emitLater(400, u"registration"_s, {{u"step"_s, u"failed"_s}, {u"message"_s, u"wrong code"_s}});
+            finish(id, false, u"wrong_code"_s);
+        } else if (code.startsWith(u'9')) {
+            // Registration lock, as the core reports it (restoring with the PIN is not implemented).
+            emitLater(400, u"registration"_s, {{u"step"_s, u"failed"_s}, {u"message"_s, u"registration_lock"_s}});
+            finish(id, false, u"registration_lock"_s);
         } else {
             if (!m_pendingPhone.isEmpty())
                 m_selfNumber = m_pendingPhone;
