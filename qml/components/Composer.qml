@@ -17,11 +17,35 @@ QQC2.Control {
     // {ts, body} of the own message being edited, or null
     property var editing: null
     property var attachments: []
+    property bool restoring: false
 
     readonly property bool canSend: (text.trim().length > 0 || attachments.length > 0)
     property alias text: field.text
 
     signal sent()
+
+    // Shows the draft of another chat. Restoring text is not typing: no typing notification goes out, and one
+    // still running for the previous chat is ended there.
+    function load(thread, draft) {
+        stopTyping();
+        cancel();
+        threadId = thread;
+        restoring = true;
+        field.text = draft;
+        field.cursorPosition = field.length;
+        restoring = false;
+    }
+    // Keeps the unsent text of the current chat (not the text of a message being edited).
+    function storeDraft() {
+        if (threadId)
+            Sigmo.setDraft(threadId, editing ? "" : field.text);
+    }
+    function stopTyping() {
+        typingTimer.stop();
+        if (typingTimer.announced)
+            Sigmo.sendTyping(threadId, false);
+        typingTimer.announced = false;
+    }
 
     function focusInput() {
         field.forceActiveFocus();
@@ -56,10 +80,7 @@ QQC2.Control {
             const quote = replyTo ? { author: replyTo.author, ts: replyTo.ts } : {};
             Sigmo.sendMessage(threadId, body, quote, attachments);
         }
-        typingTimer.stop();
-        if (typingTimer.announced)
-            Sigmo.sendTyping(threadId, false);
-        typingTimer.announced = false;
+        stopTyping();
         field.text = "";
         attachments = [];
         editing = null;
@@ -72,11 +93,7 @@ QQC2.Control {
         id: typingTimer
         property bool announced: false
         interval: 5000
-        onTriggered: {
-            if (announced)
-                Sigmo.sendTyping(root.threadId, false);
-            announced = false;
-        }
+        onTriggered: root.stopTyping()
     }
 
     FileDialog {
@@ -233,7 +250,7 @@ QQC2.Control {
                         }
                     }
                     onTextChanged: {
-                        if (text.length === 0 || root.editing)
+                        if (text.length === 0 || root.editing || root.restoring)
                             return;
                         if (!typingTimer.announced) {
                             Sigmo.sendTyping(root.threadId, true);
@@ -249,24 +266,13 @@ QQC2.Control {
                 Layout.alignment: Qt.AlignBottom
                 implicitWidth: Style.touchTarget
                 implicitHeight: Style.touchTarget
-                // Without text the button offers voice recording (placeholder until it is implemented).
-                readonly property bool record: !root.canSend && !root.editing
-                enabled: root.canSend || record
-                text: root.editing ? i18nc("@action:button", "Save")
-                    : record ? i18nc("@action:button", "Record voice message") : i18nc("@action:button", "Send")
+                enabled: root.canSend
+                text: root.editing ? i18nc("@action:button", "Save") : i18nc("@action:button", "Send")
                 Accessible.name: text
-                QQC2.ToolTip.text: text
-                QQC2.ToolTip.visible: hovered && record
-                onClicked: {
-                    if (record)
-                        applicationWindow().showPassiveNotification(i18n("Recording voice messages will come in a later version."));
-                    else
-                        root.send();
-                }
+                onClicked: root.send()
                 background: Rectangle {
                     radius: width / 2
-                    color: sendButton.record ? (sendButton.pressed ? Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.2) : "transparent")
-                         : !sendButton.enabled ? Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.12)
+                    color: !sendButton.enabled ? Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.12)
                          : sendButton.pressed ? Style.accentPressed : Style.accent
                 }
                 contentItem: Item {
@@ -274,8 +280,8 @@ QQC2.Control {
                         anchors.centerIn: parent
                         implicitWidth: Kirigami.Units.iconSizes.smallMedium
                         implicitHeight: implicitWidth
-                        source: root.editing ? "dialog-ok-apply" : sendButton.record ? "audio-input-microphone" : "document-send"
-                        color: sendButton.record ? Kirigami.Theme.textColor : sendButton.enabled ? Style.textOnAccent : Kirigami.Theme.disabledTextColor
+                        source: root.editing ? "dialog-ok-apply" : "document-send"
+                        color: sendButton.enabled ? Style.textOnAccent : Kirigami.Theme.disabledTextColor
                         isMask: true
                     }
                 }

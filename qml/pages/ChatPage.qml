@@ -19,8 +19,6 @@ Kirigami.Page {
     readonly property bool canWrite: !thread.blocked && !thread.left
     // Message the menu is open for (model row data).
     property var menuMessage: null
-    // Disappearing messages timer (seconds, 0 = off).
-    property int expireTimer: 0
     // Search in the chat: hits [{id, author, ts}] newest first, current hit index.
     property bool searching: false
     property string searchQuery: ""
@@ -137,29 +135,23 @@ Kirigami.Page {
 
     function reloadThread() {
         thread = Sigmo.thread(threadId);
-        expireTimer = Sigmo.expireTimer(threadId);
     }
 
     onThreadIdChanged: {
+        if (composer.threadId === threadId)
+            return;
         closeSearch();
-        if (composer.threadId && composer.threadId !== threadId)
-            Sigmo.setDraft(composer.threadId, composer.text);
+        composer.storeDraft();
         reloadThread();
-        composer.cancel();
-        composer.text = thread.draft || "";
-        composer.threadId = threadId;
+        composer.load(threadId, thread.draft || "");
         markReadTimer.restart();
     }
     Component.onCompleted: {
         settleTimer.restart();
         reloadThread();
-        composer.text = thread.draft || "";
-        composer.threadId = threadId;
+        composer.load(threadId, thread.draft || "");
     }
-    Component.onDestruction: {
-        if (composer.threadId)
-            Sigmo.setDraft(composer.threadId, composer.text);
-    }
+    Component.onDestruction: composer.storeDraft()
 
     Connections {
         target: Sigmo
@@ -167,9 +159,6 @@ Kirigami.Page {
             if ((type === "thread_updated" || type === "group_updated") && payload.thread
                     && (payload.thread.id === page.threadId || payload.thread === page.threadId))
                 page.reloadThread();
-            else if (type === "message_new" && payload.message && payload.message.thread === page.threadId
-                     && (payload.message.body || "").startsWith("expire_timer:"))
-                page.expireTimer = Sigmo.expireTimer(page.threadId);
         }
         function onWindowActiveChanged() {
             markReadTimer.restart();
@@ -188,10 +177,6 @@ Kirigami.Page {
             if (Sigmo.windowActive && page.visible && list.atNewest)
                 messages.markRead();
         }
-    }
-
-    function callHint() {
-        win.showPassiveNotification(i18n("Calls are not available yet. They will come in a later version."));
     }
 
     titleDelegate: RowLayout {
@@ -252,8 +237,8 @@ Kirigami.Page {
                                 parts.push(i18np("%1 member", "%1 members", page.thread.member_count || 0));
                             else
                                 parts.push(Sigmo.formatMuteUntil(page.thread.muted_until || 0));
-                            if (page.expireTimer > 0)
-                                parts.push("⏱ " + Sigmo.formatExpiry(page.expireTimer));
+                            if ((page.thread.expire_timer || 0) > 0)
+                                parts.push("⏱ " + Sigmo.formatExpiry(page.thread.expire_timer));
                             return parts.filter(p => p.length > 0).join(" · ");
                         }
                     }
@@ -270,32 +255,6 @@ Kirigami.Page {
             QQC2.ToolTip.text: text
             QQC2.ToolTip.visible: hovered
             onClicked: page.searching ? page.closeSearch() : page.openSearch()
-        }
-
-        // Calls are not implemented yet; the buttons explain that.
-        QQC2.ToolButton {
-            implicitWidth: Style.touchTarget
-            implicitHeight: Style.touchTarget
-            visible: !page.isSelf
-            icon.name: "call-start"
-            display: QQC2.AbstractButton.IconOnly
-            text: i18nc("@action:button", "Voice call (coming later)")
-            opacity: 0.6
-            QQC2.ToolTip.text: text
-            QQC2.ToolTip.visible: hovered
-            onClicked: page.callHint()
-        }
-        QQC2.ToolButton {
-            implicitWidth: Style.touchTarget
-            implicitHeight: Style.touchTarget
-            visible: !page.isSelf
-            icon.name: "camera-video-symbolic"
-            display: QQC2.AbstractButton.IconOnly
-            text: i18nc("@action:button", "Video call (coming later)")
-            opacity: 0.6
-            QQC2.ToolTip.text: text
-            QQC2.ToolTip.visible: hovered
-            onClicked: page.callHint()
         }
     }
 
@@ -601,7 +560,7 @@ Kirigami.Page {
                 text: i18nc("@action", "Edit")
                 visible: {
                     const m = messageMenu.m;
-                    return page.canWrite && !!m.outgoing && !m.deleted && m.kind === "text" && Sigmo.now() - (m.ts || 0) < 24 * 3600 * 1000
+                    return page.canWrite && !!m.outgoing && !m.deleted && m.kind === "text" && Sigmo.now() - (m.ts || 0) < Style.changeWindowMs
                            && (m.body || "").length > 0;
                 }
                 onTriggered: composer.startEdit(page.menuMessage)
@@ -624,7 +583,7 @@ Kirigami.Page {
                 icon.name: "edit-delete"
                 icon.color: Kirigami.Theme.negativeTextColor
                 text: i18nc("@action", "Delete for everyone")
-                visible: !!messageMenu.m.outgoing && !messageMenu.m.deleted && Sigmo.now() - (messageMenu.m.ts || 0) < 24 * 3600 * 1000
+                visible: !!messageMenu.m.outgoing && !messageMenu.m.deleted && Sigmo.now() - (messageMenu.m.ts || 0) < Style.changeWindowMs
                 onTriggered: deleteEveryoneDialog.open()
             },
             Kirigami.Action {
