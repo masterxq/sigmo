@@ -115,6 +115,16 @@ FormCard.FormCardPage {
                                : [page.contact.number ? Sigmo.formatPhone(page.contact.number) : "",
                                   page.contact.username ? "@" + page.contact.username : ""].filter(s => s).join("  ·  ")
         }
+        // "About" from the person's profile.
+        QQC2.Label {
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.gridUnit
+            Layout.rightMargin: Kirigami.Units.gridUnit
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            visible: page.isPerson && text.length > 0
+            text: [page.contact.about_emoji || "", page.contact.about || ""].filter(s => s).join(" ")
+        }
         // A person reached from elsewhere (a group); invitations may not carry an ACI yet.
         QQC2.Button {
             Layout.alignment: Qt.AlignHCenter
