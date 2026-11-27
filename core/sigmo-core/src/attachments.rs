@@ -92,7 +92,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut f = options.open(path).with_context(|| format!("cannot write {}", path.display()))?;
+    let mut f = options.open(path).context("cannot write attachment")?;
     f.write_all(bytes)?;
     Ok(())
 }

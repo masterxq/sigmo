@@ -51,7 +51,7 @@ pub fn thumbnail(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
 
 /// Reads an image file and returns it as JPEG with the longest edge at most `AVATAR_EDGE`.
 pub fn avatar_from_file(path: &str) -> Result<Vec<u8>> {
-    let bytes = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
+    let bytes = std::fs::read(path).context("cannot read image")?;
     let img = decode(&bytes)?;
     let img = if img.width().max(img.height()) > AVATAR_EDGE { img.thumbnail(AVATAR_EDGE, AVATAR_EDGE) } else { img };
     jpeg(&img, 85)

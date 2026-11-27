@@ -122,7 +122,7 @@ andere (Datenbank, Warteschlange, Empfangsverarbeitung, Gruppen- und Profillogik
 Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf und kennt kein echtes Konto.
 
 - `data_dir` muss leer sein oder von einem früheren Demo-Kern stammen (Marke `.sigmo-demo`, legt der Kern an);
-  sonst Startfehler `io: not a demo directory: …`. Ohne Datenbankschlüssel (unverschlüsselt).
+  sonst Startfehler `io: not a demo directory …`. Ohne Datenbankschlüssel (unverschlüsselt).
 - `options` (JSON, alles optional): `state` `registered` (Vorgabe: Beispielkonto, gekoppeltes Gerät) oder
   `unregistered` (Einrichtung: Koppeln oder Registrieren legt dann das Beispielkonto an), `link_delay_ms` (Vorgabe
   8000: Zeit von `provisioning_url` bis zum Abschluss des Koppelns), `simulate` (bool, Vorgabe false: solange

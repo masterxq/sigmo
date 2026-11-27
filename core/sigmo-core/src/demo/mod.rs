@@ -93,7 +93,7 @@ pub fn claim_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let marker = dir.join(MARKER);
     if !marker.exists() && std::fs::read_dir(dir)?.next().is_some() {
-        bail!("not a demo directory: {} is neither empty nor marked", dir.display());
+        bail!("not a demo directory (neither empty nor marked)");
     }
     std::fs::write(marker, b"")?;
     Ok(())

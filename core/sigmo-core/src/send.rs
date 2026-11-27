@@ -119,7 +119,7 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let mut attachments = Vec::new();
     for (i, f) in files.iter().enumerate() {
         let path = &f.path;
-        let meta = std::fs::metadata(path).with_context(|| format!("cannot read {path}"))?;
+        let meta = std::fs::metadata(path).context("cannot read attachment")?;
         let mime = mime_guess::from_path(path).first_or_octet_stream().to_string();
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut a = json!({"index": i, "mime": mime, "file": path, "thumb": "", "width": 0, "height": 0,

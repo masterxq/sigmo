@@ -82,7 +82,7 @@ impl DirLock {
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
         let mut running = RUNNING_DIRS.lock().unwrap_or_else(|p| p.into_inner());
         if running.contains(&dir) {
-            bail!("core_running: a core for {} is still running", dir.display());
+            bail!("core_running: a core for this data directory is still running");
         }
         running.push(dir.clone());
         Ok(Self(dir))
