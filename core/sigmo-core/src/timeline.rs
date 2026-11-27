@@ -412,31 +412,28 @@ impl Timeline {
     /// Recomputes last activity, snippet and unread counter of a thread. System messages count as activity
     /// but do not provide the snippet (their body is a machine-readable code).
     pub fn refresh_thread(&self, id: &str) -> Result<()> {
-        let ts: i64 = self
-            .conn
-            .query_row(
-                "SELECT ts FROM messages WHERE thread = ?1 AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT 1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
-        let last: Option<(String, String, String)> = self
-            .conn
-            .query_row(
-                "SELECT body, author, attachments FROM messages
-                 WHERE thread = ?1 AND deleted = 0 AND kind <> 'system' ORDER BY ts DESC, id DESC LIMIT 1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let (snippet, author) = match last {
-            Some((body, author, atts)) => (snippet_of(&body, &atts), author),
-            None => (String::new(), String::new()),
+        // Time and snippet come from the same message: system entries (safety number changed, group updates) do
+        // not move a chat up, unless the chat has nothing else (a group just joined).
+        let newest = |filter: &str| -> Result<Option<(i64, String, String, String)>> {
+            Ok(self
+                .conn
+                .query_row(
+                    &format!(
+                        "SELECT ts, body, author, attachments FROM messages
+                         WHERE thread = ?1 AND deleted = 0 {filter} ORDER BY ts DESC, id DESC LIMIT 1"
+                    ),
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?)
+        };
+        let (ts, snippet, author) = match newest("AND kind <> 'system'")? {
+            Some((ts, body, author, atts)) => (ts, snippet_of(&body, &atts), author),
+            None => (newest("")?.map_or(0, |m| m.0), String::new(), String::new()),
         };
         self.conn.execute(
             "UPDATE threads SET
-                last_ts = MAX(?2, CASE WHEN ?2 = 0 THEN 0 ELSE last_ts END),
+                last_ts = ?2,
                 last_snippet = ?3, last_author = ?4,
                 unread = (SELECT COUNT(*) FROM messages
                           WHERE thread = ?1 AND outgoing = 0 AND is_read = 0 AND deleted = 0 AND kind = 'text')
@@ -496,9 +493,8 @@ impl Timeline {
         }
         let id = self.conn.last_insert_rowid();
         self.conn.execute(
-            "UPDATE threads SET last_ts = MAX(last_ts, ?2), archived = CASE WHEN ?3 THEN archived ELSE 0 END
-             WHERE id = ?1",
-            params![m.thread, m.ts, m.outgoing],
+            "UPDATE threads SET archived = CASE WHEN ?2 THEN archived ELSE 0 END WHERE id = ?1",
+            params![m.thread, m.outgoing],
         )?;
         self.refresh_thread(&m.thread)?;
         Ok(Some(id))
@@ -1722,7 +1718,7 @@ mod tests {
         assert_eq!(v[0]["last_author"], "", "own messages carry no author name");
         assert_eq!(v[0]["last_author_aci"], ME);
 
-        // A system message is activity, but not the snippet.
+        // A system message neither moves the chat nor becomes the snippet: both come from the last message.
         t.insert_message(&NewMessage {
             thread: th.clone(),
             author: BOB.into(),
@@ -1736,9 +1732,28 @@ mod tests {
         .unwrap()
         .unwrap();
         let v = t.thread_json(&th).unwrap().unwrap();
-        assert_eq!(v["last_ts"], 3000);
+        assert_eq!(v["last_ts"], 2000);
         assert_eq!(v["last_snippet"], "yo");
         assert_eq!(v["unread"], 1);
+
+        // A chat with nothing but system messages (a group just joined) takes their time.
+        let g = "g:00";
+        t.ensure_thread(g, "group", "Group").unwrap();
+        t.insert_message(&NewMessage {
+            thread: g.into(),
+            author: BOB.into(),
+            ts: 4000,
+            status: "received".into(),
+            body: "group_update".into(),
+            kind: "system".into(),
+            read: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+        let v = t.thread_json(g).unwrap().unwrap();
+        assert_eq!(v["last_ts"], 4000);
+        assert_eq!(v["last_snippet"], "");
     }
 
     #[test]

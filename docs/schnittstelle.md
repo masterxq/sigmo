@@ -334,7 +334,8 @@ message = {
 }
 ```
 
-- `thread.last_ts`: Zeit der neuesten nicht gelöschten Nachricht (auch Systemnachricht); 0 ohne Nachrichten.
+- `thread.last_ts`: Zeit der neuesten nicht gelöschten Nachricht, von der auch `last_snippet` stammt;
+  Systemnachrichten (Sicherheitsnummer, Gruppenänderung) zählen nur, wenn der Chat sonst nichts hat. 0 ohne Nachrichten.
 - `thread.last_snippet`: Text der neuesten nicht gelöschten Nachricht, die keine Systemnachricht ist (höchstens 200
   Zeichen); ohne Text der Dateiname des ersten Anhangs, sonst sein MIME-Typ.
 - `thread.last_author`: Anzeigename des Autors dieser Nachricht, leer bei eigenen Nachrichten; `last_author_aci` ist

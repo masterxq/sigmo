@@ -916,5 +916,8 @@ fn identity_change_shows_in_the_chat() {
         assert_eq!(system.len(), 1, "{msgs}");
         assert_eq!(system[0]["body"], "identity_changed");
         assert!(f.take_events().iter().any(|e| e["ev"] == "identity_changed"));
+        // The system entry does not move the chat: time and snippet stay those of the last message.
+        let thread = f.query(json!({"q": "thread", "thread": f.bob_thread()}));
+        assert_eq!(thread["last_ts"], 1000, "{thread}");
     });
 }
