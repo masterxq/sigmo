@@ -278,6 +278,8 @@ QString anonymize(const QString &text)
     // Order matters: group ids before phone numbers (hex runs can contain "+" neighbours), UUIDs before paths.
     static const QRegularExpression uuid(u"\\b(?:PNI:)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b"_s);
     static const QRegularExpression group(u"\\b[0-9a-fA-F]{64}\\b"_s);
+    // UUIDs without dashes and other 16-byte ids in hex.
+    static const QRegularExpression hexId(u"\\b[0-9a-fA-F]{32}\\b"_s);
     static const QRegularExpression phone(u"\\+[0-9]{7,15}\\b"_s);
     // Absolute paths with at least two components; not URLs ("https://...") and not ids like "n:self".
     static const QRegularExpression path(u"(?<![\\w:/.])/(?:[^\\s/\"'<>]+/)+[^\\s\"'<>,;)]*"_s);
@@ -302,6 +304,7 @@ QString anonymize(const QString &text)
     };
     replace(out, uuid, "aci");
     replace(out, group, "grp");
+    replace(out, hexId, "id");
     replace(out, phone, "tel");
     replace(out, path, nullptr);
     return out;

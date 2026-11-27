@@ -11,9 +11,10 @@
 //
 //   2026-11-27T10:15:02.123 I sigmo.sync: fetch starts
 //
-// Every line is anonymised before it leaves the process: ACIs and other UUIDs, group ids (64 hex digits) and phone
-// numbers become stable pseudonyms (<aci:1a2b3c>, <grp:...>, <tel:...>, keyed with a per-installation salt so they
-// cannot be looked up), absolute paths become <path>. Message texts, names and contents are never logged by the code.
+// Every line is anonymised before it leaves the process: ACIs and other UUIDs, group ids (64 hex digits), other
+// 16-byte ids in hex and phone numbers become stable pseudonyms (<aci:1a2b3c>, <grp:...>, <id:...>, <tel:...>, keyed
+// with a per-installation salt so they cannot be looked up), absolute paths become <path>. Message texts, names and
+// contents are never logged by the code.
 //
 // Lines go to stderr (the journal) and optionally into a size-limited file.
 namespace Log

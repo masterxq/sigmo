@@ -26,11 +26,14 @@ private Q_SLOTS:
     {
         const QString aci = u"0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"_s;
         const QString group = QString(64, u'a');
-        const QString in = u"thread c:%1 group g:%2 number +4915112345678 file /home/user/.local/share/sigmo/x.db n:self https://example.org/a/b"_s
-                               .arg(aci, group);
+        const QString plain = u"0f1e2d3c4b5a69788796a5b4c3d2e1f0"_s;
+        const QString in = u"thread c:%1 group g:%2 number +4915112345678 file /home/user/.local/share/sigmo/x.db n:self https://example.org/a/b id %3"_s
+                               .arg(aci, group, plain);
         const QString out = Log::anonymize(in);
         QVERIFY2(!out.contains(aci), qPrintable(out));
         QVERIFY(!out.contains(group));
+        QVERIFY(!out.contains(plain));
+        QVERIFY(out.contains(u"<id:"_s));
         QVERIFY(!out.contains(u"4915112345678"_s));
         QVERIFY(!out.contains(u"/home/user"_s));
         QVERIFY(out.contains(u"c:<aci:"_s));
