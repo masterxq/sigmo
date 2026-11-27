@@ -330,6 +330,7 @@ Kirigami.Page {
     // ---- messages
     ListView {
         id: list
+        objectName: "messageList"
         anchors.fill: parent
         model: messages
         verticalLayoutDirection: ListView.BottomToTop
@@ -534,6 +535,7 @@ Kirigami.Page {
 
     ActionSheet {
         id: messageMenu
+        objectName: "messageMenu"
         readonly property var m: page.menuMessage || ({})
 
         header: [

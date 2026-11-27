@@ -166,6 +166,7 @@ Kirigami.Page {
 
     ActionSheet {
         id: threadSheet
+        objectName: "threadSheet"
         property var thread: ({})
         readonly property bool isMuted: (thread.muted_until || 0) < 0 || (thread.muted_until || 0) > Sigmo.now()
         title: thread.kind === "self" ? i18n("Note to Self") : (thread.title || "")
@@ -281,6 +282,7 @@ Kirigami.Page {
 
             ListView {
                 id: list
+                objectName: "threadList"
                 model: threads
                 clip: true
                 currentIndex: -1

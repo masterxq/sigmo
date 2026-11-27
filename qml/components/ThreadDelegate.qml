@@ -43,8 +43,11 @@ QQC2.ItemDelegate {
              : "transparent"
     }
 
+    // Right click opens the menu. Touch points ignore acceptedButtons, so fingers must be excluded here or every tap
+    // would open the menu as well.
     TapHandler {
         acceptedButtons: Qt.RightButton
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onTapped: root.longPressed()
     }
     onPressAndHold: longPressed()

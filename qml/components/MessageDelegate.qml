@@ -653,9 +653,11 @@ Item {
         acceptedButtons: Qt.LeftButton
         onLongPressed: root.openMenu(root)
     }
+    // Right click; touch points ignore acceptedButtons, so fingers are excluded (they use the long press above).
     TapHandler {
         enabled: !root.system && !root.call
         acceptedButtons: Qt.RightButton
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onTapped: root.openMenu(root)
     }
     DragHandler {
