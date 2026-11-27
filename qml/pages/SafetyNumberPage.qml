@@ -15,6 +15,11 @@ Kirigami.ScrollablePage {
     property string name: Sigmo.displayName(aci)
     property var identity: Sigmo.identity(aci)
 
+    PendingCommand {
+        id: verifyCommand
+        onSucceeded: page.identity = Sigmo.identity(page.aci)
+    }
+
     title: i18nc("@title", "Safety number")
 
     ColumnLayout {
@@ -65,11 +70,8 @@ Kirigami.ScrollablePage {
             implicitHeight: Style.touchTarget
             icon.name: page.identity.verified ? "security-medium" : "security-high"
             text: page.identity.verified ? i18nc("@action:button", "Clear verification") : i18nc("@action:button", "Mark as verified")
-            onClicked: {
-                Sigmo.setVerified(page.aci, !page.identity.verified);
-                const v = !page.identity.verified;
-                page.identity = Object.assign({}, page.identity, { verified: v });
-            }
+            enabled: !verifyCommand.busy
+            onClicked: verifyCommand.run(Sigmo.setVerified(page.aci, !page.identity.verified))
         }
         QQC2.Label {
             Layout.alignment: Qt.AlignHCenter

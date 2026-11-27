@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: sigmo\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-27 08:52+0100\n"
+"POT-Creation-Date: 2026-11-27 08:55+0100\n"
 "PO-Revision-Date: 2026-11-26 12:00+0100\n"
 "Last-Translator: Sigmo contributors\n"
 "Language-Team: German\n"
@@ -724,9 +724,9 @@ msgstr "Benachrichtigungen"
 
 #: pages/ChatDetailsPage.qml:108
 #, kde-format
-msgctxt "@action"
-msgid "Mute notifications"
-msgstr "Benachrichtigungen stummschalten"
+msgctxt "@label"
+msgid "Notifications"
+msgstr "Benachrichtigungen"
 
 #: pages/ChatDetailsPage.qml:109
 #, kde-format
@@ -1080,14 +1080,18 @@ msgstr "Jetzt abrufen"
 msgid ""
 "Some data could not be received from your phone. Contacts or groups may be "
 "missing."
-msgstr "Einige Daten kamen nicht von deinem Telefon an. Kontakte oder Gruppen können fehlen."
+msgstr ""
+"Einige Daten kamen nicht von deinem Telefon an. Kontakte oder Gruppen können "
+"fehlen."
 
 #: pages/ChatListPage.qml:273
 #, kde-format
 msgid ""
 "Getting contacts and groups from your phone… Messages from before linking "
 "are not transferred."
-msgstr "Kontakte und Gruppen kommen von deinem Telefon… Nachrichten von vor dem Koppeln werden nicht übertragen."
+msgstr ""
+"Kontakte und Gruppen kommen von deinem Telefon… Nachrichten von vor dem "
+"Koppeln werden nicht übertragen."
 
 #: pages/ChatListPage.qml:290
 #, kde-format
@@ -1126,7 +1130,9 @@ msgstr "Starte eine Unterhaltung mit dem Stift-Knopf."
 msgid ""
 "Chats appear here as soon as new messages arrive. Messages from before "
 "linking stay on your phone."
-msgstr "Chats erscheinen hier, sobald neue Nachrichten ankommen. Nachrichten von vor dem Koppeln bleiben auf deinem Telefon."
+msgstr ""
+"Chats erscheinen hier, sobald neue Nachrichten ankommen. Nachrichten von vor "
+"dem Koppeln bleiben auf deinem Telefon."
 
 #: pages/ChatListPage.qml:361 pages/ChatPage.qml:192
 #, kde-format
@@ -1774,7 +1780,11 @@ msgid ""
 "This number has registration lock (a Signal PIN) turned on. Sigmo cannot "
 "restore it yet. Link Sigmo to your phone instead, or turn off registration "
 "lock in Signal on your phone and try again."
-msgstr "Für diese Nummer ist die Registrierungssperre (Signal-PIN) eingeschaltet. Sigmo kann sie noch nicht wiederherstellen. Kopple Sigmo stattdessen mit deinem Telefon, oder schalte die Registrierungssperre in Signal auf dem Telefon aus und versuche es erneut."
+msgstr ""
+"Für diese Nummer ist die Registrierungssperre (Signal-PIN) eingeschaltet. "
+"Sigmo kann sie noch nicht wiederherstellen. Kopple Sigmo stattdessen mit "
+"deinem Telefon, oder schalte die Registrierungssperre in Signal auf dem "
+"Telefon aus und versuche es erneut."
 
 #: pages/RegisterPage.qml:92
 #, kde-format
@@ -1866,13 +1876,13 @@ msgctxt "@action:button"
 msgid "Wrong number?"
 msgstr "Falsche Nummer?"
 
-#: pages/SafetyNumberPage.qml:18
+#: pages/SafetyNumberPage.qml:23
 #, kde-format
 msgctxt "@title"
 msgid "Safety number"
 msgstr "Sicherheitsnummer"
 
-#: pages/SafetyNumberPage.qml:60
+#: pages/SafetyNumberPage.qml:65
 #, kde-format
 msgid ""
 "Compare these numbers with the ones on %1's device to make sure your "
@@ -1882,19 +1892,19 @@ msgstr ""
 "dass eure Unterhaltung mit der richtigen Person Ende-zu-Ende-verschlüsselt "
 "ist."
 
-#: pages/SafetyNumberPage.qml:67
+#: pages/SafetyNumberPage.qml:72
 #, kde-format
 msgctxt "@action:button"
 msgid "Clear verification"
 msgstr "Verifizierung aufheben"
 
-#: pages/SafetyNumberPage.qml:67
+#: pages/SafetyNumberPage.qml:72
 #, kde-format
 msgctxt "@action:button"
 msgid "Mark as verified"
 msgstr "Als verifiziert markieren"
 
-#: pages/SafetyNumberPage.qml:77
+#: pages/SafetyNumberPage.qml:79
 #, kde-format
 msgid "Verified"
 msgstr "Verifiziert"
@@ -1951,7 +1961,9 @@ msgstr "Nachrichtenverlauf"
 msgid ""
 "Messages from before linking stay on your phone. Signal does not transfer "
 "them to linked devices."
-msgstr "Nachrichten von vor dem Koppeln bleiben auf deinem Telefon. Signal überträgt sie nicht an gekoppelte Geräte."
+msgstr ""
+"Nachrichten von vor dem Koppeln bleiben auf deinem Telefon. Signal überträgt "
+"sie nicht an gekoppelte Geräte."
 
 #: pages/SettingsPage.qml:94
 #, kde-format
@@ -2244,7 +2256,8 @@ msgstr "Protokoll-Umfang"
 #: pages/SettingsPage.qml:308
 #, kde-format
 msgid "More detail helps to find errors, but makes the log larger."
-msgstr "Mehr Details helfen bei der Fehlersuche, machen das Protokoll aber größer."
+msgstr ""
+"Mehr Details helfen bei der Fehlersuche, machen das Protokoll aber größer."
 
 #: pages/SettingsPage.qml:310
 #, kde-format
@@ -2287,7 +2300,9 @@ msgstr "Protokoll speichern…"
 msgid ""
 "The log can contain names and phone numbers. Share it only with people you "
 "trust and delete the copy when it is no longer needed."
-msgstr "Das Protokoll kann Namen und Telefonnummern enthalten. Gib es nur Personen, denen du vertraust, und lösche die Kopie, wenn sie nicht mehr gebraucht wird."
+msgstr ""
+"Das Protokoll kann Namen und Telefonnummern enthalten. Gib es nur Personen, "
+"denen du vertraust, und lösche die Kopie, wenn sie nicht mehr gebraucht wird."
 
 #: pages/SettingsPage.qml:335
 #, kde-format
@@ -2416,13 +2431,13 @@ msgstr ""
 "Sigmo ist eine unabhängige App und steht in keiner Verbindung zu Signal "
 "Messenger LLC."
 
-#: ../src/app/CoreBoot.cpp:134
+#: ../src/app/CoreBoot.cpp:154
 #, kde-format
 msgid "Sigmo is still closing the old data. Please try again in a moment."
 msgstr ""
 "Sigmo schließt die alten Daten noch. Bitte versuche es gleich noch einmal."
 
-#: ../src/app/CoreBoot.cpp:141
+#: ../src/app/CoreBoot.cpp:161
 #, kde-format
 msgid "The old data could not be moved aside to %1: %2"
 msgstr "Die alten Daten konnten nicht nach %1 verschoben werden: %2"
@@ -2479,28 +2494,60 @@ msgstr "Verzeichnis für Kontodaten und Datenbanken."
 msgid "sgnl:// or signalcaptcha:// links to open."
 msgstr "Zu öffnende sgnl://- oder signalcaptcha://-Links."
 
-#: ../src/app/main.cpp:256
+#: ../src/app/main.cpp:251
 #, kde-format
 msgid "The wallet did not hand out the key for your messages."
 msgstr ""
 "Der Passwortspeicher hat den Schlüssel für deine Nachrichten nicht "
 "herausgegeben."
 
-#: ../src/app/main.cpp:260
+#: ../src/app/main.cpp:255
 #, kde-format
 msgid "Your messages cannot be opened."
 msgstr "Deine Nachrichten können nicht geöffnet werden."
 
-#: ../src/app/Services.cpp:120
+#: ../src/app/main.cpp:259
+#, kde-format
+msgid "Sigmo could not start: %1"
+msgstr "Sigmo konnte nicht starten: %1"
+
+#: ../src/app/Services.cpp:164
 #, kde-format
 msgctxt "@title notification"
 msgid "Sigmo cannot receive messages"
 msgstr "Sigmo kann keine Nachrichten empfangen"
 
-#: ../src/app/Services.cpp:121
+#: ../src/app/Services.cpp:164
 #, kde-format
 msgid "%1 Tap to open Sigmo."
 msgstr "%1 Tippe, um Sigmo zu öffnen."
+
+#: ../src/app/Services.cpp:220
+#, kde-format
+msgctxt "@title notification"
+msgid "Messages are waiting"
+msgstr "Nachrichten warten"
+
+#: ../src/app/Services.cpp:221
+#, kde-format
+msgid "Signal asks you to confirm that you are not a robot. Tap to open Sigmo."
+msgstr "Signal möchte bestätigt haben, dass du kein Roboter bist. Tippe, um Sigmo zu öffnen."
+
+#: ../src/app/Services.cpp:230
+#, kde-format
+msgid "Your account could not be loaded."
+msgstr "Dein Konto konnte nicht geladen werden."
+
+#: ../src/app/Services.cpp:232
+#, kde-format
+msgctxt "@title notification"
+msgid "Message not sent"
+msgstr "Nachricht nicht gesendet"
+
+#: ../src/app/Services.cpp:232
+#, kde-format
+msgid "Open Sigmo to see which message failed."
+msgstr "Öffne Sigmo, um zu sehen, welche Nachricht nicht gesendet wurde."
 
 #: ../src/bridge/DatabaseKey.cpp:134
 #, kde-format
@@ -2886,46 +2933,46 @@ msgctxt "sender: message in a group notification"
 msgid "%1: %2"
 msgstr "%1: %2"
 
-#: ../src/platform/Notifier.cpp:222 ../src/platform/Notifier.cpp:334
-#, kde-format
-msgctxt "@action open the chat"
-msgid "Open"
-msgstr "Öffnen"
-
-#: ../src/platform/Notifier.cpp:230
-#, kde-format
-msgctxt "@action mark the chat as read"
-msgid "Mark as Read"
-msgstr "Als gelesen markieren"
-
-#: ../src/platform/Notifier.cpp:235 ../src/platform/Notifier.cpp:248
-#, kde-format
-msgctxt "@action reply to a message"
-msgid "Reply"
-msgstr "Antworten"
-
-#: ../src/platform/Notifier.cpp:236
-#, kde-format
-msgctxt "@info:placeholder"
-msgid "Write a reply…"
-msgstr "Antwort schreiben…"
-
-#: ../src/platform/Notifier.cpp:284
-#, kde-format
-msgctxt "@action open the app"
-msgid "Open"
-msgstr "Öffnen"
-
-#: ../src/platform/Notifier.cpp:332
+#: ../src/platform/Notifier.cpp:180
 #, kde-format
 msgctxt "@title notification"
 msgid "Reply not sent"
 msgstr "Antwort nicht gesendet"
 
-#: ../src/platform/Notifier.cpp:333
+#: ../src/platform/Notifier.cpp:180
 #, kde-format
 msgid "Open the chat to try again."
 msgstr "Öffne den Chat, um es erneut zu versuchen."
+
+#: ../src/platform/Notifier.cpp:223 ../src/platform/Notifier.cpp:334
+#, kde-format
+msgctxt "@action open the chat"
+msgid "Open"
+msgstr "Öffnen"
+
+#: ../src/platform/Notifier.cpp:231
+#, kde-format
+msgctxt "@action mark the chat as read"
+msgid "Mark as Read"
+msgstr "Als gelesen markieren"
+
+#: ../src/platform/Notifier.cpp:236 ../src/platform/Notifier.cpp:249
+#, kde-format
+msgctxt "@action reply to a message"
+msgid "Reply"
+msgstr "Antworten"
+
+#: ../src/platform/Notifier.cpp:237
+#, kde-format
+msgctxt "@info:placeholder"
+msgid "Write a reply…"
+msgstr "Antwort schreiben…"
+
+#: ../src/platform/Notifier.cpp:285
+#, kde-format
+msgctxt "@action open the app"
+msgid "Open"
+msgstr "Öffnen"
 
 #: ../src/platform/TrayIndicator.cpp:39
 #, kde-format

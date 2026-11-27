@@ -105,7 +105,7 @@ FormCard.FormCardPage {
         visible: !page.isSelf
         FormCard.FormButtonDelegate {
             icon.name: page.thread.muted ? "notifications-disabled" : "notifications"
-            text: i18nc("@action", "Mute notifications")
+            text: i18nc("@label", "Notifications")
             description: page.thread.muted ? Sigmo.formatMuteUntil(page.thread.muted_until || 0) : i18nc("notifications of a chat", "On")
             onClicked: muteSheet.open()
         }
