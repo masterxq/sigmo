@@ -10,6 +10,7 @@
 #include <KStatusNotifierItem>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
+#include <QDBusContext>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
 #include <QDBusUnixFileDescriptor>
@@ -115,7 +116,9 @@ Q_SIGNALS:
     Q_SCRIPTABLE void PrepareForSleep(bool start);
 };
 
-class FakeNotifications : public QObject
+// Notification server on the private bus. popupClosed() and expiryTimer() play what the Plasma 6.7 server does
+// (plasma-mobile NotificationPopupManager.qml, libnotificationmanager abstractnotificationsmodel.cpp).
+class FakeNotifications : public QObject, protected QDBusContext
 {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.freedesktop.Notifications")
@@ -127,10 +130,22 @@ public:
         QString body;
         QStringList actions;
         QVariantMap hints;
+        int timeout;
     };
     QList<Shown> shown;
     QList<uint> closed;
     uint lastId = 0;
+    // While set, Notify answers only on releaseReplies() (a slow server).
+    bool holdReplies = false;
+    QList<QDBusMessage> heldReplies;
+
+    void releaseReplies()
+    {
+        holdReplies = false;
+        for (const QDBusMessage &m : std::exchange(heldReplies, {})) {
+            fakeBus().send(m);
+        }
+    }
 
     QString actionId(uint id, const QString &label) const
     {
@@ -153,6 +168,30 @@ public:
     void reply(uint id, const QString &text)
     {
         Q_EMIT NotificationReplied(id, text);
+    }
+    const Shown *latest(uint id) const
+    {
+        for (auto it = shown.crbegin(); it != shown.crend(); ++it) {
+            if (it->id == id) {
+                return &*it;
+            }
+        }
+        return nullptr;
+    }
+    // The popup closed after its timeout: a resident notification only leaves the popup and keeps its actions in the
+    // drawer; any other one is expired, which tells the app it is closed and drops its actions.
+    void popupClosed(uint id)
+    {
+        if (!latest(id)->hints.value(u"resident"_s).toBool()) {
+            Q_EMIT NotificationClosed(id, 1);
+        }
+    }
+    // The server's own timer, restarted on every replacement: expires everything that has a timeout.
+    void expiryTimer(uint id)
+    {
+        if (latest(id)->timeout != 0) {
+            Q_EMIT NotificationClosed(id, 1);
+        }
     }
 
 public Q_SLOTS:
@@ -178,9 +217,12 @@ public Q_SLOTS:
     {
         Q_UNUSED(appName)
         Q_UNUSED(appIcon)
-        Q_UNUSED(timeout)
         const uint id = replacesId ? replacesId : ++lastId;
-        shown.append({id, replacesId, summary, body, actions, hints});
+        shown.append({id, replacesId, summary, body, actions, hints, timeout});
+        if (holdReplies) {
+            setDelayedReply(true);
+            heldReplies.append(message().createReply(id));
+        }
         return id;
     }
     Q_SCRIPTABLE void CloseNotification(uint id)
@@ -405,19 +447,23 @@ private Q_SLOTS:
 
         notify(u"c:alice"_s, 1, u"Alice"_s, u"Hi"_s, u"Alice"_s);
         QTRY_COMPARE(server.shown.size(), 1);
-        const uint alice = server.shown[0].id;
+        uint alice = server.shown[0].id;
         QCOMPARE(server.shown[0].summary, u"Alice"_s);
+        QVERIFY(server.shown[0].hints.value(u"resident"_s).toBool());
+        QCOMPARE(server.shown[0].timeout, -1);
         QCOMPARE(server.shown[0].body, u"Hi"_s);
         QVERIFY(!server.actionId(alice, u"Mark as Read"_s).isEmpty());
         QVERIFY(!server.actionId(alice, u"Reply"_s).isEmpty());
         QVERIFY(!server.shown[0].actions.contains(u"inline-reply"_s));
 
-        // Same chat: the notification is replaced, not stacked.
+        // Same chat: a new notification takes the place of the old one, which is closed (no stacking).
         notify(u"c:alice"_s, 2, u"Alice"_s, u"How are you?"_s, u"Alice"_s);
         QTRY_COMPARE(server.shown.size(), 2);
-        QCOMPARE(server.shown[1].replaces, alice);
+        QCOMPARE(server.closed, QList<uint>{alice});
+        QCOMPARE(server.shown[1].replaces, 0u);
         QCOMPARE(server.shown[1].summary, u"Alice (2)"_s);
         QCOMPARE(server.shown[1].body, u"Hi\nHow are you?"_s);
+        alice = server.shown[1].id;
 
         notify(u"g:friends"_s, 3, u"Bob"_s, u"Yo"_s, u"Friends"_s);
         QTRY_COMPARE(server.shown.size(), 3);
@@ -482,12 +528,12 @@ private Q_SLOTS:
         // Hidden preview: one shared notification without names or text.
         notifier->setActiveThread(QString());
         notifier->setPreview(Settings::Preview::Hidden);
+        // Messages in quick succession form one alert.
         notify(u"c:gina"_s, 8, u"Gina"_s, u"secret"_s, u"Gina"_s);
         notify(u"c:hank"_s, 9, u"Hank"_s, u"secret"_s, u"Hank"_s);
-        QTRY_COMPARE(server.shown.size(), before + 2);
+        QTRY_COMPARE(server.shown.size(), before + 1);
         QCOMPARE(server.shown.last().summary, u"Sigmo"_s);
         QCOMPARE(server.shown.last().body, u"2 new messages"_s);
-        QCOMPARE(server.shown.last().replaces, server.shown[before].id);
         QVERIFY(server.actionId(server.shown.last().id, u"Reply"_s).isEmpty());
 
         notifier.reset();
@@ -516,21 +562,27 @@ private Q_SLOTS:
 
         notify(u"c:a"_s, 1);
         QTRY_COMPARE(server.shown.size(), 1);
-        const uint shared = server.shown[0].id;
         notify(u"c:a"_s, 2);
         QTRY_COMPARE(server.shown.last().body, u"2 new messages"_s);
         notify(u"c:a"_s, 3);
         QTRY_COMPARE(server.shown.last().body, u"3 new messages"_s);
         notify(u"c:b"_s, 4);
         QTRY_COMPARE(server.shown.last().body, u"4 new messages"_s);
-        QCOMPARE(server.shown.last().replaces, shared);
+        uint shared = server.shown.last().id;
+        QCOMPARE(server.closed.size(), 3);
         QCOMPARE(notifier.activeThreads(), QStringList{u"*"_s});
 
-        // Chat b read on another device: the notification stays for a with its count.
+        // Chat b read on another device: the notification stays for a with its count, changed silently and
+        // without a timeout, so that the server does not expire it after the replacement.
+        server.popupClosed(shared);
         core.emitEvent(u"notify_clear"_s, QJsonObject{{u"thread"_s, u"c:b"_s}});
         QTRY_COMPARE(server.shown.last().body, u"3 new messages"_s);
         QCOMPARE(server.shown.last().replaces, shared);
+        QCOMPARE(server.shown.last().timeout, 0);
+        server.expiryTimer(shared);
+        QTest::qWait(50);
         QVERIFY(!server.closed.contains(shared));
+        QCOMPARE(notifier.activeThreads(), QStringList{u"*"_s});
         // A chat that is not counted changes nothing.
         const auto shownBefore = server.shown.size();
         core.emitEvent(u"notify_clear"_s, QJsonObject{{u"thread"_s, u"c:zzz"_s}});
@@ -540,6 +592,8 @@ private Q_SLOTS:
         // "Mark as Read" reads every counted chat up to its newest message.
         notify(u"c:b"_s, 5);
         QTRY_COMPARE(server.shown.last().body, u"4 new messages"_s);
+        QVERIFY(server.closed.contains(shared));
+        shared = server.shown.last().id;
         core.commands.clear();
         core.queries.clear();
         server.invoke(shared, server.actionId(shared, u"Mark as Read"_s));
@@ -559,6 +613,74 @@ private Q_SLOTS:
         std::sort(asked.begin(), asked.end());
         QCOMPARE(asked, (QList<qint64>{3, 5}));
         QVERIFY(notifier.activeThreads().isEmpty());
+
+        bus.unregisterService(u"org.freedesktop.Notifications"_s);
+        bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
+    }
+
+    // After the popup has closed the notification stays usable in the drawer: a tap opens the chat, reading
+    // elsewhere withdraws it, a new message in the chat brings a new notification with a popup.
+    void notifierInDrawer()
+    {
+        FakeNotifications server;
+        QDBusConnection bus = fakeBus();
+        QVERIFY(bus.registerObject(u"/org/freedesktop/Notifications"_s, &server, QDBusConnection::ExportScriptableContents));
+        QVERIFY(bus.registerService(u"org.freedesktop.Notifications"_s));
+
+        QStringList log;
+        FakeCore core(&log);
+        Notifier notifier(&core);
+        notifier.setPreview(Settings::Preview::Full);
+        QSignalSpy open(&notifier, &Notifier::openThread);
+        auto notify = [&](const QString &thread, qint64 id, const QString &body) {
+            core.emitEvent(u"notify"_s, QJsonObject{{u"thread"_s, thread}, {u"message_id"_s, id}, {u"title"_s, thread}, {u"body"_s, body}});
+        };
+
+        notify(u"c:a"_s, 1, u"one"_s);
+        QTRY_COMPARE(server.shown.size(), 1);
+        const uint a = server.shown[0].id;
+        server.popupClosed(a);
+        QTest::qWait(50);
+        QCOMPARE(notifier.activeThreads(), QStringList{u"c:a"_s});
+        server.invoke(a, u"default"_s);
+        QTRY_COMPARE(open.size(), 1);
+        QCOMPARE(open[0][0].toString(), u"c:a"_s);
+        QTRY_VERIFY(server.closed.contains(a));
+
+        notify(u"c:b"_s, 2, u"two"_s);
+        QTRY_COMPARE(server.shown.size(), 2);
+        const uint b = server.shown[1].id;
+        server.popupClosed(b);
+        core.emitEvent(u"notify_clear"_s, QJsonObject{{u"thread"_s, u"c:b"_s}});
+        QTRY_VERIFY(server.closed.contains(b));
+
+        notify(u"c:c"_s, 3, u"three"_s);
+        QTRY_COMPARE(server.shown.size(), 3);
+        const uint c = server.shown[2].id;
+        server.popupClosed(c);
+        notify(u"c:c"_s, 4, u"four"_s);
+        QTRY_COMPARE(server.shown.size(), 4);
+        QVERIFY(server.closed.contains(c));
+        QCOMPARE(server.shown[3].replaces, 0u);
+        QCOMPARE(server.shown[3].body, u"three\nfour"_s);
+        const uint c2 = server.shown[3].id;
+        QVERIFY(!server.actionId(c2, u"Mark as Read"_s).isEmpty());
+        server.invoke(c2, server.actionId(c2, u"Mark as Read"_s));
+        QTRY_VERIFY(server.closed.contains(c2));
+        QVERIFY(notifier.activeThreads().isEmpty());
+
+        // A slow server: the next message comes before the server has answered for the first one. The first
+        // notification is still closed once the server knows it.
+        server.holdReplies = true;
+        notify(u"c:d"_s, 5, u"five"_s);
+        QTRY_COMPARE(server.shown.size(), 5);
+        const uint d = server.shown[4].id;
+        notify(u"c:d"_s, 6, u"six"_s);
+        QTRY_COMPARE(server.shown.size(), 6);
+        QVERIFY(!server.closed.contains(d));
+        server.releaseReplies();
+        QTRY_VERIFY(server.closed.contains(d));
+        QVERIFY(!server.closed.contains(server.shown[5].id));
 
         bus.unregisterService(u"org.freedesktop.Notifications"_s);
         bus.unregisterObject(u"/org/freedesktop/Notifications"_s);

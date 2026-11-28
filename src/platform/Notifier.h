@@ -8,12 +8,14 @@
 #include <QList>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
+#include <QTimer>
 
 class ContactDirectory;
 class CoreBackend;
 class KNotification;
 
-// One KNotification per chat. New messages of a chat update (replace) its notification instead of stacking. Actions:
+// One KNotification per chat. A new message of a chat replaces its notification instead of stacking. Actions:
 // "Mark as Read", "Reply" and a click that opens the chat (openThread). notify_clear from the core withdraws the
 // chat's notification. With the preview "hidden" all chats share one notification without names; its actions act on
 // every chat it counts.
@@ -107,7 +109,8 @@ private:
         int total() const;
     };
 
-    void present(const QString &key, Note &note);
+    // alert: a new message (a new notification with popup and sound); otherwise the text changes silently.
+    void present(const QString &key, Note &note, bool alert);
     void reply(const QString &key, const QString &text);
     void markRead(const QString &key);
     QString keyFor(const QString &thread) const;
@@ -122,6 +125,9 @@ private:
     bool m_inlineReply = false;
     QString m_activeThread;
     QHash<QString, Note> m_notes;
+    // Notes with new messages, presented together when m_coalesce fires.
+    QSet<QString> m_due;
+    QTimer m_coalesce;
     // Inline replies in flight: command id -> thread.
     QHash<qint64, QString> m_replies;
     QPointer<KNotification> m_problem;

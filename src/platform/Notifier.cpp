@@ -22,6 +22,34 @@ namespace
 // In hidden preview mode all chats share one notification.
 const QString HiddenKey = u"*"_s;
 const QString ComponentName = u"sigmo"_s;
+
+// Notifications that stay usable after their popup: Plasma Mobile (6.7) expires a notification when its popup
+// closes, which removes its actions in the drawer and closes the KNotification here, so it could neither be tapped
+// nor withdrawn after reading. "resident" makes the shell only hide the popup; Sigmo closes the notification itself
+// (read, muted, deleted, action used) and the user can still swipe it away.
+KNotification *createResident(const QString &eventId, QObject *parent)
+{
+    auto *n = new KNotification(eventId, KNotification::CloseOnTimeout, parent);
+    n->setComponentName(ComponentName);
+    n->setHint(u"resident"_s, true);
+    return n;
+}
+
+// KNotification ignores close() while the server has not answered Notify yet (no D-Bus id) and keeps the
+// notification open; repeat until the server confirms with NotificationClosed, which deletes n.
+void closeReliably(KNotification *n, int attempt = 0)
+{
+    n->close();
+    constexpr int Attempts = 10;
+    if (attempt < Attempts) {
+        QTimer::singleShot(500, n, [n, attempt] {
+            closeReliably(n, attempt + 1);
+        });
+    }
+}
+
+// New messages within this time form one alert (a burst after waking up gives one popup per chat).
+constexpr int CoalesceMs = 250;
 }
 
 int Notifier::Note::total() const
@@ -40,6 +68,17 @@ Notifier::Notifier(CoreBackend *core, QObject *parent)
     if (m_core) {
         connect(m_core, &CoreBackend::event, this, &Notifier::handleCoreEvent);
     }
+    m_coalesce.setSingleShot(true);
+    m_coalesce.setInterval(CoalesceMs);
+    connect(&m_coalesce, &QTimer::timeout, this, [this] {
+        const QSet<QString> due = std::exchange(m_due, {});
+        for (const QString &key : due) {
+            auto it = m_notes.find(key);
+            if (it != m_notes.end()) {
+                present(key, *it, true);
+            }
+        }
+    });
 }
 
 Notifier::~Notifier()
@@ -194,11 +233,8 @@ void Notifier::show(const QJsonObject &notify)
         return;
     }
     const QString key = keyFor(thread);
+    // A closed notification (by the user or the server) has left m_notes: a fresh summary starts.
     Note &note = m_notes[key];
-    if (!note.notification) {
-        // The previous notification was closed (by the user or the server): start a fresh summary.
-        note = Note{};
-    }
     note.title = titleFor(thread, notify.value("title"_L1).toString());
     note.avatar = notify.value("avatar"_L1).toString();
     note.group = thread.startsWith("g:"_L1);
@@ -218,17 +254,24 @@ void Notifier::show(const QJsonObject &notify)
         }
     }
     qCDebug(lcNotify) << "notification for" << thread << "messages:" << note.total();
-    present(key, note);
+    m_due.insert(key);
+    if (!m_coalesce.isActive()) {
+        m_coalesce.start();
+    }
 }
 
-void Notifier::present(const QString &key, Note &note)
+void Notifier::present(const QString &key, Note &note, bool alert)
 {
     const Content c = compose(note.title, note.group, note.entries, note.total(), m_preview);
+    if (alert && note.notification) {
+        // A new message gets a new notification: Plasma shows no popup for a replaced notification whose popup has
+        // closed, and restarts its expiry timer on every replacement (see below).
+        closeReliably(std::exchange(note.notification, nullptr));
+    }
     const bool fresh = !note.notification;
     KNotification *n = note.notification;
     if (fresh) {
-        n = new KNotification(u"message"_s, KNotification::CloseOnTimeout, this);
-        n->setComponentName(ComponentName);
+        n = createResident(u"message"_s, this);
         n->setHint(u"category"_s, u"im.received"_s);
         note.notification = n;
 
@@ -281,6 +324,10 @@ void Notifier::present(const QString &key, Note &note)
     }
     if (fresh) {
         n->sendEvent();
+    } else {
+        // A silent change (a counted chat was read elsewhere). Plasma expires a replaced notification about three
+        // minutes later unless it has no timeout; its popup has closed by then, so no popup stays on screen.
+        n->setFlags(KNotification::Persistent);
     }
     // An existing notification updates itself after the setters.
 }
@@ -290,8 +337,7 @@ void Notifier::showCall(const QString &thread, bool video)
     if (!m_enabled || thread.isEmpty() || thread == m_activeThread) {
         return;
     }
-    auto *n = new KNotification(u"call"_s, KNotification::CloseOnTimeout, this);
-    n->setComponentName(ComponentName);
+    auto *n = createResident(u"call"_s, this);
     n->setIconName(u"org.sigmo.Sigmo"_s);
     n->setHint(u"category"_s, u"call.incoming"_s);
     const QString title = video ? i18nc("@title notification", "Incoming video call") : i18nc("@title notification", "Incoming call");
@@ -334,7 +380,7 @@ void Notifier::showProblem(const QString &title, const QString &text)
 void Notifier::clearProblem()
 {
     if (m_problem) {
-        m_problem->close();
+        closeReliably(m_problem);
     }
 }
 
@@ -360,8 +406,7 @@ void Notifier::reply(const QString &key, const QString &text)
 
 void Notifier::showFailure(const QString &title, const QString &text, const QString &thread)
 {
-    auto *n = new KNotification(u"error"_s, KNotification::CloseOnTimeout, this);
-    n->setComponentName(ComponentName);
+    auto *n = createResident(u"error"_s, this);
     n->setIconName(u"org.sigmo.Sigmo"_s);
     n->setTitle(title);
     n->setText(text);
@@ -403,7 +448,7 @@ void Notifier::markRead(const QString &key)
     QPointer<KNotification> n = it->notification;
     m_notes.erase(it);
     if (n) {
-        n->close();
+        closeReliably(n);
     }
 }
 
@@ -422,14 +467,14 @@ void Notifier::clearThread(const QString &thread)
             it->lastThread = it->chats.cbegin().key();
         }
         if (it->notification) {
-            present(key, *it);
+            present(key, *it, false);
         }
         return;
     }
     QPointer<KNotification> n = it->notification;
     m_notes.erase(it);
     if (n) {
-        n->close();
+        closeReliably(n);
     }
 }
 
@@ -438,7 +483,7 @@ void Notifier::clearAll()
     const auto notes = std::exchange(m_notes, {});
     for (const Note &note : notes) {
         if (note.notification) {
-            note.notification->close();
+            closeReliably(note.notification);
         }
     }
 }

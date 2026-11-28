@@ -212,9 +212,15 @@ Quellen der Signale:
 
 ## Plasma-Mobile-Anbindung
 
-- Benachrichtigungen: KNotification je Chat (gruppiert, ersetzt statt gestapelt), Aktionen "Antworten" (öffnet den
-  Chat; Inline-Antwort nur per Einstellung, siehe unten), "Gelesen", Klick öffnet den Chat. Nach dem Lesen auf einem
-  anderen Gerät wird die Benachrichtigung zurückgezogen. Probleme (Kernstart, Captcha beim Senden, nicht gesendete
+- Benachrichtigungen: KNotification je Chat (nicht gestapelt: eine neue Nachricht schließt die alte Benachrichtigung
+  des Chats und zeigt eine neue mit Popup; Nachrichten innerhalb von 250 ms bilden eine), Aktionen "Antworten" (öffnet
+  den Chat; Inline-Antwort nur per Einstellung, siehe unten), "Gelesen", Klick öffnet den Chat. Nach dem Lesen (hier
+  oder auf einem anderen Gerät), Stummschalten oder Löschen wird die Benachrichtigung zurückgezogen. Hint `resident`:
+  Plasma Mobile 6.7 lässt sonst die Benachrichtigung beim Schließen des Popups ablaufen (Aktionen weg, für Sigmo
+  geschlossen), sie bliebe tot in der Schublade. Plasma ersetzt Benachrichtigungen nicht mit neuem Popup und lässt
+  eine ersetzte nach etwa 3 min ablaufen; stille Änderungen (Zähler der verborgenen Vorschau) gehen daher ohne
+  Zeitgrenze raus. Schließen wird wiederholt, bis der Server es bestätigt (KNotification verwirft `close()`, solange
+  der Server auf `Notify` noch nicht geantwortet hat). Probleme (Kernstart, Captcha beim Senden, nicht gesendete
   Nachricht) erscheinen als eigene Meldung, auch wenn Benachrichtigungen aus sind.
 - Ungelesen-Anzeige: StatusNotifierItem (Status `NeedsAttention` bei Ungelesenem, sonst `Passive`) und Launcher-Badge
   (`com.canonical.Unity.LauncherEntry`, Zähler).
@@ -231,6 +237,7 @@ Vorschläge unten sind nur Ausgangspunkte.
 | Tray in der Statusleiste | plasma-mobile `StatusBar.qml` importiert `org.kde.plasma.private.systemtray`, zeigt aber keine SNI-Einträge; `StatusNotifierModel` ist für plasma-mobile exportiert | Statusleiste zeigt SNI-Einträge mit Status `NeedsAttention` als kleines Symbol (allgemein, nicht nur Sigmo) |
 | Launcher-Badge | Folio und Halcyon werten `com.canonical.Unity.LauncherEntry` nicht aus | Zähler am App-Symbol im Homescreen |
 | Inline-Antwort | Plasma Mobile 6.7.4 zeigt das Antwortfeld, verwirft die Antwort aber (kein Handler für `replied`); Popups mit Antwort-Aktion verbergen die übrigen Aktionen | Sigmo bietet zusätzlich "Antworten" als normale Aktion (öffnet den Chat); Inline-Antwort per Einstellung |
+| Benachrichtigung ohne Popup | libnotificationmanager lässt jede Benachrichtigung mit Zeitgrenze nach 3 min ablaufen, wenn kein Popup sie übernimmt (Nicht stören, Popups für die App aus); `resident` wertet nur das Popup-QML aus. Abgelaufene bleiben ohne Aktionen in der Schublade | Server-Timer soll `resident` achten (wie das Popup), oder Plasma Mobile behält wie der Desktop Benachrichtigungen mit Aktionen (`hasSomeActions && !transient`) |
 | Sperrbildschirm | Benachrichtigungsinhalt wird immer vollständig gezeigt | Sigmo-Einstellung für die Vorschau; systemweite Datenschutzoption fehlt |
 | Push | kein Push-Dienst für Signal | UnifiedPush-Distributor (KUnifiedPush) + MollySocket als optionaler Dienst |
 | Geplantes Wecken | PowerDevil kann es, braucht `CAP_WAKE_ALARM` für `CLOCK_REALTIME_ALARM`, sonst fällt es still auf `CLOCK_REALTIME` zurück (weckt nicht). Debian 4:6.7.4-2 setzt die Capability im postinst | am Gerät prüfen, ob sie nach dem Image-Bau erhalten ist (`getcap /usr/lib/aarch64-linux-gnu/libexec/org_kde_powerdevil`) |
