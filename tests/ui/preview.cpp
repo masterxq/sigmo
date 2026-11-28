@@ -178,7 +178,8 @@ int main(int argc, char **argv)
                           QStringLiteral("newchat"), QStringLiteral("newgroup"), QStringLiteral("devices"), QStringLiteral("members:Wander"),
                           QStringLiteral("archive"), QStringLiteral("safety:Mia"), QStringLiteral("captcha"),
                           QStringLiteral("newchat:end"), QStringLiteral("dberror"), QStringLiteral("keyerror"), QStringLiteral("search:Wander"),
-                          QStringLiteral("details:Lena"), QStringLiteral("person:Wander"), QStringLiteral("listsearch:a")};
+                          QStringLiteral("details:Lena"), QStringLiteral("person:Wander"), QStringLiteral("listsearch:a"),
+                          QStringLiteral("joingroup:Emma"), QStringLiteral("joingroup:Finn")};
         sizes = {QStringLiteral("415x920"), QStringLiteral("1280x800")};
     }
     const QString outDir = p.value(QStringLiteral("out"));

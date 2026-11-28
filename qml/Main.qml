@@ -443,10 +443,14 @@ Kirigami.ApplicationWindow {
             if (arg === "end" && pageStack.layers.currentItem)
                 pageStack.layers.currentItem.flickable.contentY = Math.max(0, pageStack.layers.currentItem.flickable.contentHeight - pageStack.layers.currentItem.flickable.height);
             return true;
-        case "joingroup":
-            // arg: the invite link
-            openGroupLink(arg);
+        case "joingroup": {
+            // arg: a chat whose newest message carries an invite link
+            const link = /https:\/\/signal\.group\/#\S+/.exec((Sigmo.thread(arg) || {}).last_snippet || "");
+            if (!link)
+                return false;
+            openGroupLink(link[0]);
             return true;
+        }
         case "newgroup":
             openLayer("pages/NewGroupPage.qml");
             return true;

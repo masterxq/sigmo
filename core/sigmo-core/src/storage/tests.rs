@@ -277,3 +277,26 @@ fn a_chat_without_record_keeps_its_change_pending() {
         assert_eq!(d.server().storage_records().unwrap().0.version, version);
     });
 }
+
+#[test]
+fn contact_record_fields() {
+    use presage::libsignal_service::proto::contact_record::Name;
+    let aci = uuid::Uuid::new_v4();
+    let mut r = ContactRecord {
+        aci_binary: aci.as_bytes().to_vec(),
+        e164: "+4915112345678".into(),
+        given_name: "Gisela".into(),
+        family_name: "M".into(),
+        system_given_name: "Mama".into(),
+        profile_key: vec![7u8; 32],
+        ..Default::default()
+    };
+    let (a, name, profile, number, _, key) = contact_fields(&r).unwrap();
+    assert_eq!((a.as_str(), name.as_str(), profile.as_str(), number.as_str()), (aci.to_string().as_str(), "Mama", "Gisela M", "+4915112345678"));
+    assert_eq!(key, Some([7u8; 32]));
+    r.nickname = Some(Name { given: "Mutti".into(), family: String::new() });
+    assert_eq!(contact_fields(&r).unwrap().1, "Mutti");
+    r.hidden = true;
+    assert!(contact_fields(&r).is_none());
+    assert!(contact_fields(&ContactRecord::default()).is_none());
+}

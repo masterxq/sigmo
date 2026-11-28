@@ -81,6 +81,17 @@ class TestTouch : public QObject
         return layers && layers->property("depth").toInt() > 1 ? layers->property("currentItem").value<QQuickItem *>() : nullptr;
     }
 
+    // Visible items with an object name, through the item tree (Repeater rows are not QObject children).
+    static void itemsNamed(QQuickItem *item, const QString &name, QList<QQuickItem *> &out)
+    {
+        if (!item || !item->isVisible())
+            return;
+        if (item->objectName() == name)
+            out << item;
+        for (QQuickItem *child : item->childItems())
+            itemsNamed(child, name, out);
+    }
+
     bool opened(const char *popup) const
     {
         QObject *o = find(popup);
@@ -245,7 +256,7 @@ private Q_SLOTS:
         QVERIFY(list);
         QMetaObject::invokeMethod(list, "previewSearch", Q_ARG(QVariant, QStringLiteral("Treffpunkt")));
         QList<QQuickItem *> hits;
-        QTRY_VERIFY((hits = window->findChildren<QQuickItem *>(QStringLiteral("messageHit")), hits.size() >= 2));
+        QTRY_VERIFY((hits.clear(), itemsNamed(window->contentItem(), QStringLiteral("messageHit"), hits), hits.size() >= 2));
         // The oldest hit: the chat has to scroll back to it.
         QQuickItem *hit = nullptr;
         for (auto *h : std::as_const(hits)) {
@@ -261,8 +272,9 @@ private Q_SLOTS:
         auto *messages = chat ? chat->findChild<QQuickItem *>(QStringLiteral("messageList")) : nullptr;
         QVERIFY(messages);
         QQuickItem *row = nullptr;
-        for (auto *item : messages->findChildren<QQuickItem *>()) {
-            if (item->property("messageId").isValid() && item->property("messageId") == id && item->isVisible())
+        for (int i = 0; i < 200 && !row; ++i) {
+            QQuickItem *item = rowOf("messageList", i);
+            if (item && item->property("messageId") == id)
                 row = item;
         }
         QVERIFY(row);

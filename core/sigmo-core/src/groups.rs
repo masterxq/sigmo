@@ -636,13 +636,14 @@ async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group) -> String {
         set(ThreadField::Pending, Value::Array(pending).to_string().into());
         set(ThreadField::MemberCount, (group.members.len() as i64).into());
         set(ThreadField::IAmAdmin, i64::from(i_am_admin).into());
-        set(ThreadField::InviteLink, invite_link.into());
         set(ThreadField::Left, i64::from(left).into());
         set(ThreadField::Requesting, Value::Array(requesting).to_string().into());
         if !left {
+            set(ThreadField::InviteLink, invite_link.into());
             // A request to join through the invite link was approved.
             set(ThreadField::JoinRequested, 0i64.into());
         }
+        // Otherwise the field keeps the link of an open request to join (a group left earlier is still stored).
         // No timer in the group state means none is set.
         let timer = group.disappearing_messages_timer.as_ref().map_or(0, |t| t.duration);
         let _ = db.set_expire_timer(&id, i64::from(timer));

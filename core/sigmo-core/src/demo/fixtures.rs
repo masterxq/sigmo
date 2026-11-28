@@ -774,8 +774,8 @@ fn history(s: &Server) -> Script<'_> {
     x.react("lena", g, lake, "😍");
     x.react("me", g, lake, "😍");
     x.react("ben", g, lake, "🏔️");
-    let (me_at, ben_at) = (x.mention("me", 0), x.mention("ben", 2));
-    x.with("lena", g, ago(125), "\u{fffc} \u{fffc} habt ihr noch Platz im Auto?", |dm| dm.body_ranges = vec![me_at, ben_at]);
+    let (me_at, ben_at) = (x.mention("me", 28), x.mention("ben", 30));
+    x.with("lena", g, ago(125), "Wer hat noch Platz im Auto? \u{fffc} \u{fffc}", |dm| dm.body_ranges = vec![me_at, ben_at]);
     x.with("jonas", g, ago(118), "Bitte unbedingt Stirnlampen einpacken", |dm| {
         dm.body_ranges = vec![Script::style(6, 9, body_range::Style::Bold)]
     });

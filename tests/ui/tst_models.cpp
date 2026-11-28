@@ -197,7 +197,7 @@ private Q_SLOTS:
         if (model.rowCount() == 0)
             QSKIP("demo data without the mention message");
         const QString snippet = model.index(0).data(MessageSearchModel::SnippetRole).toString();
-        QVERIFY2(!snippet.contains(QChar(0xfffc)) && snippet.contains(QLatin1Char('@')), qPrintable(snippet));
+        QVERIFY2(!snippet.contains(QChar(0xfffc)) && snippet.contains(QStringLiteral("Schulz")), qPrintable(snippet));
     }
 
     void markReadUpdatesUnread()
