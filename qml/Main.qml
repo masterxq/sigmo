@@ -357,6 +357,9 @@ Kirigami.ApplicationWindow {
         if (!page)
             return null;
         ownedLayers = ownedLayers.concat([page]);
+        // As Kirigami's pushDialogLayer does: on mobile a layer page otherwise falls back to the Titles style, whose
+        // header leaves out the page actions, while the footer that would carry them stays off for a ToolBar row.
+        page.globalToolBarStyle = pageStack.globalToolBar.style;
         return pageStack.layers.push(page);
     }
 

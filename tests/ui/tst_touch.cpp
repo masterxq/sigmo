@@ -13,6 +13,7 @@
 #include <QPointingDevice>
 #include <QQmlApplicationEngine>
 #include <QQmlExtensionPlugin>
+#include <QQmlListReference>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -245,6 +246,27 @@ private Q_SLOTS:
         for (const char c : {'L', 'e', 'n', 'a'})
             QTest::keyClick(window, c);
         QCOMPARE(field->property("text").toString(), QStringLiteral("Lena"));
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
+    // A page opened as layer shows its actions in the header on mobile too ("Next" of the new group).
+    void layerShowsPageActions()
+    {
+        QMetaObject::invokeMethod(window, "openLayer", Q_ARG(QVariant, QStringLiteral("pages/NewGroupPage.qml")),
+                                  Q_ARG(QVariant, QVariantMap()));
+        QTest::qWait(500);
+        QQuickItem *page = topLayer();
+        QVERIFY(page);
+        auto *header = page->property("globalToolBarItem").value<QQuickItem *>();
+        QVERIFY(header);
+        QQuickItem *toolBar = nullptr;
+        for (QQuickItem *item : header->findChildren<QQuickItem *>()) {
+            if (QByteArray(item->metaObject()->className()).contains("ActionToolBar"))
+                toolBar = item;
+        }
+        QVERIFY(toolBar);
+        QVERIFY2(QQmlListReference(toolBar, "actions").count() > 0, "the header of a layer must carry the page actions");
         QMetaObject::invokeMethod(window, "closeThread");
         QTest::qWait(300);
     }
