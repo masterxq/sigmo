@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS threads (
     i_am_admin INTEGER NOT NULL DEFAULT 0,
     requesting TEXT NOT NULL DEFAULT '[]',
     join_requested INTEGER NOT NULL DEFAULT 0,
+    removed INTEGER NOT NULL DEFAULT 0,
     last_ranges TEXT NOT NULL DEFAULT '[]',
     last_kind TEXT NOT NULL DEFAULT ''
 );
@@ -221,6 +222,9 @@ fn migrate(conn: &Connection) -> Result<()> {
             "ALTER TABLE contacts ADD COLUMN about TEXT NOT NULL DEFAULT '';
              ALTER TABLE contacts ADD COLUMN about_emoji TEXT NOT NULL DEFAULT '';",
         )?;
+    }
+    if !has_column("threads", "removed")? {
+        conn.execute_batch("ALTER TABLE threads ADD COLUMN removed INTEGER NOT NULL DEFAULT 0")?;
     }
     let storage_exists: bool = conn.prepare("SELECT 1 FROM sqlite_master WHERE name = 'storage_records'")?.exists([])?;
     conn.execute_batch(STORAGE_SCHEMA)?;
@@ -555,11 +559,34 @@ impl Timeline {
 
     /// Removes a thread and its history.
     pub fn delete_thread(&self, id: &str) -> Result<()> {
+        self.clear_history(id)?;
+        self.conn.execute("DELETE FROM threads WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// A chat the user deleted: its history goes, the chat is hidden until a message shows up in it again (as with
+    /// Signal). The row stays, so that the group mirror does not bring it back and chat state (muted, timer) is
+    /// kept.
+    pub fn remove_thread(&self, id: &str) -> Result<()> {
+        self.clear_history(id)?;
+        self.conn.execute("UPDATE threads SET removed = 1, draft = '' WHERE id = ?1", [id])?;
+        self.refresh_thread(id)
+    }
+
+    /// Whether the user deleted the chat and nothing came in since.
+    pub fn thread_removed(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT removed FROM threads WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    fn clear_history(&self, id: &str) -> Result<()> {
         self.remove_attachment_files_where("thread = ?1", &id)?;
         self.conn.execute("DELETE FROM messages WHERE thread = ?1", [id])?;
         // Sync messages to our other devices are queued under the note to self and stay.
         self.conn.execute("DELETE FROM outbox WHERE thread = ?1 AND kind NOT IN ('sync', 'sync_request')", [id])?;
-        self.conn.execute("DELETE FROM threads WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -601,10 +628,11 @@ impl Timeline {
             return Ok(None);
         }
         let id = self.conn.last_insert_rowid();
-        // A message from someone else takes the chat out of the archive, unless the account keeps muted chats
-        // archived (a setting of the storage service's account record) and the chat is muted.
+        // A message shows a deleted chat again. A message from someone else takes the chat out of the archive,
+        // unless the account keeps muted chats archived (a setting of the storage service's account record) and the
+        // chat is muted.
         self.conn.execute(
-            "UPDATE threads SET archived = CASE
+            "UPDATE threads SET removed = 0, archived = CASE
                  WHEN ?2 THEN archived
                  WHEN (muted_until = -1 OR muted_until > ?3)
                       AND EXISTS (SELECT 1 FROM kv WHERE k = ?4 AND v = '1') THEN archived
@@ -1230,6 +1258,7 @@ pub enum ThreadField {
     Pending,
     InviteLink,
     IAmAdmin,
+    Removed,
     /// Requests to join through the invite link, waiting for an admin (JSON like `Pending`).
     Requesting,
     /// We asked to join this group through its invite link and wait for an admin.
@@ -1254,6 +1283,7 @@ impl ThreadField {
             ThreadField::Pending => "pending",
             ThreadField::InviteLink => "invite_link",
             ThreadField::IAmAdmin => "i_am_admin",
+            ThreadField::Removed => "removed",
             ThreadField::Requesting => "requesting",
             ThreadField::JoinRequested => "join_requested",
         }
@@ -1385,7 +1415,7 @@ fn resolve_last_author(conn: &Connection, self_aci: &str, mut t: Value) -> Resul
 }
 
 pub fn thread_json(conn: &Connection, id: &str) -> Result<Option<Value>> {
-    let sql = format!("SELECT {THREAD_COLS} FROM threads WHERE id = ?1");
+    let sql = format!("SELECT {THREAD_COLS} FROM threads WHERE id = ?1 AND removed = 0");
     let Some(t) = conn.query_row(&sql, [id], thread_from_row).optional()? else {
         return Ok(None);
     };
@@ -1395,7 +1425,7 @@ pub fn thread_json(conn: &Connection, id: &str) -> Result<Option<Value>> {
 
 fn threads_json(conn: &Connection, archived: bool) -> Result<Value> {
     let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
-    let sql = format!("SELECT {THREAD_COLS} FROM threads WHERE archived = ?1 ORDER BY last_ts DESC, id");
+    let sql = format!("SELECT {THREAD_COLS} FROM threads WHERE archived = ?1 AND removed = 0 ORDER BY last_ts DESC, id");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
         .query_map([archived], thread_from_row)?

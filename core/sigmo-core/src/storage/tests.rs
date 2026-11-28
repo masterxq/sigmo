@@ -300,3 +300,64 @@ fn contact_record_fields() {
     assert!(contact_fields(&r).is_none());
     assert!(contact_fields(&ContactRecord::default()).is_none());
 }
+
+#[test]
+fn a_deleted_group_chat_stays_deleted_until_a_message_comes() {
+    use presage::libsignal_service::proto::{DataMessage, GroupContextV2};
+    run(async {
+        let d = Demo::new().await;
+        let family = d.id("Familie");
+        crate::send::thread_delete(&d.core, &json!({"thread": family})).unwrap();
+        let events = std::mem::take(&mut *d.events.lock().unwrap());
+        assert!(events.iter().any(|e| e["ev"] == "thread_removed" && e["thread"] == family.as_str()));
+        assert!(events.iter().any(|e| e["ev"] == "notify_clear" && e["thread"] == family.as_str()));
+        let visible = |d: &Demo| d.core.db.borrow().thread_json(&family).unwrap().is_some();
+
+        // Mirroring the groups (start, storage service) does not bring it back; its state is kept and followed.
+        crate::groups::sync_all_from_store(&d.core).await;
+        d.server().phone_state(&family, Some(0), None).unwrap();
+        sync_now(&d.core).await;
+        assert!(!visible(&d));
+        assert!(!d.core.db.borrow().thread_muted(&family, now_ms()).unwrap());
+        assert!(!d.events.lock().unwrap().iter().any(|e| e["ev"] == "thread_updated" && e["thread"]["id"] == family.as_str()));
+
+        // A new message does, with the group as it is.
+        let (mk, revision) = {
+            let db = d.core.db.borrow();
+            (db.thread_master_key(&family).unwrap().unwrap(), db.thread_revision(&family).unwrap().unwrap())
+        };
+        let server = d.server();
+        let mama = server.person_by_key("mama").aci;
+        let dm = DataMessage {
+            body: Some("Wieder da?".into()),
+            timestamp: Some(now_ms() as u64),
+            group_v2: Some(GroupContextV2 { master_key: Some(mk), revision: Some(revision as u32), group_change: None }),
+            ..Default::default()
+        };
+        crate::receive::ingest(&d.core, &server.content(mama, 1, now_ms() as u64, dm.into())).await.unwrap();
+        let t = d.thread("Familie");
+        assert_eq!((t["unread"].as_i64(), t["member_count"].as_i64()), (Some(1), Some(4)));
+    });
+}
+
+#[test]
+fn notifications_follow_the_shared_state() {
+    run(async {
+        let d = Demo::new().await;
+        let hike = d.id("Wandergruppe Harz");
+        let clears = |d: &Demo| {
+            std::mem::take(&mut *d.events.lock().unwrap()).iter().filter(|e| e["ev"] == "notify_clear" && e["thread"] == hike.as_str()).count()
+        };
+        // Archived on the phone: the notification stays.
+        d.server().phone_state(&hike, None, Some(true)).unwrap();
+        sync_now(&d.core).await;
+        assert_eq!(clears(&d), 0);
+        // Muted on the phone: it goes.
+        d.server().phone_state(&hike, Some(-1), None).unwrap();
+        sync_now(&d.core).await;
+        assert_eq!(clears(&d), 1);
+        // Unmuting brings nothing back and clears nothing.
+        d.cmd(crate::send::thread_mute, json!({"thread": hike, "until": 0}));
+        assert_eq!(clears(&d), 0);
+    });
+}

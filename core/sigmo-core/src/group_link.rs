@@ -194,6 +194,8 @@ async fn placeholder(core: &Rc<Core>, gs: &mut Groups, id: &str, info: &GroupJoi
     {
         let db = core.db.borrow();
         db.ensure_thread(id, "group", &info.title)?;
+        // Asking to join shows a chat deleted earlier again.
+        db.set_thread_field(id, ThreadField::Removed, 0i64.into())?;
         db.set_thread_field(id, ThreadField::Title, info.title.clone().into())?;
         db.set_thread_field(id, ThreadField::MasterKey, mk.to_vec().into())?;
         db.set_thread_field(id, ThreadField::Revision, i64::from(info.version).into())?;

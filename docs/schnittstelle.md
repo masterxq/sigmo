@@ -91,7 +91,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `mark_read` | `thread`, `up_to_ts` | Lesebestätigungen senden, `thread_updated`, `unread_total`; `data {count}` |
 | `typing` | `thread`, `started` | nur wenn online; `data {sent}` |
 | `set_draft` | `thread`, `text` | |
-| `thread_delete` | `thread` | Verlauf lokal löschen, `thread_removed`; auch an die eigenen Geräte |
+| `thread_delete` | `thread` | Verlauf lokal löschen, `thread_removed`; der Chat bleibt verborgen (Abfragen `threads`/`thread` liefern ihn nicht, Stumm/Timer bleiben erhalten), bis wieder eine Nachricht darin ankommt oder gesendet wird; auch an die eigenen Geräte |
 | `thread_archive` | `thread`, `archived` | `thread_updated`; Fehler `not_found` ohne diesen Chat; geht an die eigenen Geräte (Storage Service) |
 | `thread_mute` | `thread`, `until` (0 = aus, -1 = immer) | `thread_updated`, `unread_total`; sonst wie `thread_archive` |
 | `thread_set_expiry` | `thread`, `seconds` (0 = aus) | Verschwindende Nachrichten (siehe unten): Systemnachricht `expire_timer:<s>` (`outgoing:true`), `thread_updated` mit `expire_timer`; `data {thread, seconds}`. Einzelchat/Notiz sofort lokal, Versand über die Warteschlange; Gruppe direkt am Gruppenserver (online nötig, Fehler wie `group_update`) |
@@ -195,7 +195,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `typing` | `thread`, `author`, `started` |
 | `unread_total` | `count` - Summe `unread` aller nicht stummgeschalteten Threads (archivierte zählen mit); kommt auch einmal beim Start |
 | `notify` | `thread`, `message_id`, `title` (Chatname), `body` (Text, sonst wie `thread.last_snippet`), `mentions` und `kind` (wie `thread.last_mentions`/`last_kind`), `sender_name` (Autor), `avatar` - nur für neue, nicht stumme, ungelesene Nachrichten (`kind:"text"`) von anderen, nicht für eigene oder Systemnachrichten; auf einem neu gekoppelten Gerät erst nach dem ersten Lesen des Storage Service |
-| `notify_clear` | `thread` - auf anderem Gerät gelesen |
+| `notify_clear` | `thread` - offene Benachrichtigungen des Chats zurückziehen: auf einem anderen Gerät gelesen, stumm geschaltet oder blockiert (hier oder anderswo), Chat gelöscht, oder gelöschte Nachrichten lassen nichts Ungelesenes übrig |
 | `profile_updated` | `profile` |
 | `group_updated` | `thread` (Thread-ID als Zeichenkette, kein Objekt; Objekt per Abfrage `thread`) |
 | `identity_changed` | `aci` - der Sicherheitsschlüssel hat sich geändert; im Chat `c:<aci>` steht zusätzlich die Systemnachricht `identity_changed` |
@@ -286,7 +286,8 @@ einem anderen Gerät entstand, sie kommt mit denselben Ereignissen in der Oberfl
   stumme Chats auch direkt nach dem Koppeln nicht.
 - Eine Nachricht eines anderen holt einen Chat aus dem Archiv, außer er ist stumm und das Konto hält stumme Chats
   archiviert (Einstellung des Hauptgeräts im Storage Service).
-- Gelöschte Chats: An die anderen Geräte gehen die neuesten Nachrichten des Chats; ein anderes Gerät löscht bis zur
+- Gelöschte Chats bleiben verborgen, auch beim Gruppenabgleich (Start, Storage Service); erst eine neue Nachricht
+  zeigt sie wieder. An die anderen Geräte gehen die neuesten Nachrichten des Chats; ein anderes Gerät löscht bis zur
   neuesten davon, die es kennt. Kommt eine solche Löschung hier an und kennt Sigmo keine der Nachrichten, bleibt der
   Chat, außer er hat nur lokale Einträge (Systemnachrichten).
 

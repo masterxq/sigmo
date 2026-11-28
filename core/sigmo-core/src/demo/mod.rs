@@ -131,6 +131,9 @@ pub struct Server {
     queued: RefCell<VecDeque<Received>>,
     simulation: Cell<usize>,
     storage: RefCell<storage_service::Storage>,
+    /// Counts our requests to join per group, so that the admin's delayed answer only meets the request it was
+    /// meant for (not a later one after withdrawing or a decline).
+    join_requests: RefCell<HashMap<[u8; 32], u64>>,
     /// Sync messages this device sent to the account's other devices (what the phone received).
     pub(crate) own_syncs: RefCell<Vec<SyncMessage>>,
 }
@@ -165,6 +168,7 @@ impl Server {
             queued: RefCell::new(VecDeque::new()),
             simulation: Cell::new(0),
             storage: RefCell::new(Default::default()),
+            join_requests: RefCell::new(HashMap::new()),
             own_syncs: RefCell::new(Vec::new()),
         }
     }
@@ -613,9 +617,18 @@ impl Server {
         let mk = link.master_key;
         let change = self.apply_signed(&mk, self.me, actions)?;
         if asks {
+            let request = {
+                let mut requests = self.join_requests.borrow_mut();
+                let n = requests.entry(mk).or_insert(0);
+                *n += 1;
+                *n
+            };
             let me = self.clone();
             tokio::task::spawn_local(async move {
                 tokio::time::sleep(Duration::from_secs(4)).await;
+                if me.join_requests.borrow().get(&mk) != Some(&request) {
+                    return;
+                }
                 if let Err(e) = me.answer_join_request(&mk, true) {
                     tracing::debug!(error = %e, "demo admin did not answer");
                 }

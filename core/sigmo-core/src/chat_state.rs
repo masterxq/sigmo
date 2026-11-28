@@ -3,7 +3,8 @@
 //!
 //! Every change goes through `apply`, whether it comes from a command here or from another device (storage
 //! service records, the block list sync, message request answers): it is stored, announced the same way
-//! (`thread_updated`, `unread_total` for mutes, `contacts_changed` for blocked people) and, when made here, noted
+//! (`thread_updated`, `unread_total` for mutes, `contacts_changed` for blocked people, `notify_clear` when the chat
+//! is muted or blocked now, so that its notification goes) and, when made here, noted
 //! for the storage service, which writes it to the other devices (`crate::storage`). A change from another
 //! device does not overwrite a change made here that is not written yet.
 
@@ -89,6 +90,12 @@ pub fn apply(core: &Rc<Core>, thread: &str, change: Change, origin: Origin) -> R
             storage::mark_pending(&db, thread, &changed)?;
         }
     }
+    let silenced = {
+        let db = core.db.borrow();
+        let muted = changed.contains(&Field::Muted) && db.thread_muted(thread, crate::timeline::now_ms()).unwrap_or(false);
+        let blocked = changed.contains(&Field::Blocked) && storage::local_state(&db, thread).is_ok_and(|s| s.blocked);
+        muted || blocked
+    };
     let names: Vec<&str> = changed.iter().map(|f| f.name()).collect();
     debug!(%thread, fields = ?names, ?origin, "chat state changed");
     core.emit_thread(thread);
@@ -97,6 +104,9 @@ pub fn apply(core: &Rc<Core>, thread: &str, change: Change, origin: Origin) -> R
     }
     if contact_blocked {
         core.emit.emit("contacts_changed", json!({}));
+    }
+    if silenced {
+        core.emit.emit("notify_clear", json!({"thread": thread}));
     }
     if origin == Origin::Local {
         storage::schedule_write(core);

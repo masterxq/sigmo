@@ -3,7 +3,8 @@
 //! message requests given on another device (`SyncMessage.MessageRequestResponse`).
 //!
 //! A deletion goes through `delete_messages` or `delete_thread`, whether it was made here or on another device:
-//! stored and announced the same way (`message_removed`, `thread_updated`, `thread_removed`, `unread_total`).
+//! stored and announced the same way (`message_removed`, `thread_updated`, `thread_removed`, `unread_total`,
+//! `notify_clear`). A deleted chat stays hidden until a message shows up in it again.
 //! Made here, it is also queued as sync message to the other devices. Messages are addressed as Signal does,
 //! by author and sent time; a chat by contact ACI or group id.
 
@@ -45,6 +46,10 @@ pub fn delete_messages(core: &Rc<Core>, thread: &str, targets: &[(String, i64)],
     if !removed.is_empty() {
         core.emit_thread(thread);
         core.emit_unread_total();
+        // A notification may show what is gone now.
+        if core.db.borrow().thread_json(thread)?.is_some_and(|t| t["unread"] == 0) {
+            core.emit.emit("notify_clear", json!({"thread": thread}));
+        }
     }
     if origin == Origin::Local && core.registered() && !targets.is_empty() {
         let delete = delete_for_me::MessageDeletes {
@@ -63,8 +68,9 @@ pub fn delete_thread(core: &Rc<Core>, thread: &str, origin: Origin) -> Result<()
         let db = core.db.borrow();
         (recent_messages(&db, thread, false)?, recent_messages(&db, thread, true)?)
     };
-    core.db.borrow().delete_thread(thread)?;
+    core.db.borrow().remove_thread(thread)?;
     core.emit.emit("thread_removed", json!({"thread": thread}));
+    core.emit.emit("notify_clear", json!({"thread": thread}));
     core.emit_unread_total();
     if origin == Origin::Local && core.registered() {
         let c = Some(conversation(core, thread)?);
@@ -108,8 +114,7 @@ pub fn apply_sync(core: &Rc<Core>, d: &sync_message::DeleteForMe) {
     for c in &d.local_only_conversation_deletes {
         let Some(thread) = c.conversation.as_ref().and_then(|c| thread_of(core, c)) else { continue };
         // Only a chat without messages the other devices know (only local entries) goes.
-        let known = core.db.borrow().thread_exists(&thread).unwrap_or(false);
-        if known && recent_messages(&core.db.borrow(), &thread, false).is_ok_and(|r| r.is_empty()) {
+        if shown(core, &thread) && recent_messages(&core.db.borrow(), &thread, false).is_ok_and(|r| r.is_empty()) {
             if let Err(e) = delete_thread(core, &thread, Origin::Remote) {
                 warn!(%thread, error = %e, "cannot delete a chat deleted on another device");
             }
@@ -124,7 +129,7 @@ pub fn apply_sync(core: &Rc<Core>, d: &sync_message::DeleteForMe) {
 /// a chat that keeps nothing newer is removed. A chat with none of the listed messages is removed only when it
 /// has no message the other device could have listed.
 fn conversation_deleted(core: &Rc<Core>, thread: &str, c: &delete_for_me::ConversationDelete) -> Result<()> {
-    if !core.db.borrow().thread_exists(thread)? {
+    if !shown(core, thread) {
         return Ok(());
     }
     let newest = |list: &[AddressableMessage]| -> Result<Option<i64>> {
@@ -198,7 +203,7 @@ pub fn apply_request_response(core: &Rc<Core>, r: &sync_message::MessageRequestR
             warn!(%thread, error = %e, "cannot block");
         }
     }
-    if delete && core.db.borrow().thread_exists(&thread).unwrap_or(false) {
+    if delete && shown(core, &thread) {
         if let Err(e) = delete_thread(core, &thread, Origin::Remote) {
             warn!(%thread, error = %e, "cannot delete a chat");
         }
@@ -206,6 +211,12 @@ pub fn apply_request_response(core: &Rc<Core>, r: &sync_message::MessageRequestR
 }
 
 // ------------------------------------------------------------------------------------------------- helpers
+
+/// The chat exists and was not deleted already.
+fn shown(core: &Core, thread: &str) -> bool {
+    let db = core.db.borrow();
+    db.thread_exists(thread).unwrap_or(false) && !db.thread_removed(thread).unwrap_or(true)
+}
 
 fn queue(core: &Core, d: sync_message::DeleteForMe) -> Result<()> {
     crate::send::queue_sync(core, sync_message::Content::DeleteForMe(d))
