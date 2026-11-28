@@ -529,6 +529,149 @@ private Q_SLOTS:
         field->setProperty("text", QString());
     }
 
+    // The system back of the shell (Kirigami.BackNavigation where Kirigami has it; without it SystemBack only does
+    // nothing): what it stands for in the chat list, the chat and the new group. Its signal is emitted directly.
+    void systemBackSteps()
+    {
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(800);
+        auto *listPage = window->property("chatListPage").value<QObject *>();
+        QVERIFY(listPage);
+        auto *listBack = listPage->findChild<QObject *>(QStringLiteral("listSystemBack"));
+        QVERIFY(listBack);
+        QVERIFY(!listBack->property("active").toBool());
+        QMetaObject::invokeMethod(listPage, "previewSearch", Q_ARG(QVariant, QStringLiteral("Mi")));
+        QVERIFY(listBack->property("active").toBool());
+        QMetaObject::invokeMethod(listBack, "triggered");
+        QVERIFY(!listPage->property("searching").toBool());
+        QVERIFY(!listBack->property("active").toBool());
+
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, session->threadByTitle(QStringLiteral("Mia"))));
+        QTest::qWait(800);
+        auto *chat = window->property("chatPage").value<QObject *>();
+        QVERIFY(chat);
+        // A chat on top: the list's search does not take the back.
+        QMetaObject::invokeMethod(listPage, "previewSearch", Q_ARG(QVariant, QStringLiteral("Mi")));
+        QVERIFY(!listBack->property("active").toBool());
+        QMetaObject::invokeMethod(listPage, "previewSearch", Q_ARG(QVariant, QString()));
+        auto *chatBack = chat->findChild<QObject *>(QStringLiteral("chatSystemBack"));
+        auto *composer = chat->findChild<QObject *>(QStringLiteral("composerField"));
+        QVERIFY(chatBack && composer);
+        QVERIFY(!chatBack->property("active").toBool());
+        QMetaObject::invokeMethod(chat, "previewSearch", Q_ARG(QVariant, QStringLiteral("Treffpunkt")));
+        QVERIFY(chatBack->property("active").toBool());
+        QMetaObject::invokeMethod(chatBack, "triggered");
+        QVERIFY(!chat->property("searching").toBool());
+        QVERIFY(!chatBack->property("active").toBool());
+        // A reply being written: back drops it (as Escape in the field does).
+        QObject *composerItem = nullptr;
+        for (auto *o : chat->findChildren<QObject *>()) {
+            if (QByteArray(o->metaObject()->className()).startsWith("Composer_QMLTYPE"))
+                composerItem = o;
+        }
+        QVERIFY(composerItem);
+        const QVariantMap quoted{{QStringLiteral("author"), SigmoModels::api()->property("aci")},
+                                 {QStringLiteral("author_name"), QStringLiteral("Mia")},
+                                 {QStringLiteral("ts"), 1},
+                                 {QStringLiteral("body"), QStringLiteral("x")}};
+        QMetaObject::invokeMethod(composerItem, "startReply", Q_ARG(QVariant, quoted));
+        QVERIFY(chatBack->property("active").toBool());
+        QMetaObject::invokeMethod(chatBack, "triggered");
+        // Inactive again: no reply left (nor a search).
+        QVERIFY(!chatBack->property("active").toBool());
+
+        QMetaObject::invokeMethod(window, "openLayer", Q_ARG(QVariant, QStringLiteral("pages/NewGroupPage.qml")),
+                                  Q_ARG(QVariant, QVariantMap()));
+        QTest::qWait(500);
+        QQuickItem *group = topLayer();
+        QVERIFY(group);
+        group->setProperty("step", QStringLiteral("details"));
+        auto *pageStack = window->property("pageStack").value<QObject *>();
+        QMetaObject::invokeMethod(pageStack, "goBack", Q_ARG(QVariant, QVariant()));
+        QTest::qWait(300);
+        QCOMPARE(topLayer(), group);
+        QCOMPARE(group->property("step").toString(), QStringLiteral("members"));
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
+    // The visible header button of a page action, found through the action it shows.
+    // (Kirigami's toolbar builds them outside the QObject tree: walk the items.)
+    static QQuickItem *buttonOf(QQuickItem *item, QObject *action)
+    {
+        if (!item || !item->isVisible())
+            return nullptr;
+        if (item->width() > 0 && item->property("action").value<QObject *>() == action)
+            return item;
+        for (QQuickItem *child : item->childItems()) {
+            if (QQuickItem *found = buttonOf(child, action))
+                return found;
+        }
+        return nullptr;
+    }
+    QQuickItem *buttonOf(QObject *action) const
+    {
+        return buttonOf(window->contentItem(), action);
+    }
+
+    // New group, step 2: after "Next" the picture and the name field are there, the field has the focus, and a
+    // name makes "Create" available. Adding members to a group: picking someone makes "Add" available.
+    void groupNamingStepShowsField()
+    {
+        QMetaObject::invokeMethod(window, "openLayer", Q_ARG(QVariant, QStringLiteral("pages/NewGroupPage.qml")),
+                                  Q_ARG(QVariant, QVariantMap()));
+        QTest::qWait(800);
+        QQuickItem *page = topLayer();
+        QVERIFY(page);
+        QQmlListReference actions(page, "actions");
+        QCOMPARE(actions.count(), 2);
+        QObject *next = actions.at(0);
+        QObject *create = actions.at(1);
+        auto *list = page->findChild<QQuickItem *>(QStringLiteral("groupContactList"));
+        QVERIFY(list);
+        QQuickItem *row = nullptr;
+        QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, row), Q_ARG(int, 1));
+        QVERIFY(row);
+        tap(row);
+        QQuickItem *nextButton = buttonOf(next);
+        QVERIFY(nextButton);
+        tap(nextButton);
+        QCOMPARE(page->property("step").toString(), QStringLiteral("details"));
+        auto *field = page->findChild<QQuickItem *>(QStringLiteral("groupNameField"));
+        QVERIFY(field);
+        QVERIFY(field->isVisible());
+        const QPointF top = field->mapToScene(QPointF(0, 0));
+        QVERIFY2(field->width() > 100 && field->height() > 20 && top.y() > 0 && top.y() < window->height(),
+                 "the name field is on screen");
+        QTRY_VERIFY(field->hasActiveFocus());
+        QVERIFY(!create->property("enabled").toBool());
+        for (const char c : {'R', 'a', 'd'})
+            QTest::keyClick(window, c);
+        QVERIFY(create->property("enabled").toBool());
+        QVERIFY(buttonOf(create));
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+
+        const QString group = session->threadByTitle(QStringLiteral("Wander"));
+        const QVariantMap props{{QStringLiteral("addToGroup"), group}};
+        QMetaObject::invokeMethod(window, "openLayer", Q_ARG(QVariant, QStringLiteral("pages/NewGroupPage.qml")),
+                                  Q_ARG(QVariant, props));
+        QTest::qWait(800);
+        page = topLayer();
+        QVERIFY(page);
+        QObject *add = QQmlListReference(page, "actions").at(0);
+        QVERIFY(!add->property("enabled").toBool());
+        list = page->findChild<QQuickItem *>(QStringLiteral("groupContactList"));
+        QVERIFY(list && list->isVisible() && list->height() > 100);
+        QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, row), Q_ARG(int, 0));
+        QVERIFY(row);
+        tap(row);
+        QVERIFY(add->property("enabled").toBool());
+        QVERIFY(buttonOf(add));
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
     // "Copied" and the like: gone soon, and not over the message field.
     void confirmationAboveComposer()
     {

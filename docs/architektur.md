@@ -254,6 +254,13 @@ Quellen der Signale:
   Kurze Bestätigungen ("Kopiert") zeigt `Main.showConfirmation` zwei Sekunden über dem Nachrichtenfeld, nicht als
   Kirigami-Hinweis am unteren Rand. Nachstellen am PC: Tests in `tests/ui/tst_touch.cpp` mit
   `QT_QUICK_CONTROLS_MOBILE=1` und Touch-Ereignissen.
+- Systemweites Zurück (Zurück-Knopf der Navigationsleiste, Wayland-Protokoll `kde_back_navigation_v1` über
+  `Kirigami.BackNavigation`, nur im gepatchten Kirigami aus moblix): Popups, Dialoge, Ebenen und Spalten des
+  Seitenstapels macht Kirigami selbst; Seiten mit eigenen Schritten nutzen `Page.backRequested` (Neue Gruppe: vom
+  Benennen zurück zur Auswahl). Eigene Zustände außerhalb davon melden sich über `SystemBack` (qml/components): die
+  Suche und das Archiv der Chatliste, im Chat die Suche, dann Antwort/Bearbeiten. `SystemBack` erzeugt den
+  Kirigami-Typ zur Laufzeit und tut ohne ihn nichts, damit Sigmo auch mit ungepatchtem Kirigami (Debian, Bau-Sysroot)
+  ohne Ladefehler läuft.
 
 ## Plattformlücken (Stand 26.11.2026, für das OS-Projekt)
 

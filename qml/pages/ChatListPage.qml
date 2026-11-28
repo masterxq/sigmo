@@ -46,6 +46,13 @@ Kirigami.Page {
 
     readonly property string searchText: searching ? searchField.text.trim() : ""
 
+    // The system back (navigation bar of the shell) closes the search and the archive like the header's back arrow.
+    SystemBack {
+        objectName: "listSystemBack"
+        active: (page.searching || page.showArchive) && page.isCurrentPage
+        onTriggered: page.goBack()
+    }
+
     // Search: matching chats (archived ones too), then people without a chat among them, then messages, as in Signal.
     ThreadListModel {
         id: threads

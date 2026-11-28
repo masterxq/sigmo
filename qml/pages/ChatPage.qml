@@ -93,6 +93,18 @@ Kirigami.Page {
         showHit();
     }
 
+    // The system back closes the search, then drops a reply or an edit being written, before it leaves the chat.
+    SystemBack {
+        objectName: "chatSystemBack"
+        active: page.isCurrentPage && (page.searching || composer.editing !== null || composer.replyTo !== null)
+        onTriggered: {
+            if (page.searching)
+                page.closeSearch();
+            else
+                composer.cancel();
+        }
+    }
+
     Shortcut {
         sequences: [StandardKey.Find]
         enabled: page.visible

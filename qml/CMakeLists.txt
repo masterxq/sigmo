@@ -36,6 +36,7 @@ qt_add_qml_module(sigmo_qml
         components/StickerPicker.qml
         components/Style.qml
         components/SyncText.qml
+        components/SystemBack.qml
         components/ThreadAvatar.qml
         components/ThreadDelegate.qml
         components/TypingDots.qml

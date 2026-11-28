@@ -520,11 +520,14 @@ Kirigami.ApplicationWindow {
             openGroupLink(link[0]);
             return true;
         }
-        case "newgroup": {
-            // arg (optional): a chat with a person, picked as member
+        case "newgroup":
+        case "groupname": {
+            // arg (optional): a chat with a person, picked as member; "groupname": the naming step
             const page = openLayer("pages/NewGroupPage.qml");
             if (page && arg.startsWith("c:"))
                 page.previewSelect(arg.substring(2));
+            if (page && state === "groupname")
+                page.step = "details";
             return true;
         }
         case "devices":
