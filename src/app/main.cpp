@@ -8,6 +8,7 @@
 #include "log/Log.h"
 #include "log/LogCategories.h"
 #include "models/SigmoApi.h"
+#include "models/PerfDiagnostics.h"
 #include "models/SigmoModels.h"
 #include "platform/AddressBook.h"
 #include "platform/Settings.h"
@@ -136,13 +137,14 @@ int main(int argc, char *argv[])
     parser.addOption({{u"no-wallet"_s, u"no-keychain"_s}, i18n("Keep the database key in a file instead of the wallet.")});
     parser.addOption({u"data-dir"_s, i18n("Directory for account data and databases."), u"dir"_s});
     parser.addPositionalArgument(u"urls"_s, i18n("sgnl:// or signalcaptcha:// links to open."), u"[urls...]"_s);
-    parser.process(qapp);
+    const QStringList startArguments = PerfDiagnostics::allowQmlProfiler(QCoreApplication::arguments());
+    parser.process(startArguments);
     about.processCommandLine(&parser);
 
     // One instance per session; a second start forwards its arguments here.
     KDBusService dbusService(KDBusService::Unique);
 
-    const Options options = parse(parser, QCoreApplication::arguments());
+    const Options options = parse(parser, startArguments);
 
     // The core's log joins the stream before any core starts; its filter follows Log::setLevel().
     RustCore::initLogging();

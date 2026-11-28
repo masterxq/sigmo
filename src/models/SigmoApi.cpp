@@ -2,6 +2,7 @@
 #include "SigmoApi.h"
 
 #include "bridge/CoreBackend.h"
+#include "PerfDiagnostics.h"
 #include "log/LogCategories.h"
 #include "platform/ContactDirectory.h"
 #include "platform/MessageText.h"
@@ -1266,4 +1267,9 @@ QVariantList SigmoApi::countryCodes() const
 QString SigmoApi::defaultCountryCode() const
 {
     return m_contacts ? m_contacts->defaultCallingCode() : PhoneNumbers::localeCallingCode();
+}
+
+bool SigmoApi::perfOff(const QString &name) const
+{
+    return PerfDiagnostics::off(name);
 }

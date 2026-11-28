@@ -8,6 +8,7 @@
 //                                     object counts per state; with QT_LOGGING_RULES=sigmo.perf.debug=true also the
 //                                     time until each navigation step is on screen
 //   sigmo-ui-preview                  interactive window with live simulation
+#include "PerfDiagnostics.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
 #include "demo/DemoSession.h"
@@ -142,7 +143,7 @@ int main(int argc, char **argv)
     p.addOption({QStringLiteral("phonebook"), QStringLiteral("Start with the sample phone book turned on.")});
     p.addOption({QStringLiteral("touch"), QStringLiteral("Report buttons smaller than this many logical pixels."), QStringLiteral("px")});
     p.addOption({QStringLiteral("count"), QStringLiteral("Print the number of objects in the window after each state.")});
-    p.process(app);
+    p.process(PerfDiagnostics::allowQmlProfiler(app.arguments()));
 
     if (p.isSet(QStringLiteral("lang"))) {
         const QString lang = p.value(QStringLiteral("lang"));

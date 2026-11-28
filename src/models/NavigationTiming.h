@@ -17,7 +17,7 @@
 // once the window has shown the first frame after the work and the frames of the following settle time (the page
 // animation) are counted:
 //
-//   open chat: first frame after 212 ms (built 180), 15 frames in 500 ms after it, longest gap 48 ms
+//   open chat: first frame after 212 ms (built 180), 15 frames in 500 ms after it, longest gap 48 ms, slow: 120 at +16
 //
 // Steps are times since begin(). A new begin() ends an open measurement early (written as it is). Without a window
 // or with debug logging off nothing is measured.
@@ -57,6 +57,8 @@ private:
     Phase m_phase = Phase::Idle;
     QString m_what;
     QStringList m_steps;
+    // Gaps between frames above 50 ms in the settle time, as "gap at +time" (time after the first frame).
+    QStringList m_slowGaps;
     qint64 m_firstFrameMs = -1;
     qint64 m_lastFrameMs = -1;
     qint64 m_longestGapMs = 0;

@@ -41,6 +41,7 @@ void NavigationTiming::begin(const QString &what)
     m_firstFrameMs = m_lastFrameMs = -1;
     m_longestGapMs = 0;
     m_frames = 0;
+    m_slowGaps.clear();
     ++m_generation;
     m_phase = Phase::Working;
     m_armed = false;
@@ -101,6 +102,10 @@ void NavigationTiming::onFrame(qint64 ms)
         return;
     }
     ++m_frames;
+    // Three frames at 60 Hz.
+    constexpr qint64 SlowGapMs = 50;
+    if (ms - m_lastFrameMs > SlowGapMs)
+        m_slowGaps << QStringLiteral("%1 at +%2").arg(ms - m_lastFrameMs).arg(m_lastFrameMs - m_firstFrameMs);
     m_longestGapMs = qMax(m_longestGapMs, ms - m_lastFrameMs);
     m_lastFrameMs = ms;
 }
@@ -112,13 +117,14 @@ void NavigationTiming::finish()
     if (m_firstFrameMs < 0)
         qCDebug(lcPerf).noquote() << QStringLiteral("%1: no frame after %2 ms%3").arg(m_what).arg(m_timer.elapsed()).arg(steps);
     else
-        qCDebug(lcPerf).noquote() << QStringLiteral("%1: first frame after %2 ms%3, %4 frames in %5 ms after it, longest gap %6 ms")
+        qCDebug(lcPerf).noquote() << QStringLiteral("%1: first frame after %2 ms%3, %4 frames in %5 ms after it, longest gap %6 ms%7")
                                          .arg(m_what)
                                          .arg(m_firstFrameMs)
                                          .arg(steps)
                                          .arg(m_frames)
                                          .arg(m_settleMs)
-                                         .arg(m_longestGapMs);
+                                         .arg(m_longestGapMs)
+                                         .arg(m_slowGaps.isEmpty() ? QString() : QStringLiteral(", slow: ") + m_slowGaps.join(QStringLiteral(", ")));
     m_phase = Phase::Idle;
 }
 

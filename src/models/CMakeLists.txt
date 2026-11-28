@@ -7,6 +7,7 @@ add_library(sigmo_models STATIC
     MessageModel.cpp MessageModel.h
     MessageSearchModel.cpp MessageSearchModel.h
     NavigationTiming.cpp NavigationTiming.h
+    PerfDiagnostics.cpp PerfDiagnostics.h
     ContactModel.cpp ContactModel.h
     GroupMemberModel.cpp GroupMemberModel.h
     PhoneBookModel.cpp PhoneBookModel.h

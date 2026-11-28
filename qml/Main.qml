@@ -30,6 +30,9 @@ Kirigami.ApplicationWindow {
     property Kirigami.Page chatPage
     // One column: the page of the chat that was left with Back, hidden behind the list and used for the next chat.
     property Kirigami.Page spareChatPage
+    // A chat page built in the background once the chat list is shown, so that the first chat opens fast as well.
+    property Kirigami.Page readyChatPage
+    property var chatIncubator: null
 
     Core.Settings {
         id: uiSettings
@@ -57,7 +60,12 @@ Kirigami.ApplicationWindow {
 
     onWideChanged: if (!wide && Sigmo.registered && pageStack.depth > 1 && !spareChatPage) pageStack.currentIndex = pageStack.depth - 1
     // Two columns would show the hidden page.
-    onTwoColumnsChanged: if (twoColumns && spareChatPage) pageStack.pop()
+    onTwoColumnsChanged: {
+        if (twoColumns && spareChatPage) {
+            pageStack.pop();
+            prebuildChat.restart();
+        }
+    }
 
     // One column: the back button and the back swipe only scroll the row back to the list; the chat page would stay
     // beside it, still the active chat (no notifications for it, read receipts) and with whatever it showed (a
@@ -95,6 +103,30 @@ Kirigami.ApplicationWindow {
     NavigationTiming {
         id: navTiming
         window: root
+    }
+
+    // Diagnostics only (SIGMO_PERF_OFF, see PerfDiagnostics.h), to find out on a device what makes navigation slow:
+    // "slide" no page animation at all, "fade" Kirigami's cross-fade of the pages off (they only slide), "avatars" no
+    // pictures in avatars, "prebuild" no chat page built in the background.
+    readonly property bool perfNoFade: Sigmo.perfOff("fade")
+    Binding {
+        when: Sigmo.perfOff("slide")
+        target: root.pageStack.columnView
+        property: "scrollDuration"
+        value: 0
+    }
+    // Kirigami fades the pages through a Translate with opacity bindings it puts on each page (PageRow).
+    pageStack.onPageInserted: (position, page) => {
+        if (!perfNoFade || !page)
+            return;
+        const t = page.transform.length > 0 ? page.transform[0] : null;
+        for (const b of (t && t.__opacityBindings) || [])
+            b.when = false;
+        page.transform = [];
+        for (const bar of [page.Kirigami.ColumnView.globalHeader, page.Kirigami.ColumnView.globalFooter]) {
+            if (bar)
+                bar.transform = [];
+        }
     }
 
     onActiveChanged: Sigmo.windowActive = active && visible
@@ -277,6 +309,12 @@ Kirigami.ApplicationWindow {
     }
 
     function resetStack() {
+        if (chatIncubator)
+            chatIncubator.forceCompletion();
+        if (readyChatPage) {
+            readyChatPage.destroy();
+            readyChatPage = null;
+        }
         pageStack.layers.clear();
         pageStack.clear();
         chatPage = null;
@@ -290,6 +328,7 @@ Kirigami.ApplicationWindow {
             break;
         case "chats":
             chatListPage = pushPage("pages/ChatListPage.qml");
+            prebuildChat.restart();
             break;
         default:
             pushPage("pages/WelcomePage.qml");
@@ -297,6 +336,41 @@ Kirigami.ApplicationWindow {
             if (Sigmo.accountState === "linking")
                 pushPage("pages/LinkDevicePage.qml", { started: true });
         }
+    }
+
+    Timer {
+        id: prebuildChat
+        // After the list is on screen and its pictures are loading.
+        interval: 1500
+        onTriggered: root.prebuildChatPage()
+    }
+    // Builds a chat page in time slices between frames (asynchronous incubation).
+    function prebuildChatPage() {
+        if (shownRoot !== "chats" || chatPage || spareChatPage || readyChatPage || chatIncubator || Sigmo.perfOff("prebuild"))
+            return;
+        const component = Qt.createComponent(Qt.resolvedUrl("pages/ChatPage.qml"));
+        if (component.status !== Component.Ready)
+            return;
+        const incubator = component.incubateObject(pageHolder, { threadId: "" }, Qt.Asynchronous);
+        const done = () => {
+            if (chatIncubator === incubator)
+                chatIncubator = null;
+            if (incubator.status !== Component.Ready)
+                return;
+            if (shownRoot === "chats" && !chatPage && !spareChatPage && !readyChatPage)
+                readyChatPage = incubator.object;
+            else
+                incubator.object.destroy();
+        };
+        if (incubator.status !== Component.Loading) {
+            done();
+            return;
+        }
+        chatIncubator = incubator;
+        incubator.onStatusChanged = status => {
+            if (status !== Component.Loading)
+                done();
+        };
     }
 
     function openThread(thread) {
@@ -314,7 +388,17 @@ Kirigami.ApplicationWindow {
         } else if (pageStack.depth < 2 || pageStack.get(1) !== chatPage) {
             while (pageStack.depth > 1)
                 pageStack.pop();
-            chatPage = pushPage("pages/ChatPage.qml", { threadId: thread });
+            if (chatIncubator)
+                chatIncubator.forceCompletion();
+            if (readyChatPage) {
+                chatPage = readyChatPage;
+                readyChatPage = null;
+                chatPage.enter(thread);
+                ownedPages = ownedPages.concat([chatPage]);
+                pageStack.push(chatPage);
+            } else {
+                chatPage = pushPage("pages/ChatPage.qml", { threadId: thread });
+            }
         } else {
             chatPage.threadId = thread;
             pageStack.currentIndex = 1;
@@ -339,6 +423,7 @@ Kirigami.ApplicationWindow {
             pageStack.pop();
         chatPage = null;
         listMode = "full";
+        prebuildChat.restart();
     }
 
     // Asks before the history of a chat is deleted on this device; closes the chat if it is open.

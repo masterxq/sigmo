@@ -314,6 +314,8 @@ public:
     Q_INVOKABLE QUrl fileUrl(const QString &path) const;
     Q_INVOKABLE void copyToClipboard(const QString &text) const;
     Q_INVOKABLE qint64 now() const { return QDateTime::currentMSecsSinceEpoch(); }
+    // Diagnostics: true if the part `name` is turned off with SIGMO_PERF_OFF (see PerfDiagnostics.h).
+    Q_INVOKABLE bool perfOff(const QString &name) const;
 
 public Q_SLOTS:
     // Asks the UI to show this thread (e.g. from a notification).

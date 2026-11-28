@@ -49,8 +49,9 @@ liegt in C++ und steuert den Kern über wenige Befehle. Damit bleibt der Kern oh
 - Beenden über SIGTERM/SIGINT/SIGHUP stoppt den Kern sauber (`shutdown`, höchstens 2 s).
 - Start bei der Anmeldung über XDG-Autostart mit `--background`: kein Fenster, Kern und Plattformdienste laufen.
 - Einspaltig bleibt die Seite eines mit Zurück verlassenen Chats verborgen hinter der Liste und nimmt den nächsten
-  Chat auf (kein Neuaufbau); seltene Menüs und Dialoge einer Seite entstehen erst beim ersten Öffnen (`LazyPopup`),
-  Mediaplayer von Sprachnachrichten erst beim Abspielen.
+  Chat auf (kein Neuaufbau); für den ersten Chat entsteht sie nach dem Anzeigen der Liste im Hintergrund (asynchron,
+  in Zeitscheiben zwischen den Frames); seltene Menüs und Dialoge einer Seite entstehen erst beim ersten Öffnen
+  (`LazyPopup`), Mediaplayer von Sprachnachrichten erst beim Abspielen.
 - Das Fenster entsteht erst beim Öffnen aus dem Launcher oder aus einer Benachrichtigung. Nach dem Schließen wird die
   QML-Engine nach einer Karenzzeit freigegeben (Speicher, GPU-Puffer); der Prozess bleibt im Hintergrund.
 - Threads: Qt-Hauptthread (Oberfläche, D-Bus), ein Kern-Thread mit tokio current_thread + LocalSet (presage braucht
@@ -97,6 +98,12 @@ Jede Angabe hat genau eine Quelle; alles andere fragt dort nach.
   und den Frames der folgenden 500 ms (Seitenanimation, längste Lücke), z. B. `open chat: first frame after 212 ms
   (created 180, shown 190), 15 frames in 500 ms after it, longest gap 48 ms`; dazu `window built in` und
   `window: first frame after` beim Aufbau des Fensters. Gemessen von `NavigationTiming` (QML-Typ) in `Main.qml`.
+  Lücken über 50 ms im Nachlauf stehen mit ihrem Zeitpunkt dabei (`slow: 150 at +16`).
+- Diagnose am Gerät per Umgebung (ohne sie ändert sich nichts, `src/models/PerfDiagnostics.h`): `SIGMO_QML_DEBUG=1`
+  lässt den QML-Profiler andocken (`qmlprofiler -o trace.qtd sigmo`, braucht die qmltooling-Plugins von Qt);
+  `SIGMO_PERF_OFF=a,b` schaltet Teile ab, um Ursachen einzugrenzen: `slide` (keine Seitenanimation), `fade`
+  (Kirigamis Überblendung der Seiten aus, sie schieben nur), `avatars` (keine Bilder in Avataren), `prebuild` (keine
+  im Hintergrund vorgebaute Chatseite).
 - Ausgabe auf stderr (Journal der App-Unit); optional zusätzlich in `$XDG_STATE_HOME/sigmo/sigmo.log` (0600,
   zwei Dateien zu 512 KB), exportierbar aus den Einstellungen.
 

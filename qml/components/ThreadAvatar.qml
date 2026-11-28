@@ -66,7 +66,8 @@ Item {
         anchors.fill: parent
         visible: false
         readonly property bool provided: root.path.startsWith("image:")
-        source: !root.path ? "" : provided ? root.path : Sigmo.fileUrl(root.path)
+        // No pictures with SIGMO_PERF_OFF=avatars (diagnostics).
+        source: !root.path || Sigmo.perfOff("avatars") ? "" : provided ? root.path : Sigmo.fileUrl(root.path)
         sourceSize.width: Math.round(root.width * 2)
         sourceSize.height: Math.round(root.height * 2)
         fillMode: Image.PreserveAspectCrop
