@@ -194,7 +194,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `thread_removed` | `thread` |
 | `typing` | `thread`, `author`, `started` |
 | `unread_total` | `count` - Summe `unread` aller nicht stummgeschalteten Threads (archivierte zählen mit); kommt auch einmal beim Start |
-| `notify` | `thread`, `message_id`, `title` (Chatname), `body` (Text, sonst wie `thread.last_snippet`), `mentions` und `kind` (wie `thread.last_mentions`/`last_kind`), `sender_name` (Autor), `avatar` - nur für neue, nicht stumme, ungelesene Nachrichten (`kind:"text"`) von anderen, nicht für eigene oder Systemnachrichten; auf einem neu gekoppelten Gerät erst nach dem ersten Lesen des Storage Service |
+| `notify` | `thread`, `message_id`, `title` (Chatname), `body` (Text, sonst wie `thread.last_snippet`), `mentions` und `kind` (wie `thread.last_mentions`/`last_kind`), `author` (ACI des Autors), `sender_name` (sein Name), `avatar` - nur für neue, ungelesene Nachrichten (`kind:"text"`) von anderen, nicht für eigene oder Systemnachrichten; in stummen Chats nur, wenn die Nachricht uns erwähnt und der Chat das erlaubt (Storage-Service-Feld `dontNotifyForMentionsIfMuted` der Gruppe nicht gesetzt; ohne Eintrag erlaubt, wie bei Signal); auf einem neu gekoppelten Gerät erst nach dem ersten Lesen des Storage Service |
 | `notify_clear` | `thread` - offene Benachrichtigungen des Chats zurückziehen: auf einem anderen Gerät gelesen, stumm geschaltet oder blockiert (hier oder anderswo), Chat gelöscht, oder gelöschte Nachrichten lassen nichts Ungelesenes übrig |
 | `profile_updated` | `profile` |
 | `group_updated` | `thread` (Thread-ID als Zeichenkette, kein Objekt; Objekt per Abfrage `thread`) |
@@ -379,7 +379,9 @@ Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs 
 (Unicode, also auch `Ä`/`ä`). Durchsucht werden der aktuelle Text (nach Bearbeitungen) sowie Bildunterschriften und
 Dateinamen der Anhänge; gelöschte Nachrichten und Systemnachrichten nie. Ab 3 Zeichen über einen Volltextindex
 (FTS5, Trigramme), kürzere Suchtexte durchlaufen die Nachrichten (im Chat über den Index, ohne `thread` alle). Leerer
-`text` liefert `[]`.
+`text` liefert `[]`. Erwähnungen (im Text U+FFFC) treffen über den Namen der erwähnten Person: enthält der Name oder
+Profilname eines Kontakts (auch des Nutzers) `text` (ein führendes `@` zählt nicht), sind die Nachrichten, die ihn
+erwähnen, Treffer. Namen nur aus dem Telefonbuch dieses Geräts kennt der Kern nicht.
 
 ## Objekte
 
@@ -459,7 +461,8 @@ in Erwähnungen nicht (der Index enthält U+FFFC).
 - Story: `kind:"story"` im Chat des Autors (Gruppenstory: in der Gruppe), Text oder ein Anhang, `story` mit Farben;
   verschwindet 24 h nach dem Posten (`expires_in:86400` ab `ts_server`), zählt nicht als ungelesen, kein `notify`,
   bewegt den Chat nicht. Ältere Storys werden nicht angelegt; eigene Storys an Kontakte („Meine Story“) zeigt
-  kein Chat. Antworten und Reaktionen auf Storys sind Nachrichten mit `story_reply`.
+  kein Chat. Ist ein Einzelchat danach leer und ohne eigenen Zustand (Entwurf, stumm, archiviert, Timer, blockiert,
+  gelöscht), verschwindet er mit `thread_removed` (auch beim Start für solche, die frühere Storys hinterließen). Antworten und Reaktionen auf Storys sind Nachrichten mit `story_reply`.
 - Kontaktkarte: `contacts` (Name, Organisation, Nummern, E-Mail).
 
 ### Sticker

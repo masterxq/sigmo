@@ -398,6 +398,7 @@ private Q_SLOTS:
                                        {u"message_id"_s, id},
                                        {u"title"_s, title},
                                        {u"body"_s, body},
+                                       {u"author"_s, thread.mid(2)},
                                        {u"sender_name"_s, sender},
                                        {u"avatar"_s, QString()}});
         };

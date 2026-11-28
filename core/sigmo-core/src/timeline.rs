@@ -1021,6 +1021,22 @@ impl Timeline {
         Ok(rows)
     }
 
+    /// Deletes contact chats with nothing in them and no state of their own (draft, mute, archive, timer, block, hidden
+    /// after a deletion), such as an expired story of someone without a chat leaves behind; `only` limits it to
+    /// one chat. Returns the deleted ids.
+    pub fn drop_unused_contact_threads(&self, only: Option<&str>) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM threads t
+             WHERE kind = 'contact' AND (?1 IS NULL OR id = ?1) AND draft = '' AND muted_until = 0 AND archived = 0
+               AND expire_timer = 0 AND blocked = 0 AND removed = 0 AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread = t.id)",
+        )?;
+        let ids = stmt.query_map([only], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        for id in &ids {
+            self.delete_thread(id)?;
+        }
+        Ok(ids)
+    }
+
     // --------------------------------------------------------------------------------------------- contacts
 
     /// Updates known fields of a contact; empty strings keep the stored value.
@@ -1613,35 +1629,43 @@ fn search_json(conn: &Connection, thread: &str, text: &str, limit: i64) -> Resul
     }
     let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
     let limit = if limit <= 0 { 50 } else { limit.min(500) };
+    // A mention is stored as U+FFFC; the interface shows "@Name". People whose name matches count as a hit in the
+    // messages that mention them.
+    let acis = mentioned_acis(conn, needle)?;
+    let mentioned = Value::from(acis.clone()).to_string();
     // Parameter 1 is always the thread (unused without one), so both statements bind the same list.
     let scope = if thread.is_empty() { "?1 = ''" } else { "thread = ?1" };
     let mut out = Vec::new();
     if needle.chars().count() >= 3 {
         // One FTS5 phrase: with trigram tokens it matches the text as a substring.
         let phrase = format!("\"{}\"", needle.replace('"', "\"\""));
+        // Without matching names the statement stays on the index alone.
+        let or_mentions = if acis.is_empty() { String::new() } else { format!(" OR {MENTIONS_ANY}") };
         let sql = format!(
             "SELECT {MSG_COLS} FROM messages
-             WHERE id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?2)
+             WHERE (id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?2){or_mentions})
                AND kind = 'text' AND deleted = 0 AND {scope}
              ORDER BY ts DESC, id DESC LIMIT ?3"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let mut rows = stmt.query(params![thread, phrase, limit])?;
+        let mut rows =
+            if acis.is_empty() { stmt.query(params![thread, phrase, limit])? } else { stmt.query(params![thread, phrase, limit, mentioned])? };
         while let Some(r) = rows.next()? {
             out.push(message_from_row(conn, &self_aci, r)?);
         }
     } else {
         let needle = needle.to_lowercase();
         let sql = format!(
-            "SELECT id, body, attachments FROM messages
-             WHERE {scope} AND kind = 'text' AND deleted = 0 ORDER BY ts DESC, id DESC"
+            "SELECT id, body, attachments, {} FROM messages
+             WHERE {scope} AND kind = 'text' AND deleted = 0 ORDER BY ts DESC, id DESC",
+            MENTIONS_ANY.replace("?4", "?2")
         );
         let mut stmt = conn.prepare(&sql)?;
-        let mut rows = stmt.query([thread])?;
+        let mut rows = stmt.query(params![thread, mentioned])?;
         let mut ids = Vec::new();
         while let Some(r) = rows.next()? {
-            let (body, atts): (String, String) = (r.get(1)?, r.get(2)?);
-            if search_text(&body, &atts).to_lowercase().contains(&needle) {
+            let (body, atts, mentions): (String, String, bool) = (r.get(1)?, r.get(2)?, r.get(3)?);
+            if mentions || search_text(&body, &atts).to_lowercase().contains(&needle) {
                 ids.push(r.get::<_, i64>(0)?);
                 if ids.len() as i64 >= limit {
                     break;
@@ -1656,6 +1680,29 @@ fn search_json(conn: &Connection, thread: &str, text: &str, limit: i64) -> Resul
         }
     }
     Ok(Value::Array(out))
+}
+
+/// SQL condition: the message mentions one of the ACIs in the JSON array `?4`.
+const MENTIONS_ANY: &str = "(ranges <> '[]' AND EXISTS (SELECT 1 FROM json_each(messages.ranges) r
+    WHERE json_extract(r.value, '$.aci') IN (SELECT value FROM json_each(?4))))";
+
+/// People (the user included) whose name or profile name contains `needle` (a leading "@" ignored), as mentions
+/// show them.
+fn mentioned_acis(conn: &Connection, needle: &str) -> Result<Vec<String>> {
+    let needle = needle.trim_start_matches('@').to_lowercase();
+    if needle.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare("SELECT aci, name, profile_name FROM contacts")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+    let mut acis = Vec::new();
+    for row in rows {
+        let (aci, name, profile) = row?;
+        if name.to_lowercase().contains(&needle) || profile.to_lowercase().contains(&needle) {
+            acis.push(aci);
+        }
+    }
+    Ok(acis)
 }
 
 fn contacts_json(conn: &Connection, filter: &str) -> Result<Value> {

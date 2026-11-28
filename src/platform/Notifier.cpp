@@ -134,19 +134,9 @@ QString Notifier::mentionName(const QString &aci) const
     return m_contacts ? m_contacts->displayName(aci, {}) : aci;
 }
 
-QString Notifier::senderFor(const QString &thread, const QString &coreName) const
+QString Notifier::senderFor(const QString &author, const QString &coreName) const
 {
-    if (!m_contacts) {
-        return coreName;
-    }
-    // The author is not in the payload; the thread's last author is the sender of this message.
-    QString aci;
-    if (thread.startsWith("g:"_L1) && m_core) {
-        aci = m_core->query(QJsonObject{{u"q"_s, u"thread"_s}, {u"thread"_s, thread}}).toObject().value(u"last_author_aci").toString();
-    } else if (thread.startsWith("c:"_L1)) {
-        aci = thread.mid(2);
-    }
-    return m_contacts->displayName(aci, coreName);
+    return m_contacts ? m_contacts->displayName(author, coreName) : coreName;
 }
 
 Notifier::Content Notifier::compose(const QString &threadTitle, bool group, const QList<Entry> &entries, int total, Settings::Preview preview)
@@ -222,7 +212,7 @@ void Notifier::show(const QJsonObject &notify)
         const QString text = MessageText::snippet(notify.value("body"_L1).toString(), notify.value("kind"_L1).toString(),
                                                   notify.value("mentions"_L1).toArray().toVariantList(),
                                                   [this](const QString &aci) { return mentionName(aci); });
-        note.entries.append({senderFor(thread, notify.value("sender_name"_L1).toString()), text});
+        note.entries.append({senderFor(notify.value("author"_L1).toString(), notify.value("sender_name"_L1).toString()), text});
         while (note.entries.size() > MaxLines) {
             note.entries.removeFirst();
         }

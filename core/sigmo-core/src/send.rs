@@ -561,8 +561,13 @@ pub async fn outbox_worker(core: Rc<Core>) {
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Deletes messages whose disappearing timer ran out.
+/// Deletes messages whose disappearing timer ran out (and stories after a day). A contact chat that is empty
+/// then and has no state of its own goes as well: a story of someone without a chat leaves none behind.
 pub async fn expiry_worker(core: Rc<Core>) {
+    // Chats such stories left before.
+    for t in core.db.borrow().drop_unused_contact_threads(None).unwrap_or_default() {
+        core.emit.emit("thread_removed", json!({"thread": t}));
+    }
     loop {
         let expired = core.db.borrow().expire_messages(now_ms()).unwrap_or_default();
         let mut threads: Vec<String> = Vec::new();
@@ -573,7 +578,11 @@ pub async fn expiry_worker(core: Rc<Core>) {
             }
         }
         for t in &threads {
-            core.emit_thread(t);
+            if core.db.borrow().drop_unused_contact_threads(Some(t)).is_ok_and(|d| !d.is_empty()) {
+                core.emit.emit("thread_removed", json!({"thread": t}));
+            } else {
+                core.emit_thread(t);
+            }
         }
         // Sleep until the next message is due; reading or sending one with a timer wakes the worker early.
         let next = core.db.borrow().next_expiry().ok().flatten();

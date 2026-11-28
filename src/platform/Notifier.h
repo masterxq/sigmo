@@ -112,7 +112,7 @@ private:
     void markRead(const QString &key);
     QString keyFor(const QString &thread) const;
     QString titleFor(const QString &thread, const QString &coreTitle) const;
-    QString senderFor(const QString &thread, const QString &coreName) const;
+    QString senderFor(const QString &author, const QString &coreName) const;
     // Name for a mention: the own profile name for ourselves, else the contact's name.
     QString mentionName(const QString &aci) const;
 

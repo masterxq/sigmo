@@ -148,6 +148,15 @@ pub fn parse(plain: &[u8]) -> Result<Parsed> {
     })
 }
 
+/// Whether a mention of the user notifies in the chat of this record while it is muted: group records carry
+/// `dontNotifyForMentionsIfMuted` (Signal's default: mentions notify); other records do not restrict it.
+pub fn mentions_notify_when_muted(plain: &[u8]) -> bool {
+    match StorageRecord::decode(plain).map(|r| r.record) {
+        Ok(Some(storage_record::Record::GroupV2(g))) => !g.dont_notify_for_mentions_if_muted,
+        _ => true,
+    }
+}
+
 /// The record with `fields` set from `state`; every other byte stays as it was.
 pub fn patch(kind: i32, plain: &[u8], fields: &[Field], state: &ChatState) -> Result<Vec<u8>> {
     let outer_n = outer_number(kind)?;
@@ -221,6 +230,15 @@ mod tests {
         assert!(g.hide_story);
         assert!(holds(GROUP_V2, &p.state, &[Field::Archived], &state, 0));
         assert!(!holds(GROUP_V2, &p.state, &[Field::Blocked], &state, 0));
+    }
+
+    #[test]
+    fn mentions_in_muted_groups() {
+        let group = |dont| encoded(storage_record::Record::GroupV2(GroupV2Record { dont_notify_for_mentions_if_muted: dont, ..Default::default() }));
+        assert!(mentions_notify_when_muted(&group(false)));
+        assert!(!mentions_notify_when_muted(&group(true)));
+        assert!(mentions_notify_when_muted(&encoded(storage_record::Record::Contact(ContactRecord::default()))));
+        assert!(mentions_notify_when_muted(b"not a record"));
     }
 
     #[test]

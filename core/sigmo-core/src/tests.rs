@@ -940,6 +940,88 @@ fn mention(aci: Uuid, start: u32) -> presage::libsignal_service::proto::BodyRang
     BodyRange { start: Some(start), length: Some(1), associated_value: Some(body_range::AssociatedValue::MentionAci(aci.to_string())) }
 }
 
+// A muted chat notifies for a mention of the user only (with the author in the event), unless the chat's storage
+// service record turns mentions off as well.
+#[test]
+fn mentions_notify_in_muted_chats() {
+    run(async {
+        let f = Fixture::new().await;
+        crate::receive::ingest(&f.core, &f.text(500, "hallo")).await.unwrap();
+        crate::send::thread_mute(&f.core, &json!({"thread": f.bob_thread(), "until": -1})).unwrap();
+        f.take_events();
+        crate::receive::ingest(&f.core, &f.text(1000, "quiet")).await.unwrap();
+        assert!(!Fixture::names(&f.take_events()).contains(&"notify".to_owned()));
+
+        let dm = DataMessage { body: Some("\u{fffc} schau mal".into()), body_ranges: vec![mention(f.me, 0)], timestamp: Some(2000), ..Default::default() };
+        crate::receive::ingest(&f.core, &f.content(f.bob, 2000, dm.into())).await.unwrap();
+        let ev = f.take_events();
+        let notify = ev.iter().find(|e| e["ev"] == "notify").expect("a mention notifies in a muted chat");
+        assert_eq!(notify["author"], f.bob.to_string());
+        let dm = DataMessage { body: Some("\u{fffc} nicht du".into()), body_ranges: vec![mention(f.bob, 0)], timestamp: Some(3000), ..Default::default() };
+        crate::receive::ingest(&f.core, &f.content(f.bob, 3000, dm.into())).await.unwrap();
+        assert!(!Fixture::names(&f.take_events()).contains(&"notify".to_owned()));
+
+        // The group setting from the storage service.
+        use presage::libsignal_service::prelude::ProtobufMessage;
+        use presage::libsignal_service::proto::{storage_record, GroupV2Record, StorageRecord};
+        let group = "g:0101";
+        assert!(crate::storage::mentions_notify_when_muted(&f.core.db.borrow(), group));
+        let record = StorageRecord {
+            record: Some(storage_record::Record::GroupV2(GroupV2Record { dont_notify_for_mentions_if_muted: true, ..Default::default() })),
+        };
+        f.core.db.borrow().conn().execute(
+            "INSERT INTO storage_records (raw_id, kind, thread, record) VALUES (x'01', ?1, ?2, ?3)",
+            rusqlite::params![crate::storage::records::GROUP_V2, group, record.encode_to_vec()],
+        ).unwrap();
+        assert!(!crate::storage::mentions_notify_when_muted(&f.core.db.borrow(), group));
+    });
+}
+
+// The search finds the names that mentions show ("@Name"), which the stored text has as U+FFFC.
+#[test]
+fn search_finds_mentioned_names() {
+    run(async {
+        let f = Fixture::new().await;
+        let carla = Uuid::new_v4();
+        f.core.db.borrow().upsert_contact(&carla.to_string(), "", "Carla Brandt", "", "").unwrap();
+        let dm = DataMessage { body: Some("frag \u{fffc} morgen".into()), body_ranges: vec![mention(carla, 5)], timestamp: Some(1000), ..Default::default() };
+        crate::receive::ingest(&f.core, &f.content(f.bob, 1000, dm.into())).await.unwrap();
+        crate::receive::ingest(&f.core, &f.text(2000, "ohne Erwähnung")).await.unwrap();
+        for text in ["Brandt", "@carla", "Ca"] {
+            let hits = f.query(json!({"q": "search", "text": text}));
+            let bodies: Vec<&str> = hits.as_array().unwrap().iter().map(|m| m["body"].as_str().unwrap()).collect();
+            assert_eq!(bodies, ["frag \u{fffc} morgen"], "{text}");
+        }
+        // The text itself is still found, and other names are not.
+        assert_eq!(f.query(json!({"q": "search", "text": "morgen"})).as_array().unwrap().len(), 1);
+        assert!(f.query(json!({"q": "search", "text": "Dora"})).as_array().unwrap().is_empty());
+    });
+}
+
+// An expired story of someone without a chat leaves no empty chat; a chat with a draft stays.
+#[test]
+fn expired_story_leaves_no_empty_chat() {
+    use presage::libsignal_service::proto::{story_message, StoryMessage, TextAttachment};
+    run(async {
+        let f = Fixture::new().await;
+        let posted = (crate::timeline::now_ms() - crate::receive::STORY_MS + 1000) as u64;
+        let story = StoryMessage {
+            attachment: Some(story_message::Attachment::TextAttachment(TextAttachment { text: Some("Urlaub".into()), ..Default::default() })),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, posted, ContentBody::StoryMessage(story))).await.unwrap();
+        assert!(f.core.db.borrow().thread_exists(&f.bob_thread()).unwrap());
+        let later = crate::timeline::now_ms() + 2000;
+        assert_eq!(f.core.db.borrow().expire_messages(later).unwrap().len(), 1);
+        crate::send::set_draft(&f.core, &json!({"thread": f.bob_thread(), "text": "Hallo"})).unwrap();
+        assert!(f.core.db.borrow().drop_unused_contact_threads(Some(&f.bob_thread())).unwrap().is_empty());
+        crate::send::set_draft(&f.core, &json!({"thread": f.bob_thread(), "text": ""})).unwrap();
+        let db = f.core.db.borrow();
+        assert_eq!(db.drop_unused_contact_threads(Some(&f.bob_thread())).unwrap(), [f.bob_thread()]);
+        assert!(!db.thread_exists(&f.bob_thread()).unwrap());
+    });
+}
+
 fn messages(f: &Fixture) -> Vec<Value> {
     f.query(json!({"q": "messages", "thread": f.bob_thread()})).as_array().unwrap().clone()
 }

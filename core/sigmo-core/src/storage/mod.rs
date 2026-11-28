@@ -633,6 +633,18 @@ pub(crate) fn is_pending(db: &Timeline, thread: &str, field: Field) -> bool {
         .is_some()
 }
 
+/// Whether a mention of the user notifies in the muted chat `thread`, as the storage service record of the chat
+/// says (no record: yes, as in Signal).
+pub(crate) fn mentions_notify_when_muted(db: &Timeline, thread: &str) -> bool {
+    let record: Option<Vec<u8>> = db
+        .conn()
+        .query_row("SELECT record FROM storage_records WHERE thread = ?1 AND kind = ?2", params![thread, records::GROUP_V2], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten();
+    record.is_none_or(|r| records::mentions_notify_when_muted(&r))
+}
+
 /// The chat state of `thread` as stored here (a chat without thread row is neither muted nor archived).
 pub(crate) fn local_state(db: &Timeline, thread: &str) -> Result<ChatState> {
     let row: Option<(i64, bool, bool)> = db

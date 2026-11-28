@@ -951,8 +951,17 @@ fn notify(core: &Core, thread: &str, id: i64, author: &str, msg: &NewMessage) {
         return;
     }
     let db = core.db.borrow();
-    if db.thread_muted(thread, now_ms()).unwrap_or(false) || author == db.self_aci() {
+    if author == db.self_aci() {
         return;
+    }
+    // A muted chat stays quiet, except for a mention of the user where the chat's setting allows it (Signal:
+    // mentions notify in muted groups unless "dontNotifyForMentionsIfMuted").
+    if db.thread_muted(thread, now_ms()).unwrap_or(false) {
+        let mentions_me = msg.ranges.iter().any(|r| r["aci"].as_str() == Some(db.self_aci()));
+        if !mentions_me || !crate::storage::mentions_notify_when_muted(&db, thread) {
+            return;
+        }
+        debug!(%thread, "notification for a mention in a muted chat");
     }
     let t = db.thread_json(thread).ok().flatten().unwrap_or(Value::Null);
     let sender_name = db.display_name(author).unwrap_or_default();
@@ -972,6 +981,7 @@ fn notify(core: &Core, thread: &str, id: i64, author: &str, msg: &NewMessage) {
             "body": body,
             "mentions": mentions,
             "kind": crate::timeline::content_kind(&msg.kind, &attachments, &msg.extra),
+            "author": author,
             "sender_name": sender_name,
             "avatar": t["avatar"],
         }),
