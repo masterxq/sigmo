@@ -7,7 +7,8 @@ and [libsignal](https://github.com/signalapp/libsignal).
 Sigmo is an unofficial client and is not affiliated with Signal Messenger LLC. "Signal" is a trademark of
 Signal Messenger LLC.
 
-Status: early development, not yet tested with a real account or on a phone.
+Status: in development. Tested with a real account as a linked device on a Motorola Moto G60s with Mobian
+(Plasma Mobile); not every Signal feature is there yet (for example calls and recording voice messages).
 
 Sigmo was built with the help of AI; review and approval are done by a human.
 

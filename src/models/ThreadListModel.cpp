@@ -162,10 +162,8 @@ void ThreadListModel::setFilterText(const QString &text)
 
 bool ThreadListModel::accepts(const QVariantMap &t) const
 {
-    if (t.value(QStringLiteral("archived")).toBool() != m_archived)
-        return false;
     if (m_filter.isEmpty())
-        return true;
+        return t.value(QStringLiteral("archived")).toBool() == m_archived;
     auto *api = SigmoApi::instance();
     const QString title = api ? api->resolveThread(t).value(QStringLiteral("title")).toString() : t.value(QStringLiteral("title")).toString();
     return title.contains(m_filter, Qt::CaseInsensitive)
@@ -179,14 +177,19 @@ void ThreadListModel::reload()
     m_otherIds.clear();
     if (auto *api = SigmoApi::instance(); api && api->core() && api->registered()) {
         const auto list = api->core()->query({{QStringLiteral("q"), QStringLiteral("threads")}, {QStringLiteral("archived"), m_archived}}).toArray();
+        const auto other = api->core()->query({{QStringLiteral("q"), QStringLiteral("threads")}, {QStringLiteral("archived"), !m_archived}}).toArray();
         for (const auto &v : list) {
             const auto t = v.toObject().toVariantMap();
             if (accepts(t))
                 m_rows.append(t);
         }
+        for (const auto &v : other) {
+            const auto t = v.toObject().toVariantMap();
+            m_otherIds.insert(t.value(QStringLiteral("id")).toString());
+            if (!m_filter.isEmpty() && accepts(t))
+                m_rows.append(t);
+        }
         std::stable_sort(m_rows.begin(), m_rows.end(), [](const auto &a, const auto &b) { return lastTs(a) > lastTs(b); });
-        for (const auto &v : api->core()->query({{QStringLiteral("q"), QStringLiteral("threads")}, {QStringLiteral("archived"), !m_archived}}).toArray())
-            m_otherIds.insert(v.toObject().value(QStringLiteral("id")).toString());
     }
     endResetModel();
     Q_EMIT countChanged();
@@ -202,6 +205,17 @@ void ThreadListModel::noteOther(const QString &id, bool inOther)
         m_otherIds.remove(id);
     if (m_otherIds.size() != before)
         Q_EMIT otherCountChanged();
+}
+
+QStringList ThreadListModel::contactAcis() const
+{
+    QStringList acis;
+    for (const auto &t : m_rows) {
+        const QString id = t.value(QStringLiteral("id")).toString();
+        if (id.startsWith(QLatin1String("c:")))
+            acis << id.mid(2);
+    }
+    return acis;
 }
 
 int ThreadListModel::indexOf(const QString &threadId) const

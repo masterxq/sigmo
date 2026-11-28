@@ -23,6 +23,10 @@ Kirigami.ScrollablePage {
 
     title: i18nc("@title", "New chat")
 
+    // Focus once the page is on screen: set while it is still being created and pushed, the focus ends up in a
+    // scope that is not active (the keyboard opens, typing goes nowhere).
+    QQC2.StackView.onActivated: searchField.forceActiveFocus()
+
     function lookup() {
         pendingNumber = "";
         lookupCommand.run(Sigmo.lookupContact(looksLikePhone ? Sigmo.toE164(Sigmo.defaultCountryCode(), query) : query));
@@ -67,10 +71,8 @@ Kirigami.ScrollablePage {
             autoAccept: false
             onTextChanged: page.notFound = false
             onAccepted: if (page.looksLikePhone || page.looksLikeUsername) page.lookup()
-            Component.onCompleted: {
-                text = page.initialQuery;
-                forceActiveFocus();
-            }
+            objectName: "newChatSearch"
+            Component.onCompleted: text = page.initialQuery
         }
     }
 

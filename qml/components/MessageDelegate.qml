@@ -343,11 +343,16 @@ Item {
                                 delegate: Item {
                                     id: imageItem
                                     required property var modelData
-                                    readonly property real w0: modelData.width > 0 ? modelData.width : 4
-                                    readonly property real h0: modelData.height > 0 ? modelData.height : 3
+                                    // Height per width: of the loaded picture, else as sent, else 3:4.
+                                    readonly property real aspect: img.status === Image.Ready && img.implicitWidth > 0 ? img.implicitHeight / img.implicitWidth
+                                        : modelData.width > 0 && modelData.height > 0 ? modelData.height / modelData.width : 0.75
                                     readonly property real maxW: Math.min(root.maxBubbleWidth - bubble.pad * 2, Kirigami.Units.gridUnit * 15)
-                                    implicitWidth: maxW
-                                    implicitHeight: Math.max(Kirigami.Units.gridUnit * 6, Math.min(Kirigami.Units.gridUnit * 18, maxW * h0 / w0))
+                                    readonly property real maxH: Kirigami.Units.gridUnit * 18
+                                    readonly property real minSide: Kirigami.Units.gridUnit * 6
+                                    // Fits into maxW x maxH with the picture's proportions; only very long strips are cropped
+                                    // (to minSide across).
+                                    implicitWidth: Math.max(Math.min(maxW, maxH / aspect), Math.min(maxW, minSide))
+                                    implicitHeight: Math.max(minSide, Math.min(maxH, implicitWidth * aspect))
                                     Layout.preferredWidth: implicitWidth
                                     Layout.preferredHeight: implicitHeight
 
@@ -355,6 +360,17 @@ Item {
                                     readonly property string state: modelData.state || "remote"
                                     readonly property bool ready: state === "ready" && (modelData.file || "").length > 0
 
+                                    // Placeholder until the picture is there.
+                                    Kirigami.ShadowedRectangle {
+                                        id: imgFrame
+                                        anchors.fill: parent
+                                        radius: root.imageOnly ? Style.bubbleRadius : Kirigami.Units.smallSpacing * 2
+                                        corners.topLeftRadius: root.imageOnly ? bubble.corners.topLeftRadius : radius
+                                        corners.topRightRadius: root.imageOnly ? bubble.corners.topRightRadius : radius
+                                        corners.bottomLeftRadius: root.imageOnly ? bubble.corners.bottomLeftRadius : radius
+                                        corners.bottomRightRadius: root.imageOnly ? bubble.corners.bottomRightRadius : radius
+                                        color: Style.incomingBubble(Kirigami.Theme)
+                                    }
                                     Image {
                                         id: img
                                         anchors.fill: parent
@@ -362,17 +378,17 @@ Item {
                                         fillMode: Image.PreserveAspectCrop
                                         asynchronous: true
                                         sourceSize.width: Math.round(imageItem.maxW * 2)
-                                        visible: false
-                                    }
-                                    Kirigami.ShadowedTexture {
-                                        anchors.fill: parent
-                                        source: img
-                                        radius: root.imageOnly ? Style.bubbleRadius : Kirigami.Units.smallSpacing * 2
-                                        corners.topLeftRadius: root.imageOnly ? bubble.corners.topLeftRadius : radius
-                                        corners.topRightRadius: root.imageOnly ? bubble.corners.topRightRadius : radius
-                                        corners.bottomLeftRadius: root.imageOnly ? bubble.corners.bottomLeftRadius : radius
-                                        corners.bottomRightRadius: root.imageOnly ? bubble.corners.bottomRightRadius : radius
-                                        color: Style.incomingBubble(Kirigami.Theme)
+                                        // Rounded corners through a layer, as Kirigami.Avatar does: the layer holds the cropped
+                                        // picture, while a ShadowedTexture fed with the Image would stretch its whole texture.
+                                        // The software renderer has no layers and shows square corners.
+                                        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
+                                        layer.effect: Kirigami.ShadowedTexture {
+                                            radius: imgFrame.radius
+                                            corners.topLeftRadius: imgFrame.corners.topLeftRadius
+                                            corners.topRightRadius: imgFrame.corners.topRightRadius
+                                            corners.bottomLeftRadius: imgFrame.corners.bottomLeftRadius
+                                            corners.bottomRightRadius: imgFrame.corners.bottomRightRadius
+                                        }
                                     }
                                     // Download state: badge with size, spinner while loading, error with retry.
                                     Rectangle {

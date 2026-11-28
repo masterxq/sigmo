@@ -8,7 +8,7 @@
 #include <QVariantMap>
 
 // Conversations, newest activity first. Loads through query "threads" and follows thread_updated,
-// thread_removed and typing events.
+// thread_removed and typing events. With a filter text it searches all chats, archived ones included.
 class ThreadListModel : public QAbstractListModel, public QQmlParserStatus
 {
     Q_OBJECT
@@ -18,6 +18,8 @@ class ThreadListModel : public QAbstractListModel, public QQmlParserStatus
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     // Number of threads in the other list (archived ones when archived == false).
     Q_PROPERTY(int otherCount READ otherCount NOTIFY otherCountChanged)
+    // ACIs of the one-to-one chats in the list (search: these people need no extra contact row).
+    Q_PROPERTY(QStringList contactAcis READ contactAcis NOTIFY countChanged)
 
 public:
     enum Roles {
@@ -59,6 +61,7 @@ public:
     void setFilterText(const QString &text);
     int count() const { return int(m_rows.size()); }
     int otherCount() const { return int(m_otherIds.size()); }
+    QStringList contactAcis() const;
 
     Q_INVOKABLE void reload();
     Q_INVOKABLE int indexOf(const QString &threadId) const;

@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import QtCore as Core
 import org.kde.kirigami as Kirigami
 import org.sigmo.models
+import org.sigmo.ui
 
 Kirigami.ApplicationWindow {
     id: root
@@ -39,6 +40,10 @@ Kirigami.ApplicationWindow {
     property alias uiSettings: uiSettings
 
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.ToolBar
+    // Kirigami sizes its page headers for Breeze desktop buttons (40 px); ours are finger-sized (avatar and buttons
+    // in the chat header), so every page header is as tall as the chat list's own one.
+    pageStack.globalToolBar.preferredHeight: Style.headerHeight
+                                             + (pageStack.globalToolBar.safeArea ? pageStack.globalToolBar.safeArea.margins.top : 0)
     readonly property bool twoColumns: wide && Sigmo.registered
     pageStack.globalToolBar.showNavigationButtons: twoColumns ? Kirigami.ApplicationHeaderStyle.NoNavigationButtons
                                                               : Kirigami.ApplicationHeaderStyle.ShowBackButton
@@ -48,6 +53,29 @@ Kirigami.ApplicationWindow {
     pageStack.interactive: !twoColumns
 
     onWideChanged: if (!wide && Sigmo.registered && pageStack.depth > 1) pageStack.currentIndex = pageStack.depth - 1
+
+    // One column: the back button and the back swipe only scroll the row back to the list; the chat page would stay
+    // alive beside it, still the active chat (no notifications for it, read receipts) and with whatever it showed
+    // (a tooltip of the back button that a touch left "hovered"). Going back closes the chat once it slid out.
+    Connections {
+        target: root.pageStack
+        function onCurrentIndexChanged() {
+            if (root.twoColumns || !root.chatPage)
+                return;
+            if (root.pageStack.currentIndex === 0) {
+                Sigmo.activeThread = "";
+                closeAfterBack.restart();
+            } else {
+                closeAfterBack.stop();
+                Sigmo.activeThread = root.chatPage.threadId;
+            }
+        }
+    }
+    Timer {
+        id: closeAfterBack
+        interval: Kirigami.Units.longDuration * 2
+        onTriggered: if (!root.twoColumns && root.chatPage && root.pageStack.currentIndex === 0) root.closeThread()
+    }
 
     onActiveChanged: Sigmo.windowActive = active && visible
     onVisibleChanged: Sigmo.windowActive = active && visible
@@ -333,8 +361,10 @@ Kirigami.ApplicationWindow {
         if (!Sigmo.registered)
             resetStack();
         if (Sigmo.registered) {
-            if (chatListPage)
+            if (chatListPage) {
                 chatListPage.showArchive = state === "archive";
+                chatListPage.previewSearch(state === "listsearch" ? arg : "");
+            }
             if (pageStack.depth > 1 && state !== "chat" && state !== "menu" && state !== "details" && state !== "person" && state !== "incoming-call" && state !== "reactions" && state !== "search")
                 closeThread();
         }
@@ -342,6 +372,10 @@ Kirigami.ApplicationWindow {
         case "chatlist":
             listMode = "full";
             return true;
+        case "listsearch":
+            // arg: text for the search in the chat list
+            listMode = "full";
+            return arg.length > 0;
         case "chat":
             openThread(arg);
             return true;

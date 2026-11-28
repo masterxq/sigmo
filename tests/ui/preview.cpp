@@ -178,7 +178,7 @@ int main(int argc, char **argv)
                           QStringLiteral("newchat"), QStringLiteral("newgroup"), QStringLiteral("devices"), QStringLiteral("members:Wander"),
                           QStringLiteral("archive"), QStringLiteral("safety:Mia"), QStringLiteral("captcha"),
                           QStringLiteral("newchat:end"), QStringLiteral("dberror"), QStringLiteral("keyerror"), QStringLiteral("search:Wander"),
-                          QStringLiteral("details:Lena"), QStringLiteral("person:Wander")};
+                          QStringLiteral("details:Lena"), QStringLiteral("person:Wander"), QStringLiteral("listsearch:a")};
         sizes = {QStringLiteral("415x920"), QStringLiteral("1280x800")};
     }
     const QString outDir = p.value(QStringLiteral("out"));
@@ -217,7 +217,7 @@ int main(int argc, char **argv)
             const QString name = state.section(QLatin1Char(':'), 0, 0);
             QString arg = state.section(QLatin1Char(':'), 1);
             if (!arg.isEmpty() && !arg.startsWith(QLatin1String("c:")) && !arg.startsWith(QLatin1String("g:")) && name != QLatin1String("register")
-                && name != QLatin1String("newchat"))
+                && name != QLatin1String("newchat") && name != QLatin1String("listsearch"))
                 arg = threadByTitle(arg);
             if (name == QLatin1String("captcha"))
                 session.sendCaptcha();

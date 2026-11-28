@@ -34,9 +34,24 @@ Kirigami.Page {
         threads.archived = showArchive;
     }
 
+    readonly property string searchText: searching ? searchField.text.trim() : ""
+
+    // Search: matching chats (archived ones too), then people without a chat among them, as in Signal.
     ThreadListModel {
         id: threads
-        filterText: page.searching ? searchField.text : ""
+        filterText: page.searchText
+    }
+    ContactModel {
+        id: contactHits
+        filterText: page.searchText
+        excluded: page.searchText.length > 0 ? threads.contactAcis : []
+    }
+    readonly property int contactCount: searchText.length > 0 ? contactHits.count : 0
+
+    // Preview tool: search for text, or close the search (empty text).
+    function previewSearch(text) {
+        searching = text.length > 0;
+        searchField.text = text;
     }
 
     function threadMenu(row) {
@@ -316,21 +331,53 @@ Kirigami.Page {
                     onLongPressed: page.threadMenu(index)
                 }
 
-                footer: QQC2.ItemDelegate {
+                header: Kirigami.ListSectionHeader {
                     width: ListView.view.width
-                    visible: !page.showArchive && !page.searching && threads.otherCount > 0
+                    visible: page.contactCount > 0 && list.count > 0
                     height: visible ? implicitHeight : 0
-                    implicitHeight: Style.touchTarget
-                    leftPadding: Kirigami.Units.largeSpacing * 2
-                    icon.name: "archive-insert"
-                    text: i18nc("@action", "Archived chats (%1)", threads.otherCount)
-                    onClicked: page.showArchive = true
+                    text: i18nc("@title:group search results", "Chats")
+                }
+
+                footer: ColumnLayout {
+                    width: ListView.view.width
+                    spacing: 0
+
+                    QQC2.ItemDelegate {
+                        Layout.fillWidth: true
+                        visible: !page.showArchive && !page.searching && threads.otherCount > 0
+                        implicitHeight: Style.touchTarget
+                        leftPadding: Kirigami.Units.largeSpacing * 2
+                        icon.name: "archive-insert"
+                        text: i18nc("@action", "Archived chats (%1)", threads.otherCount)
+                        onClicked: page.showArchive = true
+                    }
+
+                    // People found by name, number or user name who have no chat in the results; a tap opens
+                    // (or starts) the chat with them.
+                    Kirigami.ListSectionHeader {
+                        Layout.fillWidth: true
+                        visible: page.contactCount > 0
+                        text: i18nc("@title:group search results", "Contacts")
+                    }
+                    Repeater {
+                        model: page.contactCount > 0 ? contactHits : null
+                        delegate: ContactDelegate {
+                            required property string aci
+                            required property string avatar
+                            required name
+                            required subtitle
+                            Layout.fillWidth: true
+                            avatarKey: "c:" + aci
+                            avatarPath: avatar
+                            onClicked: applicationWindow().openThread(Sigmo.threadForContact(aci))
+                        }
+                    }
                 }
 
                 Kirigami.PlaceholderMessage {
                     anchors.centerIn: parent
                     width: parent.width - Kirigami.Units.gridUnit * 4
-                    visible: list.count === 0
+                    visible: list.count === 0 && page.contactCount === 0
                     icon.name: page.searching ? "search" : "dialog-messages"
                     text: page.searching ? i18n("No matches") : page.showArchive ? i18n("No archived chats") : i18n("No chats yet")
                     explanation: page.searching || page.showArchive ? ""
@@ -428,7 +475,7 @@ Kirigami.Page {
     }
 
     FloatingActionButton {
-        visible: !page.rail && !page.showArchive
+        visible: !page.rail && !page.showArchive && !page.searching
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: Kirigami.Units.largeSpacing * 2

@@ -3168,3 +3168,15 @@ msgstr[1] "%1 ungelesene Nachrichten"
 #, kde-format
 msgid "No unread messages"
 msgstr "Keine ungelesenen Nachrichten"
+
+#: pages/ChatListPage.qml
+#, kde-format
+msgctxt "@title:group search results"
+msgid "Chats"
+msgstr "Chats"
+
+#: pages/ChatListPage.qml
+#, kde-format
+msgctxt "@title:group search results"
+msgid "Contacts"
+msgstr "Kontakte"

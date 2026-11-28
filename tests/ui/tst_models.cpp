@@ -136,6 +136,35 @@ private Q_SLOTS:
         QTRY_COMPARE(model.index(0).data(ThreadListModel::ThreadIdRole).toString(), last);
     }
 
+    // The chat list search: archived chats too; people with a chat in the results are not listed again as contacts,
+    // people without one are.
+    void searchFindsArchivedChatsAndContacts()
+    {
+        auto *api = SigmoModels::api();
+        ThreadListModel archived;
+        archived.setArchived(true);
+        QVERIFY(archived.rowCount() > 0);
+        const QString archivedId = archived.index(0).data(ThreadListModel::ThreadIdRole).toString();
+        ThreadListModel search;
+        search.setFilterText(archived.index(0).data(ThreadListModel::TitleRole).toString());
+        QVERIFY(search.indexOf(archivedId) >= 0);
+
+        search.setFilterText(QStringLiteral("Mia"));
+        QVERIFY(search.contactAcis().contains(api->aciOfThread(mia)));
+        ContactModel people;
+        people.setFilterText(QStringLiteral("Mia"));
+        people.setExcluded(search.contactAcis());
+        for (int i = 0; i < people.rowCount(); ++i)
+            QVERIFY(people.index(i).data(ContactModel::AciRole).toString() != api->aciOfThread(mia));
+
+        // Clara is only a group member, without a chat of her own.
+        search.setFilterText(QStringLiteral("Clara"));
+        people.setFilterText(QStringLiteral("Clara"));
+        people.setExcluded(search.contactAcis());
+        QCOMPARE(people.rowCount(), 1);
+        QVERIFY(!api->thread(api->threadForContact(people.index(0).data(ContactModel::AciRole).toString())).contains(QStringLiteral("id")));
+    }
+
     void markReadUpdatesUnread()
     {
         QSignalSpy spy(SigmoModels::api(), &SigmoApi::unreadTotalChanged);

@@ -9,6 +9,7 @@
 #include <KLocalizedString>
 
 #include <QJsonArray>
+#include <QPointer>
 #include <QPointingDevice>
 #include <QQmlApplicationEngine>
 #include <QQmlExtensionPlugin>
@@ -126,6 +127,33 @@ private Q_SLOTS:
         QVERIFY2(!opened("threadSheet"), "a tap must not open the chat menu");
     }
 
+    // One column: the back button closes the chat (no longer active, page gone with its back button's tooltip).
+    void backClosesChat()
+    {
+        QTest::qWait(500);
+        QVERIFY(window->property("chatPage").value<QObject *>());
+        // Kirigami's back button in the chat header (an inline component "NavButton").
+        QQuickItem *back = nullptr;
+        for (auto *b : window->findChildren<QQuickItem *>()) {
+            if (b->isVisible() && QByteArray(b->metaObject()->className()).startsWith("NavButton")
+                && b->mapToScene(QPointF(0, 0)).x() < window->width() / 2)
+                back = b;
+        }
+        QVERIFY(back);
+        QPointer<QObject> chat = window->property("chatPage").value<QObject *>();
+        tap(back);
+        QVERIFY(SigmoModels::api()->activeThread().isEmpty());
+        QTRY_VERIFY(!window->property("chatPage").value<QObject *>());
+        QTRY_VERIFY(!chat);
+        for (auto *tip : window->findChildren<QObject *>()) {
+            if (tip->inherits("QQuickToolTip"))
+                QVERIFY2(!tip->property("visible").toBool(), qPrintable(tip->property("text").toString()));
+        }
+        // Open again for the next test.
+        tap(rowOf("threadList", 0));
+        QVERIFY(!SigmoModels::api()->activeThread().isEmpty());
+    }
+
     void tapOnMessageOpensNoMenu()
     {
         QTRY_VERIFY(rowOf("messageList", 0));
@@ -191,6 +219,21 @@ private Q_SLOTS:
         QVERIFY(person);
         QCOMPARE(person->property("threadId").toString(), QStringLiteral("c:") + aci);
         QCOMPARE(person->property("groupId").toString(), group);
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
+    // New chat: the search field has the focus once the page is open, typing lands there.
+    void newChatTypesIntoSearch()
+    {
+        QMetaObject::invokeMethod(window, "openLayer", Q_ARG(QVariant, QStringLiteral("pages/NewChatPage.qml")), Q_ARG(QVariant, QVariantMap()));
+        QTest::qWait(800);
+        auto *field = qobject_cast<QQuickItem *>(find("newChatSearch"));
+        QVERIFY(field);
+        QTRY_VERIFY(field->hasActiveFocus());
+        for (const char c : {'L', 'e', 'n', 'a'})
+            QTest::keyClick(window, c);
+        QCOMPARE(field->property("text").toString(), QStringLiteral("Lena"));
         QMetaObject::invokeMethod(window, "closeThread");
         QTest::qWait(300);
     }

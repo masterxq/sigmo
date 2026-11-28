@@ -19,6 +19,8 @@ QtObject {
                                     ? Math.min(Kirigami.Theme.smallFont.pointSize, Kirigami.Theme.defaultFont.pointSize * 0.9)
                                     : Kirigami.Theme.defaultFont.pointSize * 0.85
     readonly property real touchTarget: Kirigami.Units.gridUnit * 2.5
+    // Page headers: a row of touch targets with the tool bar's padding.
+    readonly property real headerHeight: touchTarget + Kirigami.Units.smallSpacing * 2
     // Signal accepts edits and deletions for everyone this long after sending.
     readonly property real changeWindowMs: 24 * 3600 * 1000
     // The audio attachment that played last (only one plays at a time).
