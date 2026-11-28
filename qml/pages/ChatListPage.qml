@@ -36,7 +36,7 @@ Kirigami.Page {
 
     readonly property string searchText: searching ? searchField.text.trim() : ""
 
-    // Search: matching chats (archived ones too), then people without a chat among them, as in Signal.
+    // Search: matching chats (archived ones too), then people without a chat among them, then messages, as in Signal.
     ThreadListModel {
         id: threads
         filterText: page.searchText
@@ -47,6 +47,11 @@ Kirigami.Page {
         excluded: page.searchText.length > 0 ? threads.contactAcis : []
     }
     readonly property int contactCount: searchText.length > 0 ? contactHits.count : 0
+    MessageSearchModel {
+        id: messageHits
+        filterText: page.searchText
+    }
+    readonly property int messageCount: searchText.length > 0 ? messageHits.count : 0
 
     // Preview tool: search for text, or close the search (empty text).
     function previewSearch(text) {
@@ -333,7 +338,7 @@ Kirigami.Page {
 
                 header: Kirigami.ListSectionHeader {
                     width: ListView.view.width
-                    visible: page.contactCount > 0 && list.count > 0
+                    visible: list.count > 0 && (page.contactCount > 0 || page.messageCount > 0)
                     height: visible ? implicitHeight : 0
                     text: i18nc("@title:group search results", "Chats")
                 }
@@ -372,12 +377,31 @@ Kirigami.Page {
                             onClicked: applicationWindow().openThread(Sigmo.threadForContact(aci))
                         }
                     }
+
+                    // Messages with the text, newest first; a tap opens the chat at the message.
+                    Kirigami.ListSectionHeader {
+                        Layout.fillWidth: true
+                        visible: page.messageCount > 0
+                        text: i18nc("@title:group search results", "Messages")
+                    }
+                    Repeater {
+                        model: page.messageCount > 0 ? messageHits : null
+                        delegate: ThreadDelegate {
+                            required property var messageId
+                            required property string author
+                            required property var ts
+                            Layout.fillWidth: true
+                            objectName: "messageHit"
+                            highlight: page.searchText
+                            onClicked: applicationWindow().openMessage(threadId, author, ts)
+                        }
+                    }
                 }
 
                 Kirigami.PlaceholderMessage {
                     anchors.centerIn: parent
                     width: parent.width - Kirigami.Units.gridUnit * 4
-                    visible: list.count === 0 && page.contactCount === 0
+                    visible: list.count === 0 && page.contactCount === 0 && page.messageCount === 0
                     icon.name: page.searching ? "search" : "dialog-messages"
                     text: page.searching ? i18n("No matches") : page.showArchive ? i18n("No archived chats") : i18n("No chats yet")
                     explanation: page.searching || page.showArchive ? ""

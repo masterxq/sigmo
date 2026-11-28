@@ -78,7 +78,9 @@ Options parse(QCommandLineParser &parser, const QStringList &arguments)
     return o;
 }
 
-// sgnl:// and signalcaptcha:// links from the browser or other apps.
+// sgnl:// and signalcaptcha:// links from the browser or other apps. Group invite links (the signal.group page
+// in the browser forwards to sgnl://signal.group/#…; https://signal.group/#… as argument works as well) open the
+// join page.
 void handleUrls(const QStringList &urls, SigmoApi *api, Application *app)
 {
     for (const QString &url : urls) {
@@ -86,8 +88,13 @@ void handleUrls(const QStringList &urls, SigmoApi *api, Application *app)
         if (scheme == u"signalcaptcha") {
             api->handleCaptchaUrl(url);
             app->showWindow();
+        } else if (api->isGroupLink(url)) {
+            // Never logged: the link carries the group key and the link password.
+            qCInfo(lcMain) << "group invite link received";
+            api->handleGroupLink(url);
+            app->showWindow();
         } else if (scheme == u"sgnl") {
-            // Group invite links and contact links: shown in the window; the UI decides what to do with them.
+            // Other links (contact links, signal.me) are not handled yet: the window comes up.
             app->showWindow();
             // Only where the link points: the rest carries phone numbers or group keys and invite passwords.
             qCInfo(lcMain) << "signal link received for" << QUrl(url).host();

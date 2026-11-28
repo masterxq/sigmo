@@ -284,7 +284,9 @@ fn offline_commands_queue_and_apply_locally() {
 
         crate::send::thread_delete(&f.core, &json!({"thread": f.bob_thread()})).unwrap();
         assert_eq!(f.query(json!({"q": "threads"})).as_array().unwrap().len(), 0);
-        assert_eq!(f.core.db.borrow().outbox_len().unwrap(), 0);
+        // What was queued for the chat went with it; the other devices still learn about both deletions.
+        let items = f.core.db.borrow().outbox_items().unwrap();
+        assert_eq!(items.iter().map(|i| i.kind.as_str()).collect::<Vec<_>>(), vec!["sync", "sync"]);
     });
 }
 
@@ -928,5 +930,349 @@ fn identity_change_shows_in_the_chat() {
         // The system entry does not move the chat: time and snippet stay those of the last message.
         let thread = f.query(json!({"q": "thread", "thread": f.bob_thread()}));
         assert_eq!(thread["last_ts"], 1000, "{thread}");
+    });
+}
+
+// ------------------------------------------------------------------------------- mentions, polls, stories ...
+
+fn mention(aci: Uuid, start: u32) -> presage::libsignal_service::proto::BodyRange {
+    use presage::libsignal_service::proto::{body_range, BodyRange};
+    BodyRange { start: Some(start), length: Some(1), associated_value: Some(body_range::AssociatedValue::MentionAci(aci.to_string())) }
+}
+
+fn messages(f: &Fixture) -> Vec<Value> {
+    f.query(json!({"q": "messages", "thread": f.bob_thread()})).as_array().unwrap().clone()
+}
+
+#[test]
+fn mentions_and_styles_are_kept_and_sent() {
+    use presage::libsignal_service::proto::{body_range, BodyRange};
+    run(async {
+        let f = Fixture::new().await;
+        let bold = BodyRange { start: Some(2), length: Some(4), associated_value: Some(body_range::AssociatedValue::Style(body_range::Style::Bold.into())) };
+        let dm = DataMessage {
+            body: Some("\u{fffc} kommst du?".into()),
+            body_ranges: vec![mention(f.me, 0), bold],
+            timestamp: Some(1000),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, 1000, dm.into())).await.unwrap();
+        let ev = f.take_events();
+        let notify = ev.iter().find(|e| e["ev"] == "notify").unwrap();
+        assert_eq!(notify["mentions"], json!([{"start": 0, "length": 1, "aci": f.me.to_string()}]));
+        let m = &messages(&f)[0];
+        assert_eq!(m["body"], "\u{fffc} kommst du?");
+        assert_eq!(m["mentions"], json!([{"start": 0, "length": 1, "aci": f.me.to_string()}]));
+        assert_eq!(m["styles"], json!([{"start": 2, "length": 4, "style": "bold"}]));
+        let t = f.query(json!({"q": "thread", "thread": f.bob_thread()}));
+        assert_eq!(t["last_mentions"].as_array().unwrap().len(), 1);
+        assert_eq!(t["last_kind"], "");
+
+        // Outgoing: "@Name" spans become U+FFFC with a range; the quote keeps the quoted mentions.
+        let body = "Ja, @Bob 👍";
+        let sent = crate::send::send(&f.core, &json!({"thread": f.bob_thread(), "body": body,
+            "mentions": [{"start": 4, "length": 4, "aci": f.bob.to_string()}], "quote": {"author": f.bob.to_string(), "ts": 1000}}))
+            .await
+            .unwrap();
+        let own = f.query(json!({"q": "message", "id": sent["message_id"]}));
+        assert_eq!(own["body"], "Ja, \u{fffc} 👍");
+        assert_eq!(own["mentions"], json!([{"start": 4, "length": 1, "aci": f.bob.to_string()}]));
+        assert_eq!(own["quote"]["mentions"].as_array().unwrap().len(), 1);
+        let items = f.core.db.borrow().outbox_items().unwrap();
+        let item = items.iter().find(|i| i.kind == "message").unwrap();
+        assert_eq!(item.payload["ranges"][0]["start"], 4);
+        assert_eq!(item.payload["quote"]["ranges"][0]["aci"], f.me.to_string());
+        assert!(crate::send::send(&f.core, &json!({"thread": f.bob_thread(), "body": "x",
+            "mentions": [{"start": 0, "length": 5, "aci": f.bob.to_string()}]})).await.is_err());
+
+        // An edit brings its own ranges.
+        let edit = EditMessage {
+            target_sent_timestamp: Some(1000),
+            data_message: Some(DataMessage { body: Some("kommst du?".into()), timestamp: Some(1500), ..Default::default() }),
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, 1500, ContentBody::EditMessage(edit))).await.unwrap();
+        let m = f.query(json!({"q": "messages", "thread": f.bob_thread()}))[0].clone();
+        assert_eq!((m["body"].as_str(), m["mentions"].as_array().unwrap().len()), (Some("kommst du?"), 0));
+    });
+}
+
+#[test]
+fn polls_votes_and_their_end() {
+    run(async {
+        let f = Fixture::new().await;
+        let poll = DataMessage {
+            timestamp: Some(1000),
+            poll_create: Some(data_message::PollCreate {
+                question: Some("Pizza?".into()),
+                allow_multiple: Some(false),
+                options: vec!["ja".into(), "nein".into()],
+            }),
+            required_protocol_version: Some(8),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, 1000, poll.into())).await.unwrap();
+        let m = &messages(&f)[0];
+        assert_eq!((m["body"].as_str(), m["poll"]["options"].as_array().unwrap().len()), (Some("Pizza?"), 2));
+        assert_eq!(f.query(json!({"q": "thread", "thread": f.bob_thread()}))["last_kind"], "poll");
+
+        let vote = |count: u32, options: Vec<u32>| DataMessage {
+            timestamp: Some(2000 + u64::from(count)),
+            poll_vote: Some(data_message::PollVote {
+                target_author_aci_binary: Some(f.bob.as_bytes().to_vec()),
+                target_sent_timestamp: Some(1000),
+                option_indexes: options,
+                vote_count: Some(count),
+            }),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, 2001, vote(1, vec![0]).into())).await.unwrap();
+        crate::receive::ingest(&f.core, &f.content(f.bob, 2002, vote(1, vec![1]).into())).await.unwrap(); // same count: stale
+        let poll = &messages(&f)[0]["poll"];
+        assert_eq!((poll["options"][0]["votes"].as_i64(), poll["voters"].as_i64()), (Some(1), Some(1)));
+        crate::receive::ingest(&f.core, &f.content(f.bob, 2003, vote(2, vec![1, 0]).into())).await.unwrap();
+        let poll = &messages(&f)[0]["poll"];
+        assert_eq!((poll["options"][0]["votes"].as_i64(), poll["options"][1]["votes"].as_i64()), (Some(1), Some(0)), "single choice keeps one");
+
+        crate::send::poll_vote(&f.core, &json!({"thread": f.bob_thread(), "target_author": f.bob.to_string(), "target_ts": 1000, "options": [1]}))
+            .await
+            .unwrap();
+        let poll = &messages(&f)[0]["poll"];
+        assert_eq!((poll["options"][1]["mine"].as_bool(), poll["voters"].as_i64()), (Some(true), Some(2)));
+        let items = f.core.db.borrow().outbox_items().unwrap();
+        assert_eq!(items.iter().find(|i| i.kind == "poll_vote").unwrap().payload["count"], 1);
+
+        // Only its author ends a poll; then votes no longer count.
+        let end = || DataMessage {
+            timestamp: Some(3000),
+            poll_terminate: Some(data_message::PollTerminate { target_sent_timestamp: Some(1000) }),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.me, 3000, end().into())).await.unwrap();
+        assert_eq!(messages(&f)[0]["poll"]["ended"], false);
+        crate::receive::ingest(&f.core, &f.content(f.bob, 3000, end().into())).await.unwrap();
+        let list = messages(&f);
+        assert_eq!(list[0]["poll"]["ended"], true);
+        assert_eq!((list[1]["kind"].as_str(), list[1]["body"].as_str()), (Some("system"), Some("poll_ended:Pizza?")));
+        assert!(crate::send::poll_vote(&f.core, &json!({"thread": f.bob_thread(), "target_author": f.bob.to_string(), "target_ts": 1000, "options": [0]}))
+            .await
+            .is_err());
+
+        // Our own poll.
+        let own = crate::send::poll_create(&f.core, &json!({"thread": f.bob_thread(), "question": "Kino?", "options": ["Fr", "Sa"], "multiple": true}))
+            .await
+            .unwrap();
+        assert_eq!(f.query(json!({"q": "message", "id": own["message_id"]}))["poll"]["multiple"], true);
+        crate::send::poll_end(&f.core, &json!({"thread": f.bob_thread(), "target_ts": own["ts"]})).await.unwrap();
+        assert_eq!(f.query(json!({"q": "message", "id": own["message_id"]}))["poll"]["ended"], true);
+    });
+}
+
+#[test]
+fn view_once_stories_contacts_and_hints() {
+    use presage::libsignal_service::proto::{story_message, text_attachment, AttachmentPointer, StoryMessage, TextAttachment};
+    run(async {
+        let f = Fixture::new().await;
+        let photo = AttachmentPointer { content_type: Some("image/jpeg".into()), size: Some(10), ..Default::default() };
+        let once = DataMessage { timestamp: Some(1000), attachments: vec![photo], is_view_once: Some(true), ..Default::default() };
+        crate::receive::ingest(&f.core, &f.content(f.bob, 1000, once.into())).await.unwrap();
+        let m = messages(&f)[0].clone();
+        assert_eq!(m["view_once"], json!({"viewed": false, "mime": "image/jpeg"}));
+        assert_eq!(f.query(json!({"q": "thread", "thread": f.bob_thread()}))["last_kind"], "view_once");
+        crate::send::view_once_open(&f.core, &json!({"message_id": m["id"]})).await.unwrap();
+        let m = messages(&f)[0].clone();
+        assert_eq!((m["view_once"]["viewed"].as_bool(), m["attachments"].as_array().unwrap().len()), (Some(true), 0));
+        assert!(f.core.db.borrow().outbox_items().unwrap().iter().any(|i| i.kind == "view_once_open"));
+        assert_eq!(f.query(json!({"q": "thread", "thread": f.bob_thread()}))["last_snippet"], "image/jpeg");
+
+        // A story: shown, but no unread message, no notification, and not the chat's snippet.
+        f.take_events();
+        let now = crate::timeline::now_ms() as u64;
+        let story = StoryMessage {
+            attachment: Some(story_message::Attachment::TextAttachment(TextAttachment {
+                text: Some("Urlaub!".into()),
+                background: Some(text_attachment::Background::Color(0xff11_2233)),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, now, ContentBody::StoryMessage(story.clone()))).await.unwrap();
+        assert!(!Fixture::names(&f.take_events()).contains(&"notify".to_owned()));
+        let s = messages(&f).into_iter().find(|m| m["kind"] == "story").unwrap();
+        assert_eq!((s["body"].as_str(), s["story"]["background"].as_str(), s["expires_in"].as_i64()), (Some("Urlaub!"), Some("#112233"), Some(86400)));
+        let t = f.query(json!({"q": "thread", "thread": f.bob_thread()}));
+        assert_eq!((t["unread"].as_i64(), t["last_snippet"].as_str()), (Some(0), Some("image/jpeg")));
+        // Stories older than a day are not shown.
+        crate::receive::ingest(&f.core, &f.content(f.bob, 5000, ContentBody::StoryMessage(story))).await.unwrap();
+        assert_eq!(messages(&f).iter().filter(|m| m["kind"] == "story").count(), 1);
+
+        // A reaction to a story that is not here: a reply to the story.
+        let reaction = DataMessage {
+            timestamp: Some(now + 1),
+            reaction: Some(data_message::Reaction {
+                emoji: Some("🔥".into()),
+                target_author_aci: Some(f.me.to_string()),
+                target_sent_timestamp: Some(500),
+                ..Default::default()
+            }),
+            story_context: Some(data_message::StoryContext { author_aci: Some(f.me.to_string()), sent_timestamp: Some(500), author_aci_binary: None }),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, now + 1, reaction.into())).await.unwrap();
+        let r = messages(&f).into_iter().find(|m| m["story_reply"].is_object()).unwrap();
+        assert_eq!(r["story_reply"]["reaction"], "🔥");
+
+        // A contact card.
+        let card = DataMessage {
+            timestamp: Some(now + 2),
+            contact: vec![data_message::Contact {
+                name: Some(data_message::contact::Name { given_name: Some("Eva".into()), family_name: Some("Klein".into()), ..Default::default() }),
+                number: vec![data_message::contact::Phone { value: Some("+4915100000200".into()), ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &f.content(f.bob, now + 2, card.into())).await.unwrap();
+        let c = messages(&f).into_iter().find(|m| m["contacts"].as_array().is_some_and(|c| !c.is_empty())).unwrap();
+        assert_eq!((c["contacts"][0]["name"].as_str(), c["contacts"][0]["numbers"][0].as_str()), (Some("Eva Klein"), Some("+4915100000200")));
+        let t = f.query(json!({"q": "thread", "thread": f.bob_thread()}));
+        assert_eq!((t["last_kind"].as_str(), t["last_snippet"].as_str()), (Some("contact"), Some("Eva Klein")));
+
+        // What Sigmo cannot show leaves a line; profile key updates leave nothing.
+        let payment = DataMessage { timestamp: Some(now + 3), payment: Some(Default::default()), ..Default::default() };
+        crate::receive::ingest(&f.core, &f.content(f.bob, now + 3, payment.into())).await.unwrap();
+        let newer = DataMessage { timestamp: Some(now + 4), required_protocol_version: Some(99), ..Default::default() };
+        crate::receive::ingest(&f.core, &f.content(f.bob, now + 4, newer.into())).await.unwrap();
+        let key = DataMessage { timestamp: Some(now + 5), flags: Some(4), profile_key: Some(vec![1; 32]), ..Default::default() };
+        crate::receive::ingest(&f.core, &f.content(f.bob, now + 5, key.into())).await.unwrap();
+        let system: Vec<String> = messages(&f)
+            .iter()
+            .filter(|m| m["kind"] == "system")
+            .map(|m| m["body"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(system, ["payment", "unsupported"]);
+    });
+}
+
+#[test]
+fn deletions_from_another_device() {
+    use presage::libsignal_service::proto::sync_message::{delete_for_me, message_request_response};
+    use presage::libsignal_service::proto::{addressable_message, conversation_identifier, AddressableMessage, ConversationIdentifier};
+    run(async {
+        let f = Fixture::new().await;
+        for ts in [1000, 2000, 3000] {
+            crate::receive::ingest(&f.core, &f.text(ts, "hi")).await.unwrap();
+        }
+        let conversation = ConversationIdentifier {
+            identifier: Some(conversation_identifier::Identifier::ThreadServiceId(f.bob.to_string())),
+        };
+        let message = |ts: u64| AddressableMessage {
+            author: Some(addressable_message::Author::AuthorServiceIdBinary(f.bob.as_bytes().to_vec())),
+            sent_timestamp: Some(ts),
+        };
+        let sync = |content| f.content(f.me, 5000, ContentBody::SynchronizeMessage(SyncMessage { content: Some(content), ..Default::default() }));
+        let count = |f: &Fixture| f.query(json!({"q": "messages", "thread": f.bob_thread()})).as_array().unwrap().len();
+
+        // One message deleted for me on the phone.
+        let d = sync_message::DeleteForMe {
+            message_deletes: vec![delete_for_me::MessageDeletes { conversation: Some(conversation.clone()), messages: vec![message(1000)] }],
+            ..Default::default()
+        };
+        f.take_events();
+        crate::receive::ingest(&f.core, &sync(sync_message::Content::DeleteForMe(d))).await.unwrap();
+        assert_eq!(count(&f), 2);
+        assert!(f.take_events().iter().any(|e| e["ev"] == "message_removed"));
+
+        // The chat deleted up to the message at 2000: the newer one stays, and so does the chat.
+        let d = sync_message::DeleteForMe {
+            conversation_deletes: vec![delete_for_me::ConversationDelete {
+                conversation: Some(conversation.clone()),
+                most_recent_messages: vec![message(2000), message(1500)],
+                is_full_delete: Some(true),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &sync(sync_message::Content::DeleteForMe(d.clone()))).await.unwrap();
+        assert_eq!(count(&f), 1);
+
+        // The same up to the newest: the chat goes.
+        let mut d = d;
+        d.conversation_deletes[0].most_recent_messages = vec![message(3000)];
+        crate::receive::ingest(&f.core, &sync(sync_message::Content::DeleteForMe(d))).await.unwrap();
+        assert!(f.query(json!({"q": "thread", "thread": f.bob_thread()})).is_null());
+        assert!(f.take_events().iter().any(|e| e["ev"] == "thread_removed"));
+
+        // A message request answered with "block and delete" on the phone.
+        crate::receive::ingest(&f.core, &f.text(6000, "spam")).await.unwrap();
+        let r = sync_message::MessageRequestResponse {
+            thread_aci: Some(f.bob.to_string()),
+            r#type: Some(message_request_response::Type::BlockAndDelete.into()),
+            ..Default::default()
+        };
+        crate::receive::ingest(&f.core, &sync(sync_message::Content::MessageRequestResponse(r))).await.unwrap();
+        assert!(f.query(json!({"q": "thread", "thread": f.bob_thread()})).is_null());
+        assert!(f.core.db.borrow().contact_blocked(&f.bob.to_string()).unwrap());
+        // Nothing of this goes back to the other devices.
+        assert_eq!(f.core.db.borrow().outbox_len().unwrap(), 0);
+    });
+}
+
+#[test]
+fn deletions_here_go_to_the_other_devices() {
+    use presage::libsignal_service::proto::{addressable_message, conversation_identifier};
+    use presage::libsignal_service::prelude::ProtobufMessage;
+    run(async {
+        let f = Fixture::new().await;
+        for ts in [1000, 2000] {
+            crate::receive::ingest(&f.core, &f.text(ts, "hi")).await.unwrap();
+        }
+        crate::send::delete(&f.core, &json!({"thread": f.bob_thread(), "target_author": f.bob.to_string(), "target_ts": 1000, "scope": "me"}))
+            .await
+            .unwrap();
+        crate::send::thread_delete(&f.core, &json!({"thread": f.bob_thread()})).unwrap();
+        let syncs: Vec<sync_message::DeleteForMe> = f
+            .core
+            .db
+            .borrow()
+            .outbox_items()
+            .unwrap()
+            .iter()
+            .filter(|i| i.kind == "sync")
+            .map(|i| {
+                use base64::Engine;
+                let bytes = base64::engine::general_purpose::STANDARD.decode(i.payload["proto"].as_str().unwrap()).unwrap();
+                match SyncMessage::decode(bytes.as_slice()).unwrap().content {
+                    Some(sync_message::Content::DeleteForMe(d)) => d,
+                    other => panic!("unexpected sync {other:?}"),
+                }
+            })
+            .collect();
+        assert_eq!(syncs.len(), 2);
+        let m = &syncs[0].message_deletes[0];
+        assert_eq!(
+            m.conversation.as_ref().unwrap().identifier,
+            Some(conversation_identifier::Identifier::ThreadServiceId(f.bob.to_string()))
+        );
+        assert_eq!(m.messages[0].author, Some(addressable_message::Author::AuthorServiceId(f.bob.to_string())));
+        assert_eq!(m.messages[0].sent_timestamp, Some(1000));
+        let c = &syncs[1].conversation_deletes[0];
+        assert_eq!(c.is_full_delete, Some(true));
+        assert_eq!(c.most_recent_messages.iter().map(|a| a.sent_timestamp).collect::<Vec<_>>(), vec![Some(2000)]);
+    });
+}
+
+#[test]
+fn no_notifications_before_a_linked_device_knows_the_chat_state() {
+    run(async {
+        let f = Fixture::new().await;
+        f.core.db.borrow().kv_set("primary", "0").unwrap();
+        crate::receive::ingest(&f.core, &f.text(1000, "early")).await.unwrap();
+        let events = f.take_events();
+        assert!(events.iter().any(|e| e["ev"] == "message_new"));
+        assert!(!events.iter().any(|e| e["ev"] == "notify"));
+        // After the first storage service read (here: it failed), notifications come.
+        crate::sync::set(&f.core, "groups", "failed", None, Some("offline"));
+        crate::receive::ingest(&f.core, &f.text(2000, "later")).await.unwrap();
+        assert!(f.take_events().iter().any(|e| e["ev"] == "notify"));
     });
 }

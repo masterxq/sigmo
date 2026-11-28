@@ -27,6 +27,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # groups, profile and attachments: direct HTTP requests, avatar encryption, thumbnails
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 aes-gcm = "0.11"
+# storage service records (same versions as libsignal-service)
+hkdf = "0.13"
+hmac = "0.13"
+sha2 = "0.11"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
 [dev-dependencies]

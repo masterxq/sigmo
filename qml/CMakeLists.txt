@@ -25,9 +25,12 @@ qt_add_qml_module(sigmo_qml
         components/MessageDelegate.qml
         components/MuteSheet.qml
         components/PendingCommand.qml
+        components/PollDialog.qml
+        components/PollView.qml
         components/SettingComboBox.qml
         components/SettingSwitch.qml
         components/StatusTicks.qml
+        components/StickerPicker.qml
         components/Style.qml
         components/SyncText.qml
         components/ThreadAvatar.qml
@@ -40,6 +43,7 @@ qt_add_qml_module(sigmo_qml
         pages/ChatPage.qml
         pages/GroupMembersPage.qml
         pages/ImageViewerPage.qml
+        pages/JoinGroupPage.qml
         pages/LinkDevicePage.qml
         pages/LinkedDevicesPage.qml
         pages/NewChatPage.qml

@@ -5,6 +5,7 @@ add_library(sigmo_models STATIC
     SigmoApi.cpp SigmoApi.h
     ThreadListModel.cpp ThreadListModel.h
     MessageModel.cpp MessageModel.h
+    MessageSearchModel.cpp MessageSearchModel.h
     ContactModel.cpp ContactModel.h
     GroupMemberModel.cpp GroupMemberModel.h
     PhoneBookModel.cpp PhoneBookModel.h

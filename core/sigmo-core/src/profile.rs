@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::core::Core;
 use crate::ids;
 use crate::service::{self, AvatarWrite};
-use crate::timeline::{now_ms, ThreadField};
+use crate::timeline::now_ms;
 
 /// A contact's profile is fetched again at most this often while its profile key stays the same.
 pub const PROFILE_REFRESH_MS: i64 = 6 * 60 * 60 * 1000;
@@ -349,35 +349,20 @@ fn blocked_message(contacts: &[(String, String)], groups: &[String]) -> sync_mes
     }
 }
 
-/// `block {aci | group, blocked}`: local block list, synced to our other devices through the outbox. The
-/// storage service record is not written (libsignal-service has no storage service writes).
+/// `block {aci | group, blocked}`: through the chat state (stored, written to the storage service) and as block
+/// list sync to our other devices.
 pub async fn block(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
-    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
-    Box::pin(block_impl(core, cmd)).await
-}
-
-async fn block_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let blocked = cmd["blocked"].as_bool().unwrap_or(true);
     let thread = if let Some(group) = cmd["group"].as_str().filter(|s| !s.is_empty()) {
         if !matches!(ids::parse_thread(group), Ok(ids::ThreadRef::Group(_))) {
             bail!("invalid group: {group}");
         }
-        let db = core.db.borrow();
-        if !db.thread_exists(group)? {
-            bail!("unknown group: {group}");
-        }
-        db.set_thread_field(group, ThreadField::Blocked, i64::from(blocked).into())?;
-        Some(group.to_owned())
+        group.to_owned()
     } else {
-        let aci = ids::parse_aci(cmd["aci"].as_str().unwrap_or_default())?.to_string();
-        let db = core.db.borrow();
-        db.set_contact_blocked(&aci, blocked)?;
-        db.refresh_contact_thread_title(&aci)?
+        ids::contact_thread(&ids::parse_aci(cmd["aci"].as_str().unwrap_or_default())?.to_string())
     };
-    if let Some(t) = &thread {
-        core.emit_thread(t);
-    }
-    core.emit.emit("contacts_changed", json!({}));
+    let change = crate::chat_state::Change { blocked: Some(blocked), ..Default::default() };
+    crate::chat_state::apply(core, &thread, change, crate::chat_state::Origin::Local)?;
     let (contacts, groups) = core.db.borrow().blocked_lists()?;
     let queued = core.registered();
     if queued {
@@ -386,50 +371,35 @@ async fn block_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     Ok(json!({"blocked": blocked, "synced": queued}))
 }
 
-/// Blocked list synced from the primary device: replaces the local block list.
+/// Block list synced from the primary device: the whole list, applied as chat state of each chat it changes.
 pub fn apply_blocked_sync(core: &Rc<Core>, blocked: &sync_message::Blocked) {
     let mut acis: HashSet<String> =
         blocked.acis.iter().filter_map(|a| Uuid::parse_str(a).ok()).map(|u| u.to_string()).collect();
     acis.extend(blocked.acis_binary.iter().filter_map(|b| Uuid::from_slice(b).ok()).map(|u| u.to_string()));
     let groups: HashSet<String> = blocked.group_ids.iter().map(|g| format!("g:{}", hex::encode(g))).collect();
-    let mut changed = Vec::new();
-    {
+    let (current, current_groups) = {
         let db = core.db.borrow();
         for n in &blocked.numbers {
             if let Ok(Some(a)) = db.contact_by_number(n) {
                 acis.insert(a);
             }
         }
-        let (current, current_groups) = match db.blocked_lists() {
-            Ok(it) => it,
+        match db.blocked_lists() {
+            Ok((c, g)) => (c.into_iter().map(|(a, _)| a).collect::<HashSet<_>>(), g.into_iter().collect::<HashSet<_>>()),
             Err(e) => {
                 warn!(error = %e, "cannot read block list");
                 return;
             }
-        };
-        let current: HashSet<String> = current.into_iter().map(|(a, _)| a).collect();
-        let current_groups: HashSet<String> = current_groups.into_iter().collect();
-        for a in acis.symmetric_difference(&current) {
-            if let Err(e) = db.set_contact_blocked(a, acis.contains(a)) {
-                warn!(error = %e, "cannot store block state");
-            }
-            if let Ok(Some(t)) = db.refresh_contact_thread_title(a) {
-                changed.push(t);
-            }
         }
-        for g in groups.symmetric_difference(&current_groups) {
-            if db.thread_exists(g).unwrap_or(false) {
-                if let Err(e) = db.set_thread_field(g, ThreadField::Blocked, i64::from(groups.contains(g)).into()) {
-                    warn!(error = %e, "cannot store block state");
-                }
-                changed.push(g.clone());
-            }
+    };
+    let contacts = acis.symmetric_difference(&current).map(|a| (ids::contact_thread(a), acis.contains(a)));
+    let groups = groups.symmetric_difference(&current_groups).map(|g| (g.clone(), groups.contains(g)));
+    for (thread, blocked) in contacts.chain(groups).collect::<Vec<_>>() {
+        let change = crate::chat_state::Change { blocked: Some(blocked), ..Default::default() };
+        if let Err(e) = crate::chat_state::apply(core, &thread, change, crate::chat_state::Origin::Remote) {
+            warn!(error = %e, "cannot store block state");
         }
     }
-    for t in changed {
-        core.emit_thread(&t);
-    }
-    core.emit.emit("contacts_changed", json!({}));
 }
 
 // ---------------------------------------------------------------------------------------------- identity

@@ -13,14 +13,10 @@
 use std::rc::Rc;
 
 use anyhow::{bail, Result};
-use presage::libsignal_service::proto::ContactRecord;
-use presage::libsignal_service::zkgroup::profiles::ProfileKey;
 use presage::model::contacts::Contact;
-use presage::store::ContentsStore;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use tracing::{info, warn};
-use uuid::Uuid;
 
 use crate::core::Core;
 use crate::timeline::now_ms;
@@ -92,10 +88,10 @@ pub fn request(core: &Rc<Core>, what: &str) -> Result<()> {
             set(core, what, "requested", None, None);
             core.outbox_wake.notify_one();
             if what == "contacts" {
-                storage(core);
+                crate::storage::schedule(core, true);
             }
         }
-        "groups" => storage(core),
+        "groups" => crate::storage::schedule(core, true),
         other => bail!("unknown sync: {other}"),
     }
     Ok(())
@@ -131,107 +127,10 @@ pub fn on_queue_empty(core: &Rc<Core>) {
         }
     }
     let (state, at) = phase(core, "groups");
-    if state == "none" || (state == "failed" && now - at >= STORAGE_RETRY_MS) {
-        storage(core);
-    }
-}
-
-/// Reads the storage service in the background (once at a time).
-pub fn storage(core: &Rc<Core>) {
-    if !is_secondary(core) || core.storage_running.replace(true) {
-        return;
-    }
-    let core = core.clone();
-    tokio::task::spawn_local(async move {
-        read_storage(&core).await;
-        core.storage_running.set(false);
-    });
-}
-
-/// Reads the storage service: groups into the store and the timeline, contact records into the contacts.
-pub(crate) async fn read_storage(core: &Rc<Core>) {
-    let epoch = core.epoch.get();
-    set(core, "groups", "running", None, None);
-    let result = match core.net() {
-        Ok(net) => net.sync_storage_service().await.map_err(|e| format!("{e:#}")),
-        Err(e) => Err(e.to_string()),
-    };
-    if core.epoch.get() != epoch {
-        return;
-    }
-    match result {
-        Ok(s) => {
-            info!(groups = s.groups, new = s.groups_new, contacts = s.contacts.len(), "storage service read");
-            crate::groups::sync_all_from_store(core).await;
-            apply_storage_contacts(core, &s.contacts).await;
-            set(core, "groups", "done", Some(s.groups), None);
-        }
-        Err(e) => {
-            warn!(error = %e, "cannot read the storage service");
-            set(core, "groups", "failed", None, Some(&e));
-        }
-    }
-}
-
-/// A name of first and last name, without empty parts.
-fn full_name(given: &str, family: &str) -> String {
-    format!("{} {}", given.trim(), family.trim()).trim().to_owned()
-}
-
-/// Fields of a storage service contact record for the timeline: (aci, name, profile name, number, username,
-/// profile key). `None` for records without ACI and contacts hidden on the primary device.
-pub(crate) fn storage_contact(r: &ContactRecord) -> Option<(String, String, String, String, String, Option<[u8; 32]>)> {
-    if r.hidden {
-        return None;
-    }
-    let aci = crate::ids::aci_of(Some(&r.aci), Some(&r.aci_binary))?;
-    let nickname = r.nickname.as_ref().map(|n| full_name(&n.given, &n.family)).unwrap_or_default();
-    let system = full_name(&r.system_given_name, &r.system_family_name);
-    let name = [nickname, system, r.system_nickname.trim().to_owned()].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
-    let profile_name = full_name(&r.given_name, &r.family_name);
-    let key = <[u8; 32]>::try_from(r.profile_key.as_slice()).ok();
-    Some((aci, name, profile_name, r.e164.clone(), r.username.clone(), key))
-}
-
-async fn store_profile_key(core: &Core, aci: &str, key: [u8; 32]) {
-    let Ok(uuid) = Uuid::parse_str(aci) else { return };
-    let mut store = core.store.clone();
-    if let Err(e) = store.upsert_profile_key(&uuid, ProfileKey::create(key)).await {
-        warn!(error = %e, "cannot store profile key");
-    }
-}
-
-async fn apply_storage_contacts(core: &Rc<Core>, records: &[ContactRecord]) {
-    let me = core.db.borrow().self_aci().to_owned();
-    let mut fetch = Vec::new();
-    let mut changed_threads = Vec::new();
-    let (mut applied, mut with_name, mut with_profile_name) = (0usize, 0usize, 0usize);
-    for r in records {
-        let Some((aci, name, profile_name, number, username, key)) = storage_contact(r) else { continue };
-        if aci == me {
-            continue;
-        }
-        applied += 1;
-        with_name += usize::from(!name.is_empty());
-        with_profile_name += usize::from(!profile_name.is_empty());
-        if let Some(k) = key {
-            store_profile_key(core, &aci, k).await;
-            fetch.push(aci.clone());
-        }
-        let db = core.db.borrow();
-        if db.upsert_contact(&aci, &name, &profile_name, &number, &username).unwrap_or(false) {
-            if let Ok(Some(t)) = db.refresh_contact_thread_title(&aci) {
-                changed_threads.push(t);
-            }
-        }
-    }
-    info!(records = records.len(), applied, with_name, with_profile_name, "storage contacts applied");
-    for t in &changed_threads {
-        core.emit_thread(t);
-    }
-    core.emit.emit("contacts_changed", json!({}));
-    for aci in fetch {
-        crate::profile::schedule_profile_fetch(core, &aci);
+    if state != "failed" {
+        crate::storage::on_queue_empty(core);
+    } else if now - at >= STORAGE_RETRY_MS {
+        crate::storage::schedule(core, true);
     }
 }
 
@@ -278,32 +177,4 @@ pub async fn contacts_received(core: &Rc<Core>, complete: bool, contacts: Option
     }
     core.emit.emit("contacts_changed", json!({}));
     set(core, "contacts", "done", Some(contacts.len()), None);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use presage::libsignal_service::proto::contact_record::Name;
-
-    #[test]
-    fn storage_contact_fields() {
-        let aci = Uuid::new_v4();
-        let mut r = ContactRecord {
-            aci_binary: aci.as_bytes().to_vec(),
-            e164: "+4915112345678".into(),
-            given_name: "Gisela".into(),
-            family_name: "M".into(),
-            system_given_name: "Mama".into(),
-            profile_key: vec![7u8; 32],
-            ..Default::default()
-        };
-        let (a, name, profile, number, _, key) = storage_contact(&r).unwrap();
-        assert_eq!((a.as_str(), name.as_str(), profile.as_str(), number.as_str()), (aci.to_string().as_str(), "Mama", "Gisela M", "+4915112345678"));
-        assert_eq!(key, Some([7u8; 32]));
-        r.nickname = Some(Name { given: "Mutti".into(), family: String::new() });
-        assert_eq!(storage_contact(&r).unwrap().1, "Mutti");
-        r.hidden = true;
-        assert!(storage_contact(&r).is_none());
-        assert!(storage_contact(&ContactRecord::default()).is_none());
-    }
 }

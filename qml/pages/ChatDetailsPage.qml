@@ -188,7 +188,9 @@ FormCard.FormCardPage {
         FormCard.FormButtonDelegate {
             icon.name: "group"
             text: i18ncp("@action", "%1 member", "%1 members", members.memberCount)
-            description: members.pendingCount > 0 ? i18np("%1 invitation open", "%1 invitations open", members.pendingCount) : ""
+            description: [members.pendingCount > 0 ? i18np("%1 invitation open", "%1 invitations open", members.pendingCount) : "",
+                          members.requestingCount > 0 ? i18np("%1 request to join", "%1 requests to join", members.requestingCount) : ""]
+                         .filter(t => t.length > 0).join(" · ")
             onClicked: applicationWindow().openLayer("pages/GroupMembersPage.qml", { threadId: page.threadId })
         }
         FormCard.FormDelegateSeparator { visible: page.groupAdmin }

@@ -72,8 +72,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `link_secondary` | `device_name` | `provisioning_url {url}` (als QR anzeigen), dann `account_state`; `result` erst nach dem Koppeln oder mit Fehler `provisioning_expired` (Code serverseitig abgelaufen; erneut `link_secondary` für einen neuen Code), `linking_failed: …`, `cancelled`. Ein neuer `link_secondary` beendet einen laufenden (der antwortet `cancelled`, ohne den Zustand zu ändern). Danach fordert der Kern Kontakte, Blockliste und Einstellungen beim Hauptgerät an und liest den Storage Service (siehe Sync) |
 | `cancel_linking` | | beendet ein laufendes Koppeln (`account_state` `unregistered`); `data {cancelled}` (false: lief keins) |
 | `register_primary` | `phone` (E.164), `captcha` (optional), `transport` `sms`/`voice` | `registration {step, ...}`; Sitzung bleibt erhalten, `voice` danach in derselben Sitzung |
-| `confirm_code` | `code`, `pin` (optional, wird nicht verwendet) | `account_state`; bei Registrierungssperre `registration {step:"failed", message:"registration_lock"}` und Fehler `registration_lock` (nicht unterstützt) |
-| `set_pin` | `pin` | Signal-PIN (SVR) setzen; derzeit immer Fehler `not_supported: …` |
+| `confirm_code` | `code` | `account_state`; bei Registrierungssperre `registration {step:"failed", message:"registration_lock"}` und Fehler `registration_lock` (Wiederherstellen per Signal-PIN gibt es nicht, siehe Architektur) |
 | `logout` | | Konto lokal entfernen |
 | `devices` | | `result.data.devices [{id, name, created, last_seen, this_device}]` |
 | `unlink_device` | `device_id` | |
@@ -82,27 +81,31 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `send` | `thread`, `body`, `quote` `{author, ts}` (optional), `attachments` `[path` oder `{path, voice_note}]` (`voice_note:true` = Sprachnachricht), `local_id` | `message_new` sofort (Status `pending`), später `message_updated`; `result.data {message_id, ts}`; leert den Entwurf des Threads |
 | `react` | `thread`, `target_author`, `target_ts`, `emoji`, `remove` | `message_updated`; `data {message_id}` |
 | `edit` | `thread`, `target_ts`, `body` | `message_updated` (nur eigene, Signal-Grenze 24 h, sonst `edit_window_expired`); `data {message_id}` |
-| `delete` | `thread`, `target_author`, `target_ts`, `scope` `me`/`everyone` | `message_updated` bzw. `message_removed`; `data {message_id}` |
+| `delete` | `thread`, `target_author`, `target_ts`, `scope` `me`/`everyone` | `message_updated` bzw. `message_removed`; `data {message_id}`; `me` geht als „für mich gelöscht“ auch an die eigenen Geräte (siehe Geteilter Zustand) |
 | `mark_read` | `thread`, `up_to_ts` | Lesebestätigungen senden, `thread_updated`, `unread_total`; `data {count}` |
 | `typing` | `thread`, `started` | nur wenn online; `data {sent}` |
 | `set_draft` | `thread`, `text` | |
-| `thread_delete` | `thread` | Verlauf lokal löschen, `thread_removed` |
-| `thread_archive` | `thread`, `archived` | |
-| `thread_mute` | `thread`, `until` (0 = aus, -1 = immer) | |
+| `thread_delete` | `thread` | Verlauf lokal löschen, `thread_removed`; auch an die eigenen Geräte |
+| `thread_archive` | `thread`, `archived` | `thread_updated`; Fehler `not_found` ohne diesen Chat; geht an die eigenen Geräte (Storage Service) |
+| `thread_mute` | `thread`, `until` (0 = aus, -1 = immer) | `thread_updated`, `unread_total`; sonst wie `thread_archive` |
 | `thread_set_expiry` | `thread`, `seconds` (0 = aus) | Verschwindende Nachrichten (siehe unten): Systemnachricht `expire_timer:<s>` (`outgoing:true`), `thread_updated` mit `expire_timer`; `data {thread, seconds}`. Einzelchat/Notiz sofort lokal, Versand über die Warteschlange; Gruppe direkt am Gruppenserver (online nötig, Fehler wie `group_update`) |
 | `group_create` | `title`, `members` `[aci]`, `avatar` (Pfad, optional) | `thread_updated`, `result.data.thread` |
 | `group_update` | `group`, `title`/`description`/`avatar` (je optional; `avatar:""` entfernt) | `group_updated`; `data {thread}` |
 | `group_add_members` | `group`, `members` `[aci]` | `data {thread, added, invited}` |
 | `group_remove_member` | `group`, `member` (Mitglied oder Einladung) | `data {thread}` |
 | `group_leave` | `group`, `new_admin` (ACI, optional) | `data {thread}`; als letzter Admin einer Gruppe mit weiteren Mitgliedern ohne `new_admin` Fehler `last_admin` |
+| `group_answer_request` | `group`, `member` (ACI), `approve` (bool) | Admin: Beitrittsanfrage (Einladungslink mit Freigabe) annehmen oder ablehnen; Abgelehnte bekommen die Änderung direkt; `data {thread}`; Fehler `not_found` (keine Anfrage) |
+| `group_link_info` | `link` (`https://signal.group/#…` oder `sgnl://signal.group/#…`) | was die Gruppe Link-Inhabern zeigt: `data {group, title, description, avatar, member_count, approval, state}`; `approval`: ein Admin muss zustimmen; `state` `none`/`requested` (unsere Anfrage wartet)/`member`; `avatar` ist der Pfad des Gruppenbilds (dieselbe Datei wie später im Chat). Fehler `invalid_link`, `link_inactive` (Link aus oder neu erzeugt, Gruppe weg oder wir wurden entfernt; der Server unterscheidet das nicht) |
+| `group_join` | `link` | beitreten (`data {thread, state:"member"}`, Systemnachricht `member_joined`, die Mitglieder bekommen die Änderung) oder bei Freigabe anfragen (`state:"requested"`: Platzhalter-Chat mit `requested:true`, `left:true` und Systemnachricht `join_requested`, siehe Beitrittsanfrage); schon Mitglied: sofort `member`. Fehler wie `group_link_info` |
+| `group_join_cancel` | `group` | eigene Anfrage zurückziehen: `data {thread, state:"cancelled"}` und `thread_removed`; hat ein Admin inzwischen zugestimmt, bleibt die Gruppe (`state:"member"`). Fehler `not_found` (keine offene Anfrage), `link_inactive` |
 | `profile_set` | `given_name`, `family_name`, `about`, `avatar` (Pfad, `""` entfernt, fehlt = unverändert) | `profile_updated`; `data` wie Abfrage `profile` |
 | `contact_lookup` | `phone` oder `username` | `result.data {aci, name}` oder Fehler `not_found` |
 | `attachment_download` | `message_id`, `index` | `message_updated`; `data {file}` oder `{already:true}` |
-| `block` | `aci` oder `group`, `blocked` | `thread_updated`, `contacts_changed`; `data {blocked, synced}` (`synced`: Blocklisten-Sync an die eigenen Geräte liegt in der Warteschlange) |
+| `block` | `aci` oder `group`, `blocked` | `thread_updated`, `contacts_changed`; `data {blocked, synced}` (`synced`: Blocklisten-Sync an die eigenen Geräte liegt in der Warteschlange); außerdem in den Storage Service |
 | `verify_identity` | `aci`, `verified` | `data {safety_number, verified}` |
 | `submit_captcha` | `captcha` (Token aus `signalcaptcha://…`, Präfix wird entfernt), `token` (aus `captcha_required`, optional = der offene) | löst die Server-Prüfung, danach sendet die Warteschlange weiter; Fehler `no_challenge`, `captcha rejected: …` |
 | `set_options` | `read_receipts`, `typing_indicators`, `link_previews` (je bool), `auto_download_max_bytes` (Zahl, 0 = aus), je optional, fehlt = unverändert | `data` wie Abfrage `options`; bei Änderung Ereignis `options`; auf dem Hauptgerät Sync der Schalter an gekoppelte Geräte |
-| `request_sync` | `what` `contacts`/`blocked`/`config`/`groups` | fordert beim Hauptgerät erneut an (`contacts` liest zusätzlich den Storage Service) bzw. liest den Storage Service (`groups`); Ereignisse `sync`; nur auf gekoppelten Geräten (sonst `not_supported`) |
+| `request_sync` | `what` `contacts`/`blocked`/`config`/`groups` | fordert beim Hauptgerät erneut an (`contacts` liest zusätzlich den Storage Service) bzw. gleicht den Storage Service ab (`groups`); Ereignisse `sync`; nur auf gekoppelten Geräten (sonst `not_supported`) |
 | `demo` | `action`, `thread`, ... | nur im Demo-Modus (sonst `unknown_command`), siehe Demo-Modus |
 | `network` | `metered` (bool) | Laufzeitzustand, nicht gespeichert: bei Volumentarif lädt der Kern nur noch Sprachnachrichten automatisch; `data {metered}` |
 
@@ -111,7 +114,7 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 `rate_limited`, `rejected`, `invalid_phone`, `no_identity`, `not_supported`, `edit_window_expired`,
 `no_registration_session`, `wrong_code`, `registration_lock`, `session_expired`, `unknown group: …`,
 `invalid group: …`, `invalid thread id: …`, `message not found`, `empty message`, `missing seconds`,
-`invalid seconds: …`, `provisioning_expired`, `linking_failed: …`, `cancelled`. Andere Fehler sind freier Text.
+`invalid seconds: …`, `provisioning_expired`, `linking_failed: …`, `cancelled`, `invalid_link`, `link_inactive`. Andere Fehler sind freier Text.
 Fehler von `sigmo_core_start` siehe Brücke.
 
 ## Demo-Modus
@@ -143,9 +146,13 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 - Beispieldaten (feste ACIs, Nummern `+49151000001xx`, eigene Nummer `+4915100000000`, Name Alex Berger):
   Einzelchats mit Bildern, Sprachnachrichten (WAV, mit `duration_ms`), Sticker, Zitat, Reaktionen, bearbeiteter
   und gelöschter Nachricht, PDF (`remote`), verschwindenden Nachrichten, `identity_changed`; Gruppen mit Admins,
-  offener Einladung, Einladungslink, Beschreibung, Bild; ungelesene, stumme, archivierte Chats, Entwurf, Notiz an
+  offener Einladung, Einladungslink, Beschreibung, Bild; ungelesene, stumme, archivierte Chats (Zustand aus dem
+  Storage Service der Attrappe, wie bei einem gekoppelten Gerät), Entwurf, Notiz an
   mich; Kontakt nur mit Nummer, nur mit Benutzername, nur mit ACI, blockiert, verifiziert; Gruppenmitglied ohne
   Einzelchat mit Bild und Nummer (Clara Wagner); drei Geräte.
+- Einladungslinks zu Gruppen, in denen das Demo-Konto nicht ist: Emma schickt den Link zu „Lauftreff Nord“
+  (offen, Beitritt sofort), Finn den zu „Repair-Café Helfer“ (mit Freigabe; der Admin stimmt einer Anfrage etwa
+  4 s später zu, die Antwort kommt bei Verbindung).
 - Befehl `demo` (Gegenseite spielen; braucht ein Konto, Wirkung wie eingehende Nachrichten erst bei Verbindung):
 
 | action | Felder | Wirkung |
@@ -154,9 +161,10 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `typing` | `thread`, `started` (Vorgabe true) | Tippanzeige |
 | `call` | `thread`, `video` | eingehender Anruf (`call_incoming`) |
 | `send_captcha` | | der Dienst verlangt vor dem nächsten Senden eine Prüfung (`captcha_required`); `submit_captcha` mit beliebigem `captcha` löst sie |
+| `phone_state` | `thread`, `muted_until`, `archived` (je optional) | das Telefon schaltet den Chat stumm bzw. archiviert ihn: neuer Eintrag im Storage Service der Attrappe, `FetchLatest` an dieses Gerät; Fehler, wenn das Telefon keinen Eintrag für den Chat hat |
 
-- Ein Neustart mit demselben Ordner behält die Datenbank; Gruppenänderungen der vorigen Sitzung kennt die
-  Attrappe dann nicht mehr.
+- Ein Neustart mit demselben Ordner behält die Datenbank; Gruppenänderungen und Storage-Service-Einträge der
+  vorigen Sitzung kennt die Attrappe dann nicht mehr (sie beginnt wieder mit den Beispieldaten).
 
 ## Ereignisse (`EventSink::deliver`)
 
@@ -176,7 +184,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `thread_removed` | `thread` |
 | `typing` | `thread`, `author`, `started` |
 | `unread_total` | `count` - Summe `unread` aller nicht stummgeschalteten Threads (archivierte zählen mit); kommt auch einmal beim Start |
-| `notify` | `thread`, `message_id`, `title` (Chatname), `body` (Text, sonst MIME-Typ des ersten Anhangs), `sender_name` (Autor), `avatar` - nur für neue, nicht stumme, ungelesene Nachrichten (`kind:"text"`) von anderen, nicht für eigene oder Systemnachrichten |
+| `notify` | `thread`, `message_id`, `title` (Chatname), `body` (Text, sonst MIME-Typ des ersten Anhangs), `sender_name` (Autor), `avatar` - nur für neue, nicht stumme, ungelesene Nachrichten (`kind:"text"`) von anderen, nicht für eigene oder Systemnachrichten; auf einem neu gekoppelten Gerät erst nach dem ersten Lesen des Storage Service |
 | `notify_clear` | `thread` - auf anderem Gerät gelesen |
 | `profile_updated` | `profile` |
 | `group_updated` | `thread` (Thread-ID als Zeichenkette, kein Objekt; Objekt per Abfrage `thread`) |
@@ -228,7 +236,7 @@ Was die eigenen Geräte und der Storage Service übergeben haben, je Bereich (`w
 | what | Bedeutung |
 |---|---|
 | `contacts` | Kontakt-Sync des Hauptgeräts (Namen aus dessen Adressbuch, Nummern). `done` mit `count`; `failed` mit `error` (`download_failed`) |
-| `groups` | Storage Service: Gruppen und Kontaktdatensätze (Namen, Nummern, Profilschlüssel). `running` während des Lesens, `done` mit `count` (Gruppen) |
+| `groups` | Storage Service: Gruppen, Kontaktdatensätze (Namen, Nummern, Profilschlüssel) und Chat-Zustand (siehe Geteilter Zustand). `running` während des ersten Lesens und nach `request_sync`, `done` mit `count` (Gruppen); spätere Abgleiche im Hintergrund melden nur einen Fehler, solange noch nie gelesen wurde |
 | `blocked` | Blocklisten-Sync des Hauptgeräts |
 | `config` | Einstellungs-Sync des Hauptgeräts (siehe Optionen) |
 | `queue` | Abholen der Server-Warteschlange der aktuellen Verbindung: `running` mit `count` (bisher verarbeitet, höchstens einmal je Sekunde), `done` mit `count` bei `queue_empty` |
@@ -242,6 +250,35 @@ Was die eigenen Geräte und der Storage Service übergeben haben, je Bereich (`w
   Koppeln.
 - Kontakte entstehen aus dem Kontakt-Sync, dem Storage Service, Profilabrufen (Absender, Gruppenmitglieder) und
   `contact_lookup`. Profile werden in einer gedrosselten Warteschlange geholt; Änderungen melden `contacts_changed`.
+
+### Geteilter Zustand
+
+Was ein Gerät des Kontos an Chats ändert, übernehmen die anderen; gleich ob die Änderung hier (Befehl) oder auf
+einem anderen Gerät entstand, sie kommt mit denselben Ereignissen in der Oberfläche an.
+
+| Zustand | Weg | Ereignisse |
+|---|---|---|
+| stumm, archiviert (Notiz an mich: nur archiviert), blockiert | Storage Service (Kontakt-, Gruppen-, Kontodatensatz); blockiert zusätzlich Blocklisten-Sync | `thread_updated`, `unread_total` (stumm), `contacts_changed` (blockierte Person) |
+| für mich gelöschte Nachrichten, gelöschte Chats | Sync-Nachricht `DeleteForMe` | `message_removed`, `thread_updated`, `thread_removed`, `unread_total` |
+| Antwort auf eine Nachrichtenanfrage (blockieren, löschen) | Sync-Nachricht `MessageRequestResponse` (nur empfangen) | wie oben |
+
+- Storage Service (nur gekoppelte Geräte): Der Kern spiegelt die Datensätze, die er liest, und gleicht beim Koppeln,
+  nach `FetchLatest` eines anderen Geräts, bei `request_sync groups`, nach eigenen Änderungen (1,5 s gesammelt) und
+  sonst höchstens alle 6 h bei `queue_empty` ab. Gelesen wird nur, was sich seit der gespiegelten Version geändert
+  hat. Eigene Änderungen schreibt er in die vorhandenen Datensätze der Chats; Felder und Datensätze, die Sigmo nicht
+  kennt, bleiben unverändert. Hat ein anderes Gerät inzwischen geschrieben, liest er dessen Änderungen und schreibt
+  erneut; danach bekommen die anderen Geräte `FetchLatest`. Eine eigene, noch nicht geschriebene Änderung wird von
+  Änderungen anderer Geräte nicht überschrieben (je Chat und Feld). Für einen Chat ohne Datensatz (legt nur das
+  Hauptgerät an) bleibt die Änderung lokal und wird geschrieben, sobald es einen gibt.
+- Ein Chat, der erst später entsteht (erste Nachricht), beginnt mit dem Zustand seines Datensatzes.
+- Ein neu gekoppeltes Gerät meldet `notify` erst, wenn der Storage Service einmal gelesen ist (oder das Lesen
+  fehlschlug); vorher eingehende Nachrichten werden gespeichert und gezählt, aber nicht gemeldet. So melden sich
+  stumme Chats auch direkt nach dem Koppeln nicht.
+- Eine Nachricht eines anderen holt einen Chat aus dem Archiv, außer er ist stumm und das Konto hält stumme Chats
+  archiviert (Einstellung des Hauptgeräts im Storage Service).
+- Gelöschte Chats: An die anderen Geräte gehen die neuesten Nachrichten des Chats; ein anderes Gerät löscht bis zur
+  neuesten davon, die es kennt. Kommt eine solche Löschung hier an und kennt Sigmo keine der Nachrichten, bleibt der
+  Chat, außer er hat nur lokale Einträge (Systemnachrichten).
 
 ### Optionen
 
@@ -268,11 +305,27 @@ anderen Gerät). Der Kern erzeugt derzeit:
 | `group_update` | Gruppe geändert (Titel, Mitglieder, Rechte, Bild ...) |
 | `expire_timer:<sekunden>` | Zeit für verschwindende Nachrichten gesetzt, `0` = aus |
 | `identity_changed` | Sicherheitsschlüssel des Kontakts hat sich geändert (`author` = Kontakt; Sicherheitsnummer neu prüfen) |
+| `member_joined` | wir sind über den Einladungslink beigetreten (`outgoing:true`) |
+| `join_requested` | wir haben über den Einladungslink um Aufnahme gebeten (`outgoing:true`) |
+| `join_request_approved` | ein Admin (`author`) hat unsere Anfrage angenommen |
+| `join_request_declined` | ein Admin (`author`) hat unsere Anfrage abgelehnt; mit `outgoing:true` haben wir sie auf einem anderen Gerät zurückgezogen |
 
 Systemnachrichten zählen nicht als ungelesen, lösen kein `notify` aus und werden nicht zu `thread.last_snippet`.
 Eigene Änderungen (Gruppenänderungen, Timer, auch von einem anderen eigenen Gerät) haben `author` = eigene ACI und
 `outgoing:true`. Eine Gruppenänderung, die nur den Timer betrifft, erscheint als `expire_timer:<s>`, sonst als
 `group_update`. Der Eintrag von `thread_set_expiry` im Einzelchat hat einen Sendestatus (`pending` -> `sent`/`failed`).
+
+### Einladungslinks
+
+Ein Einladungslink (`https://signal.group/#…`; die Seite signal.group leitet im Browser auf `sgnl://signal.group/#…`
+weiter) trägt Master-Key und Link-Passwort der Gruppe. `group_link_info` zeigt die Gruppe, `group_join` tritt bei
+oder fragt an. Eine Anfrage wartet als Platzhalter-Chat (`requested:true`, `left:true`, Titel, Bild und
+Mitgliederzahl aus dem Link, kein Schreiben). Die Antwort des Admins kommt als Gruppennachricht: Zustimmung macht
+den Gruppenzustand lesbar (Chat wird normale Gruppe, `requested:false`, Systemnachricht `join_request_approved`),
+Ablehnung entfernt die Anfrage (`requested:false`, bleibt `left:true`, Systemnachricht `join_request_declined`).
+Admins sehen Anfragen in der Abfrage `group` (`requesting`), sobald der Kern den Gruppenzustand neu geladen hat
+(mit der nächsten Gruppennachricht; Anfragende senden selbst nichts an die Gruppe), und beantworten sie mit
+`group_answer_request`. Links verwalten (an/aus, neu erzeugen, Freigabe ein/aus) kann Sigmo noch nicht.
 
 ### Verschwindende Nachrichten
 
@@ -303,7 +356,7 @@ Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs 
 | `storage` | | `{db_bytes, attachments_bytes, avatars_bytes}` - Platzbedarf im Datenordner (beide Datenbanken samt WAL, Anhänge, Profilbilder) |
 | `contacts` | `filter` (optional) | `[{aci, name, number, username, avatar, blocked, about, about_emoji}]`, nach `name` sortiert (`name` wie `thread.title`; Kontakte ohne Namen, Nummer und Benutzernamen fehlen; `about`/`about_emoji`: Info aus dem Profil, leer wenn unbekannt) |
 | `profile` | | `{given_name, family_name, about, avatar, number, username}` |
-| `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [{aci, name}], invite_link, i_am_admin}` oder `null` |
+| `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [{aci, name}], requesting [{aci, name}], invite_link, i_am_admin}` oder `null`; `requesting`: Beitrittsanfragen über den Einladungslink, die auf einen Admin warten |
 | `identity` | `aci` | `{safety_number, verified}` |
 
 `search`: findet `text` (vorn/hinten getrimmt) als Teilzeichenkette, ohne Rücksicht auf Groß-/Kleinschreibung
@@ -319,7 +372,7 @@ thread = {
   "id": "c:…", "kind": "contact|group|self", "title": "…", "avatar": "/pfad|''",
   "last_ts": 0, "last_snippet": "…", "last_author": "…", "last_author_aci": "<aci>|''", "unread": 0,
   "muted_until": 0, "archived": false, "draft": "", "typing": [], "blocked": false,
-  "left": false, "member_count": 0, "expire_timer": 0
+  "left": false, "member_count": 0, "expire_timer": 0, "requested": false
 }
 message = {
   "id": 1, "thread": "c:…", "author": "<aci>", "author_name": "…", "outgoing": true,
@@ -345,6 +398,8 @@ message = {
 - `message.author_name`: Anzeigename wie oben, leer bei eigenen Nachrichten. `status` ist bei eingehenden immer
   `received`.
 - `thread.expire_timer`: Sekunden für verschwindende Nachrichten, 0 = aus (siehe oben).
+- `thread.requested`: wir haben über den Einladungslink um Aufnahme gebeten, ein Admin hat noch nicht geantwortet
+  (siehe Einladungslinks).
 - Anhänge: `caption` ist die Bildunterschrift, `sticker:true` markiert einen Sticker (immer der letzte Eintrag).
   `voice_note:true` markiert eine Sprachnachricht (Signal-Flag `VOICE_MESSAGE`). `duration_ms` (Spieldauer) gibt es
   nur für Audio, dessen Datei vorliegt und dessen Format der Kern lesen kann (AAC/ADTS, MP4/M4A, Ogg Opus/Vorbis);

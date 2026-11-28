@@ -65,8 +65,8 @@ libsqlite3-sys = { path = "third_party/libsqlite3-sys" }
 # keeps its timer fields; `receive_messages_until` acknowledges an envelope only after it was processed and stops
 # between items (src/manager/pipe.rs); profile keys of incoming messages are stored at once instead of a
 # background profile fetch that replaced contacts; no copy of messages in the store; `FetchLatest` and the
-# storage service (`sync_storage_service`, groups and contact records) are left to the client; contact syncs are
-# handed out (`Received::Contacts.contacts`); debug logs without message content; `groups_manager` is public and
+# storage service (reading and writing) are left to the client; contact syncs are handed out
+# (`Received::Contacts.contacts`); debug logs without message content; `groups_manager` is public and
 # all groups managers of an account share one credentials cache (`SharedCredentialsCache`). The patch also applies to
 # presage-store-sqlite, which depends on presage by path inside the same repository.
 [patch."https://github.com/whisperfish/presage"]

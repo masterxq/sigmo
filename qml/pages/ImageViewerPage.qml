@@ -10,16 +10,21 @@ Kirigami.Page {
     id: page
 
     property string source
+    // View-once media: no "Open with…"; the chat marks it as seen once the page closes.
+    property bool viewOnce: false
     readonly property bool localFile: !source.startsWith("image:")
 
-    title: i18nc("@title", "Image")
+    signal closed()
+    Component.onDestruction: closed()
+
+    title: viewOnce ? i18nc("@title", "View-once photo") : i18nc("@title", "Image")
     padding: 0
     Kirigami.Theme.colorSet: Kirigami.Theme.Complementary
     Kirigami.Theme.inherit: false
 
     actions: [
         Kirigami.Action {
-            visible: page.localFile
+            visible: page.localFile && !page.viewOnce
             icon.name: "document-open"
             text: i18nc("@action:button", "Open with…")
             onTriggered: Qt.openUrlExternally(Sigmo.fileUrl(page.source))

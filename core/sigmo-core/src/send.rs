@@ -13,8 +13,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use presage::libsignal_service::content::ContentBody;
 use presage::libsignal_service::prelude::MessageSenderError;
 use presage::libsignal_service::proto::{
-    data_message, receipt_message, sync_message, typing_message, AttachmentPointer, DataMessage, EditMessage,
-    GroupContextV2, ReceiptMessage, SyncMessage, TypingMessage,
+    body_range, data_message, receipt_message, sync_message, typing_message, AttachmentPointer, BodyRange,
+    DataMessage, EditMessage, GroupContextV2, ReceiptMessage, SyncMessage, TypingMessage,
 };
 use presage::libsignal_service::protocol::{Aci, ServiceId};
 use presage::libsignal_service::sender::AttachmentSpec;
@@ -108,11 +108,77 @@ fn ensure_own_thread(core: &Core, thread: &str, tref: &ThreadRef) -> Result<()> 
     Ok(())
 }
 
+/// Turns the mentions of an outgoing text (`[{start, length, aci}]`: UTF-16 offsets of the visible `@Name` in
+/// `body`) into Signal's form: each mention becomes U+FFFC with a range of length 1. Returns body and ranges.
+pub(crate) fn mentions_to_wire(body: &str, mentions: &Value) -> Result<(String, Vec<Value>)> {
+    let text: Vec<u16> = body.encode_utf16().collect();
+    let mut list = Vec::new();
+    for m in mentions.as_array().into_iter().flatten() {
+        let (Some(start), Some(len), Some(aci)) = (m["start"].as_u64(), m["length"].as_u64(), m["aci"].as_str()) else {
+            bail!("invalid mention");
+        };
+        list.push((start as usize, len as usize, ids::parse_aci(aci)?.to_string()));
+    }
+    list.sort_by_key(|m| m.0);
+    let (mut out, mut ranges, mut pos) = (Vec::with_capacity(text.len()), Vec::new(), 0);
+    for (start, len, aci) in list {
+        if start < pos || len == 0 || start + len > text.len() {
+            bail!("invalid mention");
+        }
+        out.extend_from_slice(&text[pos..start]);
+        ranges.push(json!({"start": out.len(), "length": 1, "aci": aci}));
+        out.push(0xFFFC);
+        pos = start + len;
+    }
+    out.extend_from_slice(&text[pos..]);
+    Ok((String::from_utf16(&out)?, ranges))
+}
+
+/// Stored body ranges as protobuf (mentions with the ACI as text, which every client reads).
+fn body_ranges(ranges: &Value) -> Vec<BodyRange> {
+    use body_range::{AssociatedValue, Style};
+    ranges
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let value = match (r["aci"].as_str(), r["style"].as_str()) {
+                (Some(aci), _) => AssociatedValue::MentionAci(aci.to_owned()),
+                (None, Some(style)) => AssociatedValue::Style(
+                    match style {
+                        "bold" => Style::Bold,
+                        "italic" => Style::Italic,
+                        "spoiler" => Style::Spoiler,
+                        "strikethrough" => Style::Strikethrough,
+                        "monospace" => Style::Monospace,
+                        _ => return None,
+                    }
+                    .into(),
+                ),
+                _ => return None,
+            };
+            Some(BodyRange {
+                start: u32::try_from(r["start"].as_u64()?).ok(),
+                length: u32::try_from(r["length"].as_u64()?).ok(),
+                associated_value: Some(value),
+            })
+        })
+        .collect()
+}
+
 pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     core.require_registered()?;
     let (thread, tref) = thread_arg(cmd)?;
-    let body = s(cmd, "body").to_owned();
-    let files = outgoing_files(&cmd["attachments"]);
+    let (body, ranges) = mentions_to_wire(s(cmd, "body"), &cmd["mentions"])?;
+    let mut files = outgoing_files(&cmd["attachments"]);
+    let sticker = match cmd["sticker"].is_object() {
+        true => Some(crate::stickers::outgoing(core, &cmd["sticker"]).await?),
+        false => None,
+    };
+    if let Some(st) = &sticker {
+        // A sticker is a message of its own: its picture travels as the sticker's attachment.
+        files = vec![OutgoingFile { path: st.file.clone(), voice_note: false }];
+    }
     if body.trim().is_empty() && files.is_empty() {
         bail!("empty message");
     }
@@ -129,20 +195,20 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
                 a["duration_ms"] = json!(ms);
             }
         }
+        if let Some(st) = &sticker {
+            a["sticker"] = json!(true);
+            a["emoji"] = json!(st.emoji);
+            a["pack_id"] = json!(st.pack_id);
+            a["sticker_id"] = json!(st.id);
+        }
         attachments.push(a);
     }
-    let quote = match (cmd["quote"]["author"].as_str(), cmd["quote"]["ts"].as_i64()) {
+    let (quote, quote_ranges) = match (cmd["quote"]["author"].as_str(), cmd["quote"]["ts"].as_i64()) {
         (Some(a), Some(t)) => {
-            let qbody = {
-                let db = core.db.borrow();
-                db.find_message(a, t)?
-                    .and_then(|(id, _)| db.message_json(id).ok().flatten())
-                    .and_then(|m| m["body"].as_str().map(str::to_owned))
-                    .unwrap_or_default()
-            };
-            Some((a.to_owned(), t, qbody))
+            let (qbody, qranges) = core.db.borrow().message_text(a, t)?.unwrap_or_default();
+            (Some((a.to_owned(), t, qbody)), qranges)
         }
-        _ => None,
+        _ => (None, Vec::new()),
     };
     let ts = own_timestamp(core);
     let expires_in = core.db.borrow().expire_timer(&thread).map(|(t, _)| t).unwrap_or(0);
@@ -159,6 +225,8 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
             body: body.clone(),
             kind: "text".into(),
             quote: quote.clone(),
+            quote_ranges: quote_ranges.clone(),
+            ranges: ranges.clone(),
             attachments,
             expires_in,
             read: true,
@@ -173,8 +241,10 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let payload = json!({
         "ts": ts,
         "body": body,
-        "quote": quote.map(|(a, t, b)| json!({"author": a, "ts": t, "body": b})),
+        "ranges": ranges,
+        "quote": quote.map(|(a, t, b)| json!({"author": a, "ts": t, "body": b, "ranges": quote_ranges})),
         "attachments": files.iter().map(|f| json!({"path": f.path, "voice_note": f.voice_note})).collect::<Vec<_>>(),
+        "sticker": sticker.map(|st| json!({"pack_id": st.pack_id, "pack_key": st.pack_key, "id": st.id, "emoji": st.emoji})),
         "expires_in": expires_in,
     });
     queue(core, "message", &thread, payload, Some(id))?;
@@ -218,7 +288,7 @@ pub async fn edit(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     core.require_registered()?;
     let (thread, _) = thread_arg(cmd)?;
     let target_ts = cmd["target_ts"].as_i64().ok_or_else(|| anyhow!("missing target_ts"))?;
-    let body = s(cmd, "body").to_owned();
+    let (body, ranges) = mentions_to_wire(s(cmd, "body"), &cmd["mentions"])?;
     if body.trim().is_empty() {
         bail!("empty message");
     }
@@ -229,9 +299,9 @@ pub async fn edit(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let id = {
         let db = core.db.borrow();
         let me = db.self_aci().to_owned();
-        db.apply_edit(&me, target_ts, &body, ts)?.ok_or_else(|| anyhow!("message not found"))?
+        db.apply_edit(&me, target_ts, &body, &ranges, ts)?.ok_or_else(|| anyhow!("message not found"))?
     };
-    queue(core, "edit", &thread, json!({"ts": ts, "target_ts": target_ts, "body": body}), Some(id))?;
+    queue(core, "edit", &thread, json!({"ts": ts, "target_ts": target_ts, "body": body, "ranges": ranges}), Some(id))?;
     core.emit_message(id, false);
     core.emit_thread(&thread);
     Ok(json!({"message_id": id}))
@@ -256,8 +326,8 @@ pub async fn delete(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         queue(core, "delete", &thread, json!({"ts": own_timestamp(core), "target_ts": target_ts}), None)?;
         core.emit_message(id, false);
     } else {
-        core.db.borrow().delete_local(id)?;
-        core.emit.emit("message_removed", json!({"thread": thread, "id": id}));
+        crate::deletes::delete_messages(core, &thread, &[(target_author, target_ts)], crate::chat_state::Origin::Local)?;
+        return Ok(json!({"message_id": id}));
     }
     core.emit_thread(&thread);
     core.emit_unread_total();
@@ -346,27 +416,125 @@ pub fn set_draft(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 
 pub fn thread_delete(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (thread, _) = thread_arg(cmd)?;
-    core.db.borrow().delete_thread(&thread)?;
-    core.emit.emit("thread_removed", json!({"thread": thread}));
-    core.emit_unread_total();
+    crate::deletes::delete_thread(core, &thread, crate::chat_state::Origin::Local)?;
     Ok(json!({}))
 }
 
 pub fn thread_archive(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (thread, _) = thread_arg(cmd)?;
     let archived = cmd["archived"].as_bool().unwrap_or(true);
-    core.db.borrow().set_thread_field(&thread, ThreadField::Archived, i64::from(archived).into())?;
-    core.emit_thread(&thread);
+    let change = crate::chat_state::Change { archived: Some(archived), ..Default::default() };
+    crate::chat_state::apply(core, &thread, change, crate::chat_state::Origin::Local)?;
     Ok(json!({}))
 }
 
 pub fn thread_mute(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let (thread, _) = thread_arg(cmd)?;
     let until = cmd["until"].as_i64().unwrap_or(0);
-    core.db.borrow().set_thread_field(&thread, ThreadField::Muted, until.into())?;
-    core.emit_thread(&thread);
-    core.emit_unread_total();
+    let change = crate::chat_state::Change { muted_until: Some(until), ..Default::default() };
+    crate::chat_state::apply(core, &thread, change, crate::chat_state::Origin::Local)?;
     Ok(json!({}))
+}
+
+// ------------------------------------------------------------------------------------------------------- polls
+
+/// Polls need clients that know them.
+const POLL_PROTOCOL_VERSION: u32 = 8;
+
+/// `poll_create {thread, question, options, multiple}`: a poll as a message of its own.
+pub async fn poll_create(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    core.require_registered()?;
+    let (thread, tref) = thread_arg(cmd)?;
+    let question = s(cmd, "question").trim().to_owned();
+    let options: Vec<String> = cmd["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.as_str().map(str::trim).filter(|o| !o.is_empty()).map(str::to_owned))
+        .collect();
+    if question.is_empty() || options.len() < 2 {
+        bail!("invalid poll: a question and at least two options");
+    }
+    let multiple = cmd["multiple"].as_bool().unwrap_or(false);
+    ensure_own_thread(core, &thread, &tref)?;
+    let ts = own_timestamp(core);
+    let poll = json!({"question": question, "multiple": multiple, "options": options});
+    let id = {
+        let db = core.db.borrow();
+        db.insert_message(&NewMessage {
+            thread: thread.clone(),
+            author: db.self_aci().to_owned(),
+            outgoing: true,
+            ts,
+            status: "pending".into(),
+            body: question,
+            kind: "text".into(),
+            read: true,
+            extra: json!({"poll": poll}),
+            ..Default::default()
+        })?
+        .ok_or_else(|| anyhow!("duplicate timestamp"))?
+    };
+    queue(core, "poll", &thread, json!({"ts": ts, "poll": poll}), Some(id))?;
+    core.emit_message(id, true);
+    core.emit_thread(&thread);
+    Ok(json!({"message_id": id, "ts": ts}))
+}
+
+/// `poll_vote {thread, target_author, target_ts, options}`: our vote (replaces the previous one; `[]` withdraws it).
+pub async fn poll_vote(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    core.require_registered()?;
+    let (thread, _) = thread_arg(cmd)?;
+    let target_author = ids::parse_aci(s(cmd, "target_author"))?.to_string();
+    let target_ts = cmd["target_ts"].as_i64().ok_or_else(|| anyhow!("missing target_ts"))?;
+    let options: Vec<u32> =
+        cmd["options"].as_array().into_iter().flatten().filter_map(|o| o.as_u64()?.try_into().ok()).collect();
+    let (id, count) = {
+        let db = core.db.borrow();
+        let me = db.self_aci().to_owned();
+        let (id, _) = db.find_message(&target_author, target_ts)?.ok_or_else(|| anyhow!("message not found"))?;
+        let count = db.poll_vote_count(id, &me)? + 1;
+        db.apply_poll_vote(&target_author, target_ts, &me, &options, count)?
+            .ok_or_else(|| anyhow!("poll_ended"))?;
+        (id, count)
+    };
+    let payload = json!({"ts": own_timestamp(core), "target_author": target_author, "target_ts": target_ts,
+        "options": options, "count": count});
+    queue(core, "poll_vote", &thread, payload, None)?;
+    core.emit_message(id, false);
+    Ok(json!({"message_id": id}))
+}
+
+/// `poll_end {thread, target_ts}`: ends one of our polls.
+pub async fn poll_end(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    core.require_registered()?;
+    let (thread, _) = thread_arg(cmd)?;
+    let target_ts = cmd["target_ts"].as_i64().ok_or_else(|| anyhow!("missing target_ts"))?;
+    let me = core.db.borrow().self_aci().to_owned();
+    let (id, question) = core.db.borrow().end_poll(&me, target_ts)?.ok_or_else(|| anyhow!("message not found"))?;
+    let ts = own_timestamp(core);
+    queue(core, "poll_terminate", &thread, json!({"ts": ts, "target_ts": target_ts}), None)?;
+    core.emit_message(id, false);
+    let question: String = question.chars().filter(|c| *c != '\n').take(100).collect();
+    crate::receive::system_entry(core, &thread, &me, true, ts, 0, &format!("poll_ended:{question}"));
+    Ok(json!({"message_id": id}))
+}
+
+/// `view_once_open {message_id}`: view-once media was looked at. Its files go away; our other devices and (with
+/// read receipts) the sender learn about it.
+pub async fn view_once_open(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    let id = cmd["message_id"].as_i64().ok_or_else(|| anyhow!("missing message_id"))?;
+    let m = core.db.borrow().message_json(id)?.ok_or_else(|| anyhow!("message not found"))?;
+    let (author, ts) = (m["author"].as_str().unwrap_or_default().to_owned(), m["ts"].as_i64().unwrap_or(0));
+    if m["outgoing"].as_bool() == Some(true) || !m["view_once"].is_object() {
+        bail!("not view-once media");
+    }
+    if crate::receive::view_once_viewed(core, &author, ts)?.is_some() && core.registered() {
+        let receipt = crate::options::current(core).read_receipts;
+        let thread = m["thread"].as_str().unwrap_or_default().to_owned();
+        queue(core, "view_once_open", &thread, json!({"author": author, "ts": ts, "receipt": receipt}), None)?;
+    }
+    Ok(json!({"message_id": id}))
 }
 
 // ------------------------------------------------------------------------------------------------------ outbox
@@ -575,7 +743,7 @@ pub(crate) fn on_send_error(core: &Core, item: &OutboxItem, e: &anyhow::Error) -
 /// Whether the item's `message_id` is the message it sends (its status follows the item), not a message it
 /// refers to (edits).
 fn carries_message(item: &OutboxItem) -> bool {
-    matches!(item.kind.as_str(), "message" | "expire_timer")
+    matches!(item.kind.as_str(), "message" | "expire_timer" | "poll")
 }
 
 fn mark_status(core: &Core, id: i64, status: &str) {
@@ -778,6 +946,7 @@ async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
             if !body.is_empty() {
                 dm.body = Some(body.to_owned());
             }
+            dm.body_ranges = body_ranges(&p["ranges"]);
             if let (Some(a), Some(t)) = (p["quote"]["author"].as_str(), p["quote"]["ts"].as_i64()) {
                 let aci = Uuid::parse_str(a)?;
                 dm.quote = Some(data_message::Quote {
@@ -785,11 +954,25 @@ async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
                     author_aci: Some(aci.to_string()),
                     author_aci_binary: Some(aci.as_bytes().to_vec()),
                     text: p["quote"]["body"].as_str().map(str::to_owned),
+                    body_ranges: body_ranges(&p["quote"]["ranges"]),
                     r#type: Some(data_message::quote::Type::Normal.into()),
                     ..Default::default()
                 });
             }
-            dm.attachments = item_attachments(core, item).await?;
+            let mut files = item_attachments(core, item).await?;
+            match p["sticker"].as_object() {
+                Some(st) => {
+                    let hex = |k: &str| hex::decode(st.get(k).and_then(Value::as_str).unwrap_or_default());
+                    dm.sticker = Some(data_message::Sticker {
+                        pack_id: Some(hex("pack_id")?),
+                        pack_key: Some(hex("pack_key")?),
+                        sticker_id: st.get("id").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok()),
+                        emoji: st.get("emoji").and_then(Value::as_str).map(str::to_owned).filter(|e| !e.is_empty()),
+                        data: files.pop(),
+                    });
+                }
+                None => dm.attachments = files,
+            }
             deliver(core, &item.thread, dm.into(), ts).await
         }
         "expire_timer" => {
@@ -814,6 +997,7 @@ async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
         "edit" => {
             let mut dm = data_message_base(core, &item.thread, ts)?;
             dm.body = p["body"].as_str().map(str::to_owned);
+            dm.body_ranges = body_ranges(&p["ranges"]);
             let em = EditMessage { target_sent_timestamp: p["target_ts"].as_i64().map(|t| t as u64), data_message: Some(dm) };
             deliver(core, &item.thread, ContentBody::EditMessage(em), ts).await
         }
@@ -822,6 +1006,36 @@ async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
             dm.delete = Some(data_message::Delete { target_sent_timestamp: p["target_ts"].as_i64().map(|t| t as u64) });
             deliver(core, &item.thread, dm.into(), ts).await
         }
+        "poll" => {
+            let mut dm = data_message_base(core, &item.thread, ts)?;
+            let poll = &p["poll"];
+            dm.poll_create = Some(data_message::PollCreate {
+                question: poll["question"].as_str().map(str::to_owned),
+                allow_multiple: Some(poll["multiple"].as_bool().unwrap_or(false)),
+                options: poll["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_owned)).collect(),
+            });
+            dm.required_protocol_version = Some(POLL_PROTOCOL_VERSION);
+            deliver(core, &item.thread, dm.into(), ts).await
+        }
+        "poll_vote" => {
+            let mut dm = data_message_base(core, &item.thread, ts)?;
+            let target = Uuid::parse_str(p["target_author"].as_str().unwrap_or_default())?;
+            dm.poll_vote = Some(data_message::PollVote {
+                target_author_aci_binary: Some(target.as_bytes().to_vec()),
+                target_sent_timestamp: p["target_ts"].as_u64(),
+                option_indexes: p["options"].as_array().into_iter().flatten().filter_map(|o| o.as_u64()?.try_into().ok()).collect(),
+                vote_count: p["count"].as_u64().and_then(|c| u32::try_from(c).ok()),
+            });
+            dm.required_protocol_version = Some(POLL_PROTOCOL_VERSION);
+            deliver(core, &item.thread, dm.into(), ts).await
+        }
+        "poll_terminate" => {
+            let mut dm = data_message_base(core, &item.thread, ts)?;
+            dm.poll_terminate = Some(data_message::PollTerminate { target_sent_timestamp: p["target_ts"].as_u64() });
+            dm.required_protocol_version = Some(POLL_PROTOCOL_VERSION);
+            deliver(core, &item.thread, dm.into(), ts).await
+        }
+        "view_once_open" => send_view_once_open(core, p).await,
         "read" => send_read(core, p).await,
         "sync" => {
             let message = SyncMessage::decode(unb64(p["proto"].as_str().unwrap_or_default())?.as_slice())
@@ -831,6 +1045,23 @@ async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
         "sync_request" => send_sync(core, sync_request(p["what"].as_str().unwrap_or_default())?).await,
         other => Err(anyhow!("permanent: unknown outbox kind {other}")),
     }
+}
+
+/// Opened view-once media: a viewed receipt to its sender (with read receipts on) and a sync message to our other
+/// devices, which then remove it as well.
+async fn send_view_once_open(core: &Rc<Core>, p: &Value) -> Result<()> {
+    let author = Uuid::parse_str(p["author"].as_str().unwrap_or_default()).map_err(|_| anyhow!("permanent: bad author"))?;
+    let ts = p["ts"].as_u64().unwrap_or(0);
+    if p["receipt"].as_bool() == Some(true) {
+        let receipt = ReceiptMessage { r#type: Some(receipt_message::Type::Viewed.into()), timestamp: vec![ts] };
+        core.net()?.send(ServiceId::Aci(Aci::from(author)), receipt, now_ms() as u64).await?;
+    }
+    let open = sync_message::ViewOnceOpen {
+        sender_aci: Some(author.to_string()),
+        sender_aci_binary: Some(author.as_bytes().to_vec()),
+        timestamp: Some(ts),
+    };
+    send_sync(core, SyncMessage { content: Some(sync_message::Content::ViewOnceOpen(open)), ..Default::default() }).await
 }
 
 /// Read receipts to the authors, and a read sync message to our other devices.

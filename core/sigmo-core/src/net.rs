@@ -11,7 +11,7 @@ use futures::future::LocalBoxFuture;
 use futures::stream::LocalBoxStream;
 use futures::StreamExt;
 use presage::libsignal_service::content::ContentBody;
-use presage::libsignal_service::groups_v2::GroupsManager;
+use presage::libsignal_service::groups_v2::{GroupInviteLink, GroupJoinInfo, GroupsManager};
 use presage::libsignal_service::profile_cipher::ProfileCipher;
 use presage::libsignal_service::profile_name::ProfileName;
 use presage::libsignal_service::proto::{self, group_change::Actions, AttachmentPointer, GroupContextV2};
@@ -19,9 +19,10 @@ use presage::libsignal_service::protocol::{Aci, ServiceId};
 use presage::libsignal_service::push_service::{PushService, ServiceError};
 use presage::libsignal_service::sender::AttachmentSpec;
 use presage::libsignal_service::zkgroup::profiles::{ExpiringProfileKeyCredential, ProfileKey};
+use presage::libsignal_service::zkgroup::groups::{GroupMasterKey, GroupSecretParams};
 use presage::libsignal_service::zkgroup::ServerPublicParams;
 use presage::libsignal_service::Profile;
-use presage::manager::{Registered, RegistrationType, SharedCredentialsCache, StorageSync};
+use presage::manager::{Registered, RegistrationType, SharedCredentialsCache};
 use presage::model::groups::Group;
 use presage::model::messages::Received;
 use presage::Manager;
@@ -30,7 +31,8 @@ use uuid::Uuid;
 
 use crate::demo;
 use crate::presage_ext;
-use crate::service::{self, AvatarWrite};
+use crate::service::{self, AvatarWrite, ManifestAnswer};
+use crate::storage::crypto::StorageKey;
 
 /// Connection to the service of the registered account. Clones share connections and state.
 #[derive(Clone)]
@@ -126,6 +128,14 @@ impl Net {
                 .map(|r| r.map_err(|e| anyhow!("attachment upload failed: {e}")))
                 .collect(),
             Net::Demo(d) => Ok(d.upload_attachments(specs)),
+        }
+    }
+
+    /// Downloads a sticker pack into the store and tells our other devices about it.
+    pub async fn install_sticker_pack(&mut self, id: &[u8], key: &[u8]) -> Result<()> {
+        match self {
+            Net::Signal(m) => m.install_sticker_pack(id, key).await.map_err(|e| anyhow!("sticker pack: {e}")),
+            Net::Demo(d) => d.install_sticker_pack(id, key).await,
         }
     }
 
@@ -262,12 +272,41 @@ impl Net {
         }
     }
 
-    /// Reads the storage service: unknown groups go into the store, contact records are returned.
-    pub async fn sync_storage_service(&self) -> Result<StorageSync> {
+    // ------------------------------------------------------------------------------------ storage service
+
+    /// The storage service of the account (authenticated once per call).
+    pub async fn storage(&self) -> Result<Storage> {
         match self {
-            Net::Signal(m) => m.sync_storage_service().await.map_err(|e| anyhow!("{e}")),
-            Net::Demo(d) => d.sync_storage_service().await,
+            Net::Signal(m) => {
+                let push = presage_ext::identified_push_service(m)?;
+                let auth = service::storage_auth(&push).await?;
+                Ok(Storage::Signal { push, auth })
+            }
+            Net::Demo(d) => Ok(Storage::Demo(d.clone())),
         }
+    }
+
+    /// Candidates for the storage service key, most likely first: derived from the account entropy pool (which a
+    /// key sync from the primary device updates), then from the master key received when linking.
+    pub async fn storage_keys(&self, store: &SqliteStore) -> Result<Vec<StorageKey>> {
+        use presage::store::StateStore;
+        if let Net::Demo(d) = self {
+            return Ok(vec![d.storage_key()]);
+        }
+        let mut keys = Vec::new();
+        if let Some(aep) = store.fetch_account_entropy_pool().await? {
+            keys.push(StorageKey::from_master_key(&aep.derive_svr_key()));
+        }
+        if let Some(mk) = store.fetch_master_key().await? {
+            let key = StorageKey::from_master_key(&mk.inner);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        if keys.is_empty() {
+            return Err(anyhow!("no master key for the storage service"));
+        }
+        Ok(keys)
     }
 
     // ------------------------------------------------------------------------------------------- groups
@@ -350,6 +389,38 @@ impl Groups {
         }
     }
 
+    /// What the holder of an invite link sees of a group before joining.
+    pub async fn join_info(&mut self, link: &GroupInviteLink) -> Result<GroupJoinInfo, ServiceError> {
+        match self {
+            Groups::Signal { gm, .. } => gm.group_join_info(&mut rand::rng(), link).await,
+            Groups::Demo(d) => d.group_join_info(link),
+        }
+    }
+
+    /// A change of a non-member through the invite link (joining, asking to join, withdrawing the request);
+    /// returns the server-signed change.
+    pub async fn modify_from_link(
+        &mut self,
+        link: &GroupInviteLink,
+        actions: Actions,
+    ) -> Result<proto::GroupChange, ServiceError> {
+        match self {
+            Groups::Signal { gm, .. } => gm.modify_group_from_invite_link(&mut rand::rng(), link, actions).await,
+            Groups::Demo(d) => d.modify_group_from_link(link, actions),
+        }
+    }
+
+    /// Downloads and decrypts a group avatar by its key (from the join info, before we are a member).
+    pub async fn avatar(&mut self, mk: &[u8; 32], key: &str) -> Result<Option<Vec<u8>>> {
+        match self {
+            Groups::Signal { gm, .. } => {
+                let params = GroupSecretParams::derive_from_master_key(GroupMasterKey::new(*mk));
+                Ok(gm.retrieve_avatar(key, params).await?)
+            }
+            Groups::Demo(d) => Ok(d.cdn_get(key).ok()),
+        }
+    }
+
     /// The current state of a group.
     pub async fn fetch(&mut self, mk: &[u8; 32]) -> Result<Group> {
         match self {
@@ -359,6 +430,38 @@ impl Groups {
                 Ok(presage::libsignal_service::groups_v2::decrypt_group(mk, encrypted)?.into())
             }
             Groups::Demo(d) => d.fetch_group(mk),
+        }
+    }
+}
+
+/// The storage service of the account: encrypted records shared by all devices, under a versioned manifest.
+pub enum Storage {
+    Signal { push: PushService, auth: presage::libsignal_service::push_service::HttpAuth },
+    Demo(Rc<demo::Server>),
+}
+
+impl Storage {
+    /// The encrypted manifest, or `Unchanged` when the server has version `known` (0: always the manifest).
+    pub async fn manifest(&self, known: u64) -> Result<ManifestAnswer> {
+        match self {
+            Storage::Signal { push, auth } => service::storage_manifest(push, auth, known).await,
+            Storage::Demo(d) => Ok(d.storage_manifest(known)),
+        }
+    }
+
+    /// Encrypted items by key; keys the server does not have are left out.
+    pub async fn read(&self, keys: Vec<Vec<u8>>) -> Result<Vec<proto::StorageItem>> {
+        match self {
+            Storage::Signal { push, auth } => service::storage_read(push, auth, keys).await,
+            Storage::Demo(d) => Ok(d.storage_read(&keys)),
+        }
+    }
+
+    /// Writes a new manifest version; `Some(manifest)` when another device wrote first (nothing was written).
+    pub async fn write(&self, op: proto::WriteOperation) -> Result<Option<proto::StorageManifest>> {
+        match self {
+            Storage::Signal { push, auth } => service::storage_write(push, auth, op).await,
+            Storage::Demo(d) => d.storage_write(op),
         }
     }
 }

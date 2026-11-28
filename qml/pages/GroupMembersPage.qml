@@ -7,7 +7,8 @@ import org.sigmo.models
 import org.sigmo.ui
 
 // Members of a group (a list, so large groups stay fast). A tap on a member shows them (ChatDetailsPage); with
-// pickNewAdmin set it chooses them as the new admin and leaves the group.
+// pickNewAdmin set it chooses them as the new admin and leaves the group. Admins answer requests to join (invite
+// link with approval) here.
 Kirigami.ScrollablePage {
     id: page
 
@@ -57,16 +58,54 @@ Kirigami.ScrollablePage {
             required property bool isAdmin
             required property bool pending
             required property bool isSelf
+            required property bool requesting
             required name
             required subtitle
             avatarKey: "c:" + aci
             avatarPath: avatar
-            visible: !page.pickNewAdmin || (!isSelf && !pending)
+            visible: !page.pickNewAdmin || (!isSelf && !pending && !requesting)
             height: visible ? implicitHeight : 0
             enabled: !isSelf && !command.busy
-            opacity: pending ? 0.6 : 1
+            opacity: pending || requesting ? 0.6 : 1
             trailingText: isAdmin ? i18nc("group role", "Admin") : ""
-            onClicked: page.pickNewAdmin ? command.run(Sigmo.leaveGroup(page.threadId, aci)) : applicationWindow().openPerson(aci, page.threadId)
+            onClicked: {
+                if (page.pickNewAdmin)
+                    command.run(Sigmo.leaveGroup(page.threadId, aci));
+                else if (requesting && page.admin)
+                    requestDialog.ask(aci, name);
+                else
+                    applicationWindow().openPerson(aci, page.threadId);
+            }
         }
+    }
+
+    Kirigami.PromptDialog {
+        id: requestDialog
+        property string aci
+        function ask(aci, name) {
+            requestDialog.aci = aci;
+            title = i18nc("@title:dialog", "Request to join");
+            subtitle = i18n("%1 asks to join the group through the group link.", name);
+            open();
+        }
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                text: i18nc("@action:button", "Decline")
+                icon.name: "dialog-cancel"
+                onTriggered: {
+                    requestDialog.close();
+                    command.run(Sigmo.answerJoinRequest(page.threadId, requestDialog.aci, false));
+                }
+            },
+            Kirigami.Action {
+                text: i18nc("@action:button", "Approve")
+                icon.name: "dialog-ok-apply"
+                onTriggered: {
+                    requestDialog.close();
+                    command.run(Sigmo.answerJoinRequest(page.threadId, requestDialog.aci, true));
+                }
+            }
+        ]
     }
 }

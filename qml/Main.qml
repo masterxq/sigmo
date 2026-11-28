@@ -111,6 +111,9 @@ Kirigami.ApplicationWindow {
         function onErrorOccurred(scope, message) {
             root.showPassiveNotification(message, "long");
         }
+        function onGroupLinkRequested() {
+            root.openGroupLink(Sigmo.takeGroupLink());
+        }
         function onSendCaptchaChanged() {
             if (Sigmo.sendCaptchaToken.length > 0)
                 root.openCaptchaDialog();
@@ -128,6 +131,10 @@ Kirigami.ApplicationWindow {
         resetStack();
         if (Sigmo.sendCaptchaToken.length > 0)
             openCaptchaDialog();
+        // A group link that came in before the window existed.
+        const link = Sigmo.takeGroupLink();
+        if (link.length > 0)
+            openGroupLink(link);
     }
 
     function openCaptchaDialog() {
@@ -279,6 +286,13 @@ Kirigami.ApplicationWindow {
             listMode = uiSettings.collapseTo;
     }
 
+    // Opens a chat at one of its messages (a search hit).
+    function openMessage(thread, author, ts) {
+        openThread(thread);
+        if (chatPage)
+            chatPage.showMessage(author, ts);
+    }
+
     function closeThread() {
         pageStack.layers.clear();
         Sigmo.activeThread = "";
@@ -312,6 +326,17 @@ Kirigami.ApplicationWindow {
                 }
             }
         ]
+    }
+
+    // A group invite link: shows the group and offers to join.
+    function openGroupLink(link) {
+        if (!link)
+            return;
+        if (!Sigmo.registered) {
+            showPassiveNotification(i18n("Set up Sigmo first, then open the group link again."), "long");
+            return;
+        }
+        openLayer("pages/JoinGroupPage.qml", { link: link });
     }
 
     function openDetails(thread) {
@@ -417,6 +442,10 @@ Kirigami.ApplicationWindow {
             openLayer("pages/NewChatPage.qml", arg && arg !== "end" ? { initialQuery: arg } : {});
             if (arg === "end" && pageStack.layers.currentItem)
                 pageStack.layers.currentItem.flickable.contentY = Math.max(0, pageStack.layers.currentItem.flickable.contentHeight - pageStack.layers.currentItem.flickable.height);
+            return true;
+        case "joingroup":
+            // arg: the invite link
+            openGroupLink(arg);
             return true;
         case "newgroup":
             openLayer("pages/NewGroupPage.qml");

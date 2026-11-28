@@ -60,7 +60,7 @@ Kirigami.ScrollablePage {
     function submitCode() {
         code = codeField.text.replace(/\D/g, "");
         busy = true;
-        Sigmo.confirmCode(code, "");
+        Sigmo.confirmCode(code);
     }
 
     function previewStep(arg) {

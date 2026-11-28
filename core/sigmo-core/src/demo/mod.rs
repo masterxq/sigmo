@@ -9,6 +9,7 @@
 //! never opens the data of a real account.
 
 mod fixtures;
+mod storage_service;
 pub mod media;
 #[cfg(test)]
 mod tests;
@@ -25,7 +26,9 @@ use futures::future::LocalBoxFuture;
 use futures::stream::LocalBoxStream;
 use futures::StreamExt;
 use presage::libsignal_service::content::{Content, ContentBody, Metadata};
-use presage::libsignal_service::groups_v2::{self as gv2, GroupChange as Change, GroupOperations};
+use presage::libsignal_service::groups_v2::{
+    self as gv2, AccessRequired, GroupChange as Change, GroupInviteLink, GroupJoinInfo, GroupOperations, Role,
+};
 use presage::libsignal_service::prelude::ProtobufMessage;
 use presage::libsignal_service::profile_name::ProfileName;
 use presage::libsignal_service::proto::{
@@ -40,7 +43,6 @@ use presage::libsignal_service::zkgroup::groups::{GroupMasterKey, GroupSecretPar
 use presage::libsignal_service::zkgroup::profiles::{ExpiringProfileKeyCredential, ProfileKey};
 use presage::libsignal_service::zkgroup::{ServerPublicParams, ServerSecretParams, Timestamp};
 use presage::libsignal_service::Profile;
-use presage::manager::StorageSync;
 use presage::model::groups::Group;
 use presage::model::messages::Received;
 use presage::store::ContentsStore;
@@ -128,6 +130,9 @@ pub struct Server {
     inbox: RefCell<Option<mpsc::UnboundedSender<Received>>>,
     queued: RefCell<VecDeque<Received>>,
     simulation: Cell<usize>,
+    storage: RefCell<storage_service::Storage>,
+    /// Sync messages this device sent to the account's other devices (what the phone received).
+    pub(crate) own_syncs: RefCell<Vec<SyncMessage>>,
 }
 
 const OWN_NUMBER: &str = "+4915100000000";
@@ -159,6 +164,8 @@ impl Server {
             inbox: RefCell::new(None),
             queued: RefCell::new(VecDeque::new()),
             simulation: Cell::new(0),
+            storage: RefCell::new(Default::default()),
+            own_syncs: RefCell::new(Vec::new()),
         }
     }
 
@@ -262,16 +269,42 @@ impl Server {
         if self.options.simulate && self.simulation.replace(1) == 0 {
             tokio::task::spawn_local(simulate(self.clone()));
         }
-        let store = self.store.clone();
+        let server = self.clone();
         rx.then(move |item| {
-            let store = store.clone();
+            let server = server.clone();
             async move {
-                fixtures::remember_profile_key(&store, &item).await;
+                fixtures::remember_profile_key(&server.store, &item).await;
+                server.remember_group(&item).await;
                 item
             }
         })
         .take_until(stop)
         .boxed_local()
+    }
+
+    /// What the receive path of the service does before it hands a group message out: a group it does not know
+    /// yet, or a newer revision of it, is fetched into the store (presage `upsert_group`).
+    async fn remember_group(&self, item: &Received) {
+        let Received::Content(c) = item else { return };
+        let dm = match &c.body {
+            ContentBody::DataMessage(dm) => dm,
+            ContentBody::SynchronizeMessage(SyncMessage { content: Some(sync_message::Content::Sent(sent)), .. }) => {
+                let Some(dm) = &sent.message else { return };
+                dm
+            }
+            _ => return,
+        };
+        let Some(ctx) = &dm.group_v2 else { return };
+        let mk = ctx.master_key.as_deref().and_then(|k| <[u8; 32]>::try_from(k).ok());
+        let (Some(mk), Some(revision)) = (mk, ctx.revision) else { return };
+        if self.store.group(mk).await.ok().flatten().is_some_and(|g| g.revision >= revision) {
+            return;
+        }
+        if let Ok(group) = self.fetch_group(&mk) {
+            if let Err(e) = self.store.save_group(mk, group).await {
+                tracing::warn!(error = %e, "cannot store group");
+            }
+        }
     }
 
     fn connected(&self) -> bool {
@@ -322,7 +355,7 @@ impl Server {
     fn answer(self: &Rc<Self>, from: Aci, body: &ContentBody, ts: u64) {
         let visible = match body {
             ContentBody::DataMessage(dm) => {
-                dm.body.is_some() || !dm.attachments.is_empty() || dm.sticker.is_some()
+                dm.body.is_some() || !dm.attachments.is_empty() || dm.sticker.is_some() || dm.poll_create.is_some()
             }
             ContentBody::EditMessage(_) => true,
             _ => false,
@@ -340,6 +373,9 @@ impl Server {
 
     /// Requests of a linked device to the primary device: contacts, block list and settings come back.
     fn from_own_devices(self: &Rc<Self>, body: &ContentBody) {
+        if let ContentBody::SynchronizeMessage(sm) = body {
+            self.own_syncs.borrow_mut().push(sm.clone());
+        }
         let ContentBody::SynchronizeMessage(SyncMessage { content: Some(sync_message::Content::Request(r)), .. }) = body else { return };
         if self.account.borrow().primary {
             return;
@@ -375,6 +411,13 @@ impl Server {
                 self.attachment(bytes, &spec.content_type, spec.file_name.as_deref(), size, flags)
             })
             .collect()
+    }
+
+    /// Installs a sticker pack the demo knows (its id and key from a sticker), as the CDN download would.
+    pub async fn install_sticker_pack(&self, id: &[u8], key: &[u8]) -> Result<()> {
+        let pack = fixtures::sticker_pack(id).filter(|p| p.key == key).ok_or_else(|| anyhow!("sticker pack: not found"))?;
+        self.store.clone().add_sticker_pack(&pack).await?;
+        Ok(())
     }
 
     pub async fn get_attachment(&self, pointer: &AttachmentPointer) -> Result<Vec<u8>> {
@@ -458,25 +501,6 @@ impl Server {
         Ok(())
     }
 
-    pub async fn sync_storage_service(&self) -> Result<StorageSync> {
-        let groups: Vec<([u8; 32], gv2::Group)> = self
-            .groups
-            .borrow()
-            .iter()
-            .filter(|(_, g)| g.members.iter().any(|m| m.aci == self.me))
-            .map(|(k, g)| (*k, g.clone()))
-            .collect();
-        let store = self.store.clone();
-        let mut new = 0;
-        for (mk, group) in &groups {
-            if store.group(*mk).await?.is_none() {
-                store.save_group(*mk, group.clone()).await?;
-                new += 1;
-            }
-        }
-        Ok(StorageSync { groups: groups.len(), groups_new: new, contacts: fixtures::storage_records(&self.people) })
-    }
-
     // ---------------------------------------------------------------------------------------------- groups
 
     pub fn server_public_params(&self) -> ServerPublicParams {
@@ -531,15 +555,151 @@ impl Server {
 
     /// Applies a change like the group server: checks membership and revision, signs (not really) and
     /// stores it.
-    pub fn modify_group(&self, mk: &[u8; 32], mut actions: Actions) -> Result<proto::GroupChange, ServiceError> {
+    pub fn modify_group(&self, mk: &[u8; 32], actions: Actions) -> Result<proto::GroupChange, ServiceError> {
+        let member = self.groups.borrow().get(mk).is_some_and(|g| g.members.iter().any(|m| m.aci == self.me));
+        if !member {
+            return Err(ServiceError::Unauthorized);
+        }
+        self.apply_signed(mk, self.me, actions)
+    }
+
+    /// What a link holder sees: the right password and an open link, else 403 like the server.
+    pub fn group_join_info(&self, link: &GroupInviteLink) -> Result<GroupJoinInfo, ServiceError> {
+        let groups = self.groups.borrow();
+        let group = groups.get(&link.master_key).ok_or(ServiceError::NotFoundError)?;
+        let access = group.access_control.as_ref().map_or(AccessRequired::Unsatisfiable, |a| a.add_from_invite_link);
+        if group.invite_link_password.is_empty()
+            || group.invite_link_password != link.password
+            || !matches!(access, AccessRequired::Any | AccessRequired::Administrator)
+        {
+            return Err(ServiceError::Unauthorized);
+        }
+        Ok(GroupJoinInfo {
+            title: group.title.clone(),
+            description_text: group.description_text.clone(),
+            avatar: group.avatar.clone(),
+            member_count: group.members.len() as u32,
+            add_from_invite_link: access,
+            version: group.version,
+            pending_admin_approval: group.members_pending_admin_approval.iter().any(|r| r.aci == self.me),
+        })
+    }
+
+    /// A change of ours through the invite link: joining (open link), asking to join (approval) or withdrawing
+    /// the request. Where an admin has to approve, one does a few seconds later.
+    pub fn modify_group_from_link(
+        self: &Rc<Self>,
+        link: &GroupInviteLink,
+        actions: Actions,
+    ) -> Result<proto::GroupChange, ServiceError> {
+        let info = self.group_join_info(link)?;
+        if actions.version != info.version + 1 {
+            return Err(ServiceError::UnhandledResponseCode { status: reqwest::StatusCode::CONFLICT, body: String::new() });
+        }
+        let joins = !actions.add_members.is_empty();
+        let asks = !actions.add_members_pending_admin_approval.is_empty();
+        let withdraws = !actions.delete_members_pending_admin_approval.is_empty();
+        let allowed = match info.add_from_invite_link {
+            AccessRequired::Any => joins && !asks,
+            AccessRequired::Administrator => (asks || withdraws) && !joins,
+            _ => false,
+        };
+        let others = actions.add_members.len() + actions.add_members_pending_admin_approval.len()
+            + actions.delete_members_pending_admin_approval.len()
+            != 1;
+        if !allowed || others {
+            return Err(ServiceError::Unauthorized);
+        }
+        let mk = link.master_key;
+        let change = self.apply_signed(&mk, self.me, actions)?;
+        if asks {
+            let me = self.clone();
+            tokio::task::spawn_local(async move {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                if let Err(e) = me.answer_join_request(&mk, true) {
+                    tracing::debug!(error = %e, "demo admin did not answer");
+                }
+            });
+        }
+        Ok(change)
+    }
+
+    /// Someone asks to join a group of ours through its invite link; the admins learn about it with the next
+    /// group message (here an empty one from another member), as requesters send nothing to the group.
+    pub(crate) fn ask_to_join(&self, thread: &str, who: &str) -> Result<()> {
+        let mk = self.group_key(thread)?;
+        let person = self.person_by_key(who);
+        let credential = self.profile_key_credential(person.aci, person.profile_key)?;
+        let ops = GroupOperations::new(GroupSecretParams::derive_from_master_key(GroupMasterKey::new(mk)));
+        let (version, other) = {
+            let groups = self.groups.borrow();
+            let group = groups.get(&mk).ok_or_else(|| anyhow!(crate::service::NOT_FOUND))?;
+            let other = group.members.iter().map(|m| m.aci).find(|a| *a != self.me).ok_or_else(|| anyhow!("no member"))?;
+            (group.version, other)
+        };
+        let mut actions = Actions { version: version + 1, ..Default::default() };
+        actions.add_members_pending_admin_approval.push(ops.build_request_to_join_action(&credential, &self.zk.get_public_params()));
+        self.apply_signed(&mk, person.aci, actions)?;
+        let ts = now_ms() as u64;
+        let dm = DataMessage { group_v2: Some(self.group_context(&mk)), timestamp: Some(ts), ..Default::default() };
+        self.push(Received::Content(Box::new(self.content(other, 1, ts, dm.into()))));
+        Ok(())
+    }
+
+    /// The master key of a group of the demo service by its thread id.
+    fn group_key(&self, thread: &str) -> Result<[u8; 32]> {
+        self.groups
+            .borrow()
+            .keys()
+            .find(|mk| crate::ids::group_thread(mk) == thread)
+            .copied()
+            .ok_or_else(|| anyhow!(crate::service::NOT_FOUND))
+    }
+
+    /// An admin of the group answers our request to join; the change reaches us like a real one.
+    pub(crate) fn answer_join_request(&self, mk: &[u8; 32], approve: bool) -> Result<()> {
+        let (admin, waiting, version) = {
+            let groups = self.groups.borrow();
+            let group = groups.get(mk).ok_or_else(|| anyhow!("unknown group"))?;
+            let admin = group.members.iter().find(|m| m.role == Role::Administrator).map(|m| m.aci);
+            let waiting = group.members_pending_admin_approval.iter().any(|r| r.aci == self.me);
+            (admin.ok_or_else(|| anyhow!("no admin"))?, waiting, group.version)
+        };
+        if !waiting {
+            return Ok(());
+        }
+        let ops = GroupOperations::new(GroupSecretParams::derive_from_master_key(GroupMasterKey::new(*mk)));
+        let mut actions = Actions { version: version + 1, ..Default::default() };
+        if approve {
+            actions.promote_members_pending_admin_approval.push(ops.build_promote_requesting_member_action(self.me, Role::Default)?);
+        } else {
+            actions.delete_members_pending_admin_approval.push(ops.build_remove_requesting_member_action(self.me)?);
+        }
+        let change = self.apply_signed(mk, admin, actions)?;
+        let revision = version + 1;
+        let ts = now_ms() as u64;
+        let dm = DataMessage {
+            group_v2: Some(proto::GroupContextV2 {
+                master_key: Some(mk.to_vec()),
+                revision: Some(revision),
+                group_change: Some(change.encode_to_vec()),
+            }),
+            timestamp: Some(ts),
+            ..Default::default()
+        };
+        self.push(Received::Content(Box::new(self.content(admin, 1, ts, dm.into()))));
+        Ok(())
+    }
+
+    /// Applies a change of `editor` like the group server: checks the revision, signs (not really) and stores it.
+    fn apply_signed(&self, mk: &[u8; 32], editor: Aci, mut actions: Actions) -> Result<proto::GroupChange, ServiceError> {
         let mut groups = self.groups.borrow_mut();
-        let group = groups.get_mut(mk).filter(|g| g.members.iter().any(|m| m.aci == self.me)).ok_or(ServiceError::Unauthorized)?;
+        let group = groups.get_mut(mk).ok_or(ServiceError::NotFoundError)?;
         if actions.version != group.version + 1 {
             return Err(ServiceError::UnhandledResponseCode { status: reqwest::StatusCode::CONFLICT, body: String::new() });
         }
         let params = GroupSecretParams::derive_from_master_key(GroupMasterKey::new(*mk));
-        actions.source_user_id =
-            presage::libsignal_service::zkgroup::serialize(&params.encrypt_service_id(ServiceId::Aci(self.me)));
+        actions.source_user_id = presage::libsignal_service::zkgroup::serialize(&params.encrypt_service_id(ServiceId::Aci(editor)));
         actions.group_id = params.get_group_identifier().to_vec();
         let change = proto::GroupChange { actions: actions.encode_to_vec(), server_signature: vec![], change_epoch: 0 };
         let decoded = GroupOperations::new(params).decrypt_group_change(change.clone()).map_err(|_| ServiceError::GroupsV2Error)?;
@@ -594,13 +754,11 @@ impl Server {
                 Ok((self.person(u).ok_or_else(|| anyhow!(crate::service::NOT_FOUND))?.aci, None))
             }
             crate::ids::ThreadRef::Group(_) => {
+                let mk = self.group_key(thread)?;
                 let groups = self.groups.borrow();
-                let (mk, g) = groups
-                    .iter()
-                    .find(|(mk, _)| crate::ids::group_thread(mk) == thread)
-                    .ok_or_else(|| anyhow!(crate::service::NOT_FOUND))?;
+                let g = groups.get(&mk).ok_or_else(|| anyhow!(crate::service::NOT_FOUND))?;
                 let aci = g.members.iter().map(|m| m.aci).find(|a| *a != self.me).ok_or_else(|| anyhow!("no member"))?;
-                Ok((aci, Some(*mk)))
+                Ok((aci, Some(mk)))
             }
             crate::ids::ThreadRef::SelfNote => bail!("not for the note to self"),
         }
@@ -680,6 +838,25 @@ fn apply_changes(group: &mut gv2::Group, changes: Vec<Change>) {
             }
             Change::NewPendingMember(p) => group.members_pending_profile_key.push(p),
             Change::DeletePendingMember(sid) => group.members_pending_profile_key.retain(|p| p.address != sid),
+            Change::NewRequestingMember(r) => {
+                group.members_pending_admin_approval.retain(|x| x.aci != r.aci);
+                group.members_pending_admin_approval.push(r);
+            }
+            Change::DeleteRequestingMember(aci) => group.members_pending_admin_approval.retain(|r| r.aci != aci),
+            Change::PromoteRequestingMember { aci, role } => {
+                let requests = &mut group.members_pending_admin_approval;
+                if let Some(pos) = requests.iter().position(|r| r.aci == aci) {
+                    let r = requests.remove(pos);
+                    group.members.push(gv2::Member {
+                        aci,
+                        role,
+                        profile_key: r.profile_key,
+                        joined_at_version: group.version + 1,
+                        label: None,
+                        label_emoji: None,
+                    });
+                }
+            }
             Change::Title(t) => group.title = t,
             Change::Avatar(a) => group.avatar = a,
             Change::Timer(t) => group.disappearing_messages_timer = t,
@@ -775,6 +952,12 @@ pub async fn command(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         "typing" => server.typing(thread, cmd["started"].as_bool().unwrap_or(true))?,
         "call" => server.call(thread, cmd["video"].as_bool().unwrap_or(false))?,
         "send_captcha" => *server.challenge.borrow_mut() = Some(format!("demo-{}", Uuid::new_v4())),
+        "ask_to_join" => server.ask_to_join(thread, cmd["who"].as_str().unwrap_or("paula"))?,
+        "answer_join" => {
+            let mk = server.group_key(thread)?;
+            server.answer_join_request(&mk, cmd["approve"].as_bool().unwrap_or(true))?
+        }
+        "phone_state" => server.phone_state(thread, cmd["muted_until"].as_i64(), cmd["archived"].as_bool())?,
         other => bail!("unknown demo action {other}"),
     }
     Ok(json!({}))

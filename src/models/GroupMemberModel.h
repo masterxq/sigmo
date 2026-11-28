@@ -5,7 +5,8 @@
 #include <QJsonObject>
 #include <QVariantMap>
 
-// Members and pending invitations of one group (query "group"); refreshes on group_updated.
+// Members, pending invitations and requests to join (invite link with approval) of one group (query "group");
+// refreshes on group_updated.
 class GroupMemberModel : public QAbstractListModel
 {
     Q_OBJECT
@@ -17,6 +18,7 @@ class GroupMemberModel : public QAbstractListModel
     Q_PROPERTY(bool iAmAdmin READ iAmAdmin NOTIFY loaded)
     Q_PROPERTY(int memberCount READ memberCount NOTIFY loaded)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY loaded)
+    Q_PROPERTY(int requestingCount READ requestingCount NOTIFY loaded)
     Q_PROPERTY(QStringList memberAcis READ memberAcis NOTIFY loaded)
 
 public:
@@ -30,6 +32,7 @@ public:
         IsSelfRole,
         ColorRole,
         SubtitleRole,
+        RequestingRole,
     };
     Q_ENUM(Roles)
 
@@ -47,7 +50,8 @@ public:
     QString inviteLink() const { return m_info.value(QStringLiteral("invite_link")).toString(); }
     bool iAmAdmin() const { return m_info.value(QStringLiteral("i_am_admin")).toBool(); }
     int memberCount() const { return m_memberCount; }
-    int pendingCount() const { return int(m_rows.size()) - m_memberCount; }
+    int pendingCount() const { return m_pendingCount; }
+    int requestingCount() const { return int(m_rows.size()) - m_memberCount - m_pendingCount; }
     QStringList memberAcis() const;
 
     Q_INVOKABLE void reload();
@@ -63,6 +67,7 @@ private:
 
     QString m_group;
     QVariantMap m_info;
-    QList<QVariantMap> m_rows; // members first (admins first), then pending
+    QList<QVariantMap> m_rows; // members first (admins first), then pending, then requesting
     int m_memberCount = 0;
+    int m_pendingCount = 0;
 };

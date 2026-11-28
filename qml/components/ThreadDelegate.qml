@@ -26,6 +26,8 @@ QQC2.ItemDelegate {
     required property bool hasLeft
 
     property bool current: false
+    // Search text to mark in the snippet (a message hit in the search).
+    property string highlight
 
     signal longPressed()
 
@@ -111,7 +113,8 @@ QQC2.ItemDelegate {
                         if (root.draft.length > 0)
                             return "<font color=\"" + Kirigami.Theme.negativeTextColor + "\">" + i18nc("chat list, unsent text", "Draft:") + "</font> "
                                    + Style.linkify(root.draft).replace(/<[^>]*>/g, " ");
-                        const body = root.lastSnippet.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, " ");
+                        const body = root.highlight.length > 0 ? Style.highlight(root.lastSnippet.replace(/\n/g, " "), root.highlight, Kirigami.Theme.textColor)
+                                                               : root.lastSnippet.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, " ");
                         if (root.kind === "group" && root.lastAuthor.length > 0)
                             return "<b>" + root.lastAuthor.replace(/</g, "&lt;") + ":</b> " + body;
                         return body;

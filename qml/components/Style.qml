@@ -53,4 +53,44 @@ QtObject {
         s = s.replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g, '<a href="$1">$1</a>');
         return s.replace(/\n/g, "<br>");
     }
+    // StyledText of a message: mentions ({start, length, aci} on "@Name") as links "mention:<aci>", text styles
+    // ({start, length, style}: bold, italic, strikethrough, monospace, spoiler), URLs as links. Spoilers stay
+    // covered (a link "spoiler:") until revealed.
+    function richText(text, mentions, styles, revealed) {
+        mentions = mentions || [];
+        styles = styles || [];
+        if (mentions.length === 0 && styles.length === 0)
+            return linkify(text);
+        const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const n = text.length;
+        const cuts = [0, n];
+        for (const r of mentions.concat(styles))
+            cuts.push(Math.max(0, Math.min(n, r.start)), Math.max(0, Math.min(n, r.start + r.length)));
+        const points = Array.from(new Set(cuts)).sort((a, b) => a - b);
+        let out = "";
+        for (let i = 0; i + 1 < points.length; ++i) {
+            const a = points[i], b = points[i + 1];
+            const covers = r => r.start <= a && r.start + r.length >= b;
+            const mention = mentions.find(covers);
+            const st = styles.filter(covers).map(r => r.style);
+            const seg = text.substring(a, b);
+            let html;
+            if (st.includes("spoiler") && !revealed)
+                html = '<a href="spoiler:">' + seg.replace(/\S/g, "▒") + "</a>";
+            else if (mention)
+                html = '<a href="mention:' + mention.aci + '">' + esc(seg) + "</a>";
+            else if (st.includes("monospace"))
+                html = "<tt>" + esc(seg) + "</tt>";
+            else
+                html = linkify(seg);
+            if (st.includes("bold") || mention)
+                html = "<b>" + html + "</b>";
+            if (st.includes("italic"))
+                html = "<i>" + html + "</i>";
+            if (st.includes("strikethrough"))
+                html = "<s>" + html + "</s>";
+            out += html;
+        }
+        return out.replace(/\n/g, "<br>");
+    }
 }

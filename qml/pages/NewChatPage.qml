@@ -6,13 +6,14 @@ import org.kde.kirigami as Kirigami
 import org.sigmo.models
 import org.sigmo.ui
 
-// Start a conversation: pick a contact, or find someone by phone number or username.
+// Start a conversation: pick a contact, or find someone by phone number or username; or open a group invite link.
 Kirigami.ScrollablePage {
     id: page
 
     readonly property string query: searchField.text.trim()
     readonly property bool looksLikePhone: /^[+0-9][0-9 ()\/-]{3,}$/.test(query)
     readonly property bool looksLikeUsername: !looksLikePhone && /^@?[A-Za-z][A-Za-z0-9_]{1,31}\.[0-9]{2,9}$/.test(query)
+    readonly property bool isGroupLink: Sigmo.isGroupLink(query)
     // Text put into the search field when the page opens.
     property string initialQuery: ""
     property bool notFound: false
@@ -70,7 +71,12 @@ Kirigami.ScrollablePage {
             // No automatic lookups while typing: every lookup is a server request.
             autoAccept: false
             onTextChanged: page.notFound = false
-            onAccepted: if (page.looksLikePhone || page.looksLikeUsername) page.lookup()
+            onAccepted: {
+                if (page.isGroupLink)
+                    applicationWindow().openGroupLink(page.query);
+                else if (page.looksLikePhone || page.looksLikeUsername)
+                    page.lookup();
+            }
             objectName: "newChatSearch"
             Component.onCompleted: text = page.initialQuery
         }
@@ -136,6 +142,14 @@ Kirigami.ScrollablePage {
             }
             QQC2.ItemDelegate {
                 Layout.fillWidth: true
+                visible: page.isGroupLink
+                implicitHeight: Style.touchTarget * 1.2
+                icon.name: "group"
+                text: i18nc("@action", "Join group with this link")
+                onClicked: applicationWindow().openGroupLink(page.query)
+            }
+            QQC2.ItemDelegate {
+                Layout.fillWidth: true
                 visible: page.looksLikePhone || page.looksLikeUsername
                 implicitHeight: Style.touchTarget * 1.2
                 enabled: !lookupCommand.busy
@@ -180,7 +194,7 @@ Kirigami.ScrollablePage {
         ContactsPlaceholder {
             anchors.centerIn: parent
             width: parent.width - Kirigami.Units.gridUnit * 4
-            visible: list.count === 0 && !page.looksLikePhone && !page.looksLikeUsername
+            visible: list.count === 0 && !page.looksLikePhone && !page.looksLikeUsername && !page.isGroupLink
             searching: page.query.length > 0
             hiddenCount: contacts.hiddenCount
         }

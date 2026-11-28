@@ -513,10 +513,6 @@ pub async fn confirm_code(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
             return Err(e.into());
         }
     };
-    if cmd["pin"].as_str().is_some_and(|p| !p.is_empty()) {
-        warn!("PIN given at registration; SVR2 backup is not supported yet, ignoring");
-    }
-
     let data = presage_ext::registration_data(presage_ext::NewPrimary {
         servers: core.config.servers,
         phone_number: &session.phone,
@@ -532,11 +528,6 @@ pub async fn confirm_code(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     info!("registered as primary device");
     activate(core, Net::Signal(manager)).await;
     Ok(json!({"aci": aci.to_string()}))
-}
-
-pub async fn set_pin(_core: &Rc<Core>, _cmd: &Value) -> Result<Value> {
-    // Needs an SVR2 client (master key backup) and a registration lock token derived from it.
-    bail!("not_supported: Signal PIN (SVR2) is not implemented yet")
 }
 
 // ------------------------------------------------------------------------------------------------- devices

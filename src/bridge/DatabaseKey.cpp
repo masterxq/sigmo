@@ -224,7 +224,9 @@ void DatabaseKey::onLookup(Outcome outcome, const QString &key, const QString &e
         create();
         return;
     case Outcome::NoService:
-        qCWarning(lcKey) << "no Secret Service:" << error;
+        // Normal at login and with ksecretd, which is started on demand: only worth a warning if it stays away.
+        qCDebug(lcKey) << "Secret Service not on the bus yet:" << error;
+        m_lastError = error;
         startService(&DatabaseKey::lookup);
         return;
     case Outcome::Locked:
@@ -269,7 +271,8 @@ void DatabaseKey::onStored(Outcome outcome, const QString &key, const QString &e
     if (outcome == Outcome::Stored) {
         Q_EMIT ready(key);
     } else if (outcome == Outcome::NoService) {
-        qCWarning(lcKey) << "no Secret Service:" << error;
+        qCDebug(lcKey) << "Secret Service not on the bus yet:" << error;
+        m_lastError = error;
         startService(&DatabaseKey::create);
     } else {
         qCWarning(lcKey) << "Secret Service store failed:" << error;
@@ -300,6 +303,7 @@ void DatabaseKey::startService(void (DatabaseKey::*retry)())
         QTimer::singleShot(std::chrono::milliseconds(500), this, retry);
         return;
     }
+    qCWarning(lcKey) << "no Secret Service:" << m_lastError;
     fallbackToFile();
 }
 void DatabaseKey::fallbackToFile()

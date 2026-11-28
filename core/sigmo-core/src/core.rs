@@ -405,7 +405,6 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "cancel_linking" => account::cancel_linking(core),
         "register_primary" => account::register_primary(core, cmd).await,
         "confirm_code" => account::confirm_code(core, cmd).await,
-        "set_pin" => account::set_pin(core, cmd).await,
         "logout" => account::logout(core).await,
         "devices" => account::devices(core).await,
         "unlink_device" => account::unlink_device(core, cmd).await,
@@ -427,6 +426,10 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "group_add_members" => groups::add_members(core, cmd).await,
         "group_remove_member" => groups::remove_member(core, cmd).await,
         "group_leave" => groups::leave(core, cmd).await,
+        "group_answer_request" => groups::answer_request(core, cmd).await,
+        "group_link_info" => crate::group_link::link_info(core, cmd).await,
+        "group_join" => crate::group_link::join(core, cmd).await,
+        "group_join_cancel" => crate::group_link::cancel(core, cmd).await,
         "profile_set" => profile::profile_set(core, cmd).await,
         "contact_lookup" => profile::contact_lookup(core, cmd).await,
         "attachment_download" => crate::attachments::attachment_download(core, cmd).await,
@@ -435,6 +438,12 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "set_options" => crate::options::set_options(core, cmd).await,
         "submit_captcha" => send::submit_captcha(core, cmd).await,
         "request_sync" => crate::sync::request(core, cmd["what"].as_str().unwrap_or_default()).map(|()| json!({})),
+        "poll_create" => send::poll_create(core, cmd).await,
+        "poll_vote" => send::poll_vote(core, cmd).await,
+        "poll_end" => send::poll_end(core, cmd).await,
+        "view_once_open" => send::view_once_open(core, cmd).await,
+        "sticker_packs" => crate::stickers::packs(core).await,
+        "sticker_pack_install" => crate::stickers::install(core, cmd).await,
         "demo" => crate::demo::command(core, cmd).await,
         "network" => {
             core.metered.set(cmd["metered"].as_bool().unwrap_or(false));
@@ -490,8 +499,12 @@ pub struct Core {
     /// Incremented when the account goes away (logout); background tasks of the old account check it before
     /// writing.
     pub epoch: Cell<u64>,
-    /// A storage service read is running.
+    /// A storage service sync is running; another one is due after it; the next one is announced as phase;
+    /// a write of local changes is scheduled.
     pub storage_running: Cell<bool>,
+    pub storage_again: Cell<bool>,
+    pub storage_report: Cell<bool>,
+    pub storage_write_due: Cell<bool>,
     /// Profiles waiting to be fetched (ACIs) and whether the fetch worker runs.
     pub profile_queue: RefCell<std::collections::VecDeque<String>>,
     pub profile_worker: Cell<bool>,
@@ -533,6 +546,9 @@ impl Core {
             receive_ended: Notify::new(),
             epoch: Cell::new(0),
             storage_running: Cell::new(false),
+            storage_again: Cell::new(false),
+            storage_report: Cell::new(false),
+            storage_write_due: Cell::new(false),
             profile_queue: RefCell::new(Default::default()),
             profile_worker: Cell::new(false),
             metered: Cell::new(false),

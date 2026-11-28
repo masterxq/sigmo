@@ -4,6 +4,7 @@
 #include "ContactModel.h"
 #include "GroupMemberModel.h"
 #include "MessageModel.h"
+#include "MessageSearchModel.h"
 #include "PhoneBookImageProvider.h"
 #include "PhoneBookModel.h"
 #include "SigmoApi.h"
@@ -29,6 +30,7 @@ SigmoApi *initialize(CoreBackend *core, ContactDirectory *contacts)
         });
         qmlRegisterType<ThreadListModel>(uri, 1, 0, "ThreadListModel");
         qmlRegisterType<MessageModel>(uri, 1, 0, "MessageModel");
+        qmlRegisterType<MessageSearchModel>(uri, 1, 0, "MessageSearchModel");
         qmlRegisterType<ContactModel>(uri, 1, 0, "ContactModel");
         qmlRegisterType<GroupMemberModel>(uri, 1, 0, "GroupMemberModel");
         qmlRegisterType<PhoneBookModel>(uri, 1, 0, "PhoneBookModel");

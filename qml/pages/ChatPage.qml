@@ -19,6 +19,8 @@ Kirigami.Page {
     readonly property bool canWrite: !thread.blocked && !thread.left
     // Message the menu is open for (model row data).
     property var menuMessage: null
+    // View-once media opened in another application: seen once the chat is left.
+    property var viewOnceOpened: []
     // Search in the chat: hits [{id, author, ts}] newest first, current hit index.
     property bool searching: false
     property string searchQuery: ""
@@ -55,11 +57,15 @@ Kirigami.Page {
         if (searchIndex < 0 || searchIndex >= searchHits.length)
             return;
         const h = searchHits[searchIndex];
+        showMessage(h.author, h.ts);
+    }
+    // Scrolls to a message and flashes it (search hits).
+    function showMessage(author, ts) {
         settleTimer.stop();
         // after pending layout work (a freshly opened chat scrolls to the newest message first)
         Qt.callLater(() => {
             settleTimer.stop();
-            page.jumpTo(h.author, h.ts, true);
+            page.jumpTo(author, ts, true);
         });
     }
     // older = up in the chat
@@ -141,6 +147,7 @@ Kirigami.Page {
         if (composer.threadId === threadId)
             return;
         closeSearch();
+        finishViewOnce();
         composer.storeDraft();
         reloadThread();
         composer.load(threadId, thread.draft || "");
@@ -151,7 +158,37 @@ Kirigami.Page {
         reloadThread();
         composer.load(threadId, thread.draft || "");
     }
-    Component.onDestruction: composer.storeDraft()
+    Component.onDestruction: {
+        composer.storeDraft();
+        finishViewOnce();
+    }
+
+    function finishViewOnce() {
+        for (const id of viewOnceOpened)
+            Sigmo.openViewOnce(id);
+        viewOnceOpened = [];
+    }
+    // Shows view-once media (a picture here, anything else in its application); afterwards it is gone.
+    function openViewOnce(row) {
+        const m = messages.get(row);
+        const a = (m.attachments || [])[0];
+        if (!a)
+            return;
+        if (a.state !== "ready" || !a.file) {
+            if (a.state !== "loading")
+                Sigmo.downloadAttachment(m.id, a.index);
+            win.showPassiveNotification(i18nc("view-once media is downloading", "Loading…"));
+            return;
+        }
+        if ((a.mime || "").startsWith("image/")) {
+            const viewer = win.openLayer("pages/ImageViewerPage.qml", { source: a.file, viewOnce: true });
+            if (viewer)
+                viewer.closed.connect(() => Sigmo.openViewOnce(m.id));
+        } else {
+            Qt.openUrlExternally(Sigmo.fileUrl(a.file));
+            viewOnceOpened = viewOnceOpened.concat([m.id]);
+        }
+    }
 
     Connections {
         target: Sigmo
@@ -337,6 +374,13 @@ Kirigami.Page {
                 const m = messages.get(index);
                 Sigmo.react(page.threadId, m.author, m.ts, emoji, mine);
             }
+            onMentionClicked: aci => page.win.openPerson(aci, page.isGroup ? page.threadId : "")
+            onViewOnceClicked: page.openViewOnce(index)
+            onPollVote: options => {
+                const m = messages.get(index);
+                Sigmo.votePoll(page.threadId, m.author, m.ts, options);
+            }
+            onPollEnd: Sigmo.endPoll(page.threadId, messages.get(index).ts)
         }
 
         // Typing bubble sits below the newest message.
@@ -429,8 +473,24 @@ Kirigami.Page {
                     Layout.margins: Kirigami.Units.largeSpacing
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: page.thread.left ? i18n("You are no longer a member of this group.")
-                                           : i18n("You blocked this chat. You will not receive messages until you unblock it.")
+                    text: page.thread.requested ? i18n("You asked to join this group. You can read and write here once an admin approves your request.")
+                          : page.thread.left ? i18n("You are no longer a member of this group.")
+                          : i18n("You blocked this chat. You will not receive messages until you unblock it.")
+                }
+                QQC2.Button {
+                    visible: !!page.thread.requested
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.bottomMargin: Kirigami.Units.largeSpacing
+                    enabled: !cancelRequest.busy
+                    text: i18nc("@action:button", "Withdraw request")
+                    onClicked: cancelRequest.run(Sigmo.cancelJoinRequest(page.threadId))
+                    PendingCommand {
+                        id: cancelRequest
+                        onSucceeded: data => {
+                            if (data.state === "cancelled")
+                                page.win.closeThread();
+                        }
+                    }
                 }
                 QQC2.Button {
                     visible: !!page.thread.blocked
@@ -553,7 +613,7 @@ Kirigami.Page {
             Kirigami.Action {
                 icon.name: "mail-reply-sender"
                 text: i18nc("@action", "Reply")
-                visible: page.canWrite
+                visible: page.canWrite && messageMenu.m.kind !== "story"
                 onTriggered: composer.startReply(page.menuMessage)
             },
             Kirigami.Action {
@@ -562,7 +622,7 @@ Kirigami.Page {
                 visible: {
                     const m = messageMenu.m;
                     return page.canWrite && !!m.outgoing && !m.deleted && m.kind === "text" && Sigmo.now() - (m.ts || 0) < Style.changeWindowMs
-                           && (m.body || "").length > 0;
+                           && (m.body || "").length > 0 && !m.poll && !m.view_once;
                 }
                 onTriggered: composer.startEdit(page.menuMessage)
             },
@@ -573,6 +633,15 @@ Kirigami.Page {
                 onTriggered: {
                     Sigmo.copyToClipboard(page.menuMessage.body);
                     page.win.showPassiveNotification(i18n("Copied"));
+                }
+            },
+            Kirigami.Action {
+                icon.name: "list-add"
+                text: i18nc("@action", "Add sticker pack")
+                visible: !messageMenu.m.outgoing && (messageMenu.m.attachments || []).some(a => a.sticker && a.pack_id)
+                onTriggered: {
+                    const a = page.menuMessage.attachments.find(x => x.sticker && x.pack_id);
+                    stickerInstall.run(Sigmo.installStickerPack(page.menuMessage.id, a.index));
                 }
             },
             Kirigami.Action {
@@ -593,6 +662,12 @@ Kirigami.Page {
                 onTriggered: infoDialog.open()
             }
         ]
+    }
+
+    PendingCommand {
+        id: stickerInstall
+        onSucceeded: data => page.win.showPassiveNotification(data.already ? i18n("You already have this sticker pack.")
+                                                                           : i18n("Sticker pack added."))
     }
 
     EmojiPicker {

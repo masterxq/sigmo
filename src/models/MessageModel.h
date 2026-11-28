@@ -44,6 +44,13 @@ public:
         CanEditRole,
         CanDeleteForEveryoneRole,
         MessageRole,
+        MentionsRole,
+        StylesRole,
+        ViewOnceRole,
+        PollRole,
+        StoryRole,
+        StoryReplyRole,
+        SharedContactsRole,
     };
     Q_ENUM(Roles)
 
@@ -62,6 +69,7 @@ public:
     qint64 newestIncomingTimestamp() const;
 
     Q_INVOKABLE void loadOlder();
+    // The message of a row, with names for its mentions (as the roles show it).
     Q_INVOKABLE QVariantMap get(int row) const;
     Q_INVOKABLE int indexOfId(qint64 id) const;
     // Finds the message (author, ts), loading older pages if needed (bounded). Returns the row or -1.
@@ -86,6 +94,8 @@ private:
     void reload();
     void onEvent(const QString &type, const QJsonObject &payload);
     bool sameGroup(const QVariantMap &newer, const QVariantMap &older) const;
+    // The message with "@Name" for its mentions (body, mentions, styles, quote.body), names from SigmoApi.
+    QVariantMap withNames(const QVariantMap &m) const;
     void touchNeighbours(int row);
     void setHasOlder(bool v);
 

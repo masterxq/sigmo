@@ -10,15 +10,15 @@ use futures::{FutureExt, StreamExt};
 use presage::libsignal_service::content::{Content, ContentBody};
 use presage::libsignal_service::prelude::ProtobufMessage;
 use presage::libsignal_service::proto::{
-    call_message, data_message, receipt_message, sync_message, typing_message, AttachmentPointer, DataMessage,
-    EditMessage,
+    body_range, call_message, data_message, receipt_message, sync_message, typing_message, AttachmentPointer,
+    BodyRange, DataMessage, EditMessage, StoryMessage,
 };
 use presage::libsignal_service::protocol::ServiceId;
 use presage::model::messages::Received;
 use presage::store::Thread;
 use serde_json::{json, Value};
 use tokio::task::AbortHandle;
-use tracing::{info, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 use crate::core::Core;
 use crate::ids::{self, SELF_THREAD};
@@ -26,8 +26,16 @@ use crate::timeline::{now_ms, NewMessage};
 
 /// `DataMessage.flags`: the message changes the chat's disappearing-messages timer.
 pub(crate) const FLAG_EXPIRATION_TIMER_UPDATE: u32 = 2;
+/// `DataMessage.flags`: the session was reset (no visible message).
+const FLAG_END_SESSION: u32 = 1;
+/// `DataMessage.flags`: the message only carries the sender's profile key.
+const FLAG_PROFILE_KEY_UPDATE: u32 = 4;
 /// `AttachmentPointer.flags`: recorded voice message.
 pub(crate) const FLAG_VOICE_MESSAGE: u32 = 1;
+/// `DataMessage.ProtocolVersion.CURRENT` of the protocol definitions Sigmo is built with.
+const PROTOCOL_VERSION: u32 = 8;
+/// Stories are visible this long after they were posted.
+pub(crate) const STORY_MS: i64 = 24 * 3600 * 1000;
 
 /// The running receive loop of a connection.
 pub struct ReceiveTask {
@@ -269,6 +277,17 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                         edit_message(core, &thread, &self_aci, em)?;
                     }
                 }
+                // Our own stories: those to a group show in the group; those to contacts are the user's own posts
+                // in "My Story", which no chat holds.
+                if let Some(sm) = &sent.story_message {
+                    match story_group(sm) {
+                        Some(mk) => {
+                            let ts = sent.timestamp.map(|t| t as i64).unwrap_or(ts_server);
+                            story(core, &ids::group_thread(&mk), &self_aci, sm, true, ts, ts_server)?;
+                        }
+                        None => debug!("own story to contacts not shown"),
+                    }
+                }
             }
             match &sm.content {
                 Some(sync_message::Content::Blocked(b)) => {
@@ -276,15 +295,23 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                     crate::sync::set(core, "blocked", "done", Some(b.acis.len() + b.acis_binary.len() + b.group_ids.len()), None);
                 }
                 Some(sync_message::Content::Verified(v)) => crate::profile::apply_verified_sync(core, v),
+                Some(sync_message::Content::ViewOnceOpen(v)) => {
+                    let author = ids::aci_of(v.sender_aci.as_deref(), v.sender_aci_binary.as_deref());
+                    if let (Some(author), Some(ts)) = (author, v.timestamp) {
+                        view_once_viewed(core, &author, ts as i64)?;
+                    }
+                }
                 Some(sync_message::Content::Configuration(c)) => {
                     crate::options::apply_config_sync(core, c);
                     crate::sync::set(core, "config", "done", None, None);
                 }
                 Some(sync_message::Content::FetchLatest(f)) => match f.r#type() {
                     sync_message::fetch_latest::Type::LocalProfile => crate::profile::refetch_profile(core, &self_aci),
-                    sync_message::fetch_latest::Type::StorageManifest => crate::sync::storage(core),
+                    sync_message::fetch_latest::Type::StorageManifest => crate::storage::schedule(core, false),
                     other => trace!(kind = ?other, "fetch-latest request not handled"),
                 },
+                Some(sync_message::Content::MessageRequestResponse(r)) => crate::deletes::apply_request_response(core, r),
+                Some(sync_message::Content::DeleteForMe(d)) => crate::deletes::apply_sync(core, d),
                 Some(sync_message::Content::Sent(_)) | None => {}
                 Some(other) => trace!(kind = sync_kind(other), "sync message not handled"),
             }
@@ -356,7 +383,17 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
             }
         }
         ContentBody::NullMessage(_) => {}
-        ContentBody::StoryMessage(_) => trace!("story not handled"),
+        ContentBody::StoryMessage(sm) => {
+            let thread = match story_group(sm) {
+                Some(mk) => ids::group_thread(&mk),
+                None => ids::contact_thread(&sender),
+            };
+            if is_blocked(core, &thread, &sender) {
+                return Ok(());
+            }
+            let ts = meta.client_timestamp.timestamp_millis();
+            story(core, &thread, &sender, sm, false, ts, ts_server)?;
+        }
         ContentBody::DecryptionErrorMessage(_) => trace!("decryption error message not handled"),
     }
     Ok(())
@@ -451,6 +488,10 @@ fn group_master_key(dm: &DataMessage) -> Option<[u8; 32]> {
 /// change set it (the group state, not the message, carries a group's timer).
 async fn refresh_group(core: &Rc<Core>, thread: &str, dm: &DataMessage) -> Option<i64> {
     let mk = group_master_key(dm)?;
+    if core.db.borrow().thread_join_request(thread).ok().flatten().is_some() {
+        crate::group_link::answer(core, thread, &mk, dm).await;
+        return None;
+    }
     if !group_needs_refresh(core, thread, dm) {
         return None;
     }
@@ -503,30 +544,9 @@ async fn data_message(
 ) -> Result<()> {
     let ts = dm.timestamp.map(|t| t as i64).unwrap_or(fallback_ts);
     let created = core.db.borrow().ensure_thread_of(thread).unwrap_or(false);
-
-    if let Some(data_message::Delete { target_sent_timestamp: Some(t) }) = &dm.delete {
-        let id = core.db.borrow().apply_remote_delete(author, *t as i64)?;
-        if let Some(id) = id {
-            core.emit_message(id, false);
+    if action(core, thread, author, dm, outgoing, ts, ts_server)? {
+        if created {
             core.emit_thread(thread);
-            core.emit_unread_total();
-        }
-        return Ok(());
-    }
-    if let Some(r) = &dm.reaction {
-        let target = ids::aci_of(r.target_author_aci.as_deref(), r.target_author_aci_binary.as_deref());
-        if let (Some(target), Some(target_ts)) = (target, r.target_sent_timestamp) {
-            let id = core.db.borrow().apply_reaction(
-                &target,
-                target_ts as i64,
-                author,
-                r.emoji.as_deref().unwrap_or_default(),
-                r.remove.unwrap_or(false),
-                ts,
-            )?;
-            if let Some(id) = id {
-                core.emit_message(id, false);
-            }
         }
         return Ok(());
     }
@@ -542,10 +562,18 @@ async fn data_message(
         body: dm.body.clone().unwrap_or_default(),
         kind: "text".into(),
         expires_in: i64::from(dm.expire_timer.unwrap_or(0)),
+        ranges: ranges_json(&dm.body_ranges),
         ..Default::default()
     };
     let explicit_timer = flags & FLAG_EXPIRATION_TIMER_UPDATE != 0;
     let is_group_change = dm.group_v2.as_ref().is_some_and(|g| g.group_change.is_some());
+    let extra = extra_json(dm, outgoing);
+    if let Some(question) = extra["poll"]["question"].as_str() {
+        // The question is the message's text: chat list, quotes and search see it.
+        msg.body = question.to_owned();
+    }
+    let has_content =
+        !msg.body.is_empty() || !dm.attachments.is_empty() || dm.sticker.is_some() || !extra.as_object().is_some_and(|o| o.is_empty());
     // One-to-one chats: every message carries the chat's timer. Groups keep it in the group state.
     let timer_update = if dm.group_v2.is_none() {
         let secs = i64::from(dm.expire_timer.unwrap_or(0));
@@ -557,12 +585,13 @@ async fn data_message(
         }
         (accepted && explicit_timer).then_some(secs)
     } else {
-        group_timer.filter(|_| is_group_change && msg.body.is_empty() && dm.attachments.is_empty())
+        group_timer.filter(|_| is_group_change && !has_content)
     };
     if let Some(secs) = timer_update {
         msg.kind = "system".into();
         msg.body = format!("expire_timer:{secs}");
         msg.expires_in = 0;
+        msg.ranges.clear();
         msg.read = true;
     } else if explicit_timer && dm.group_v2.is_none() {
         // A stale timer update (older version than the known one).
@@ -570,27 +599,48 @@ async fn data_message(
             core.emit_thread(thread);
         }
         return Ok(());
-    } else if is_group_change && msg.body.is_empty() && dm.attachments.is_empty() {
+    } else if is_group_change && !has_content {
         msg.kind = "system".into();
         msg.body = "group_update".into();
         msg.read = true;
-    } else if msg.body.is_empty() && dm.attachments.is_empty() && dm.sticker.is_none() {
-        // Profile key updates, polls, payments and other content without visible message.
-        if created {
+    } else if !has_content {
+        // Nothing to show: profile key updates, session resets, group messages that only move the revision. Content
+        // of a newer protocol (a sender marks it with the version it needs) is shown as a hint instead.
+        let version = dm.required_protocol_version.unwrap_or(0);
+        if version > PROTOCOL_VERSION && flags & (FLAG_PROFILE_KEY_UPDATE | FLAG_END_SESSION) == 0 {
+            debug!(thread = %thread, version, "message of a newer protocol version");
+            system_entry(core, thread, author, outgoing, ts, ts_server, "unsupported");
+        } else if created {
             core.emit_thread(thread);
         }
         return Ok(());
     }
+    if msg.kind == "text" && extra.as_object().is_some_and(|o| !o.is_empty()) {
+        msg.extra = extra;
+    }
     if let Some(q) = &dm.quote {
         if let (Some(qa), Some(qid)) = (ids::aci_of(q.author_aci.as_deref(), q.author_aci_binary.as_deref()), q.id) {
             msg.quote = Some((qa, qid as i64, q.text.clone().unwrap_or_default()));
+            msg.quote_ranges = ranges_json(&q.body_ranges);
         }
     }
-    msg.attachments = dm.attachments.iter().enumerate().map(|(i, a)| attachment_json(i, a)).collect();
-    if let Some(sticker) = dm.sticker.as_ref().and_then(|s| s.data.as_ref()) {
-        let mut a = attachment_json(msg.attachments.len(), sticker);
-        a["sticker"] = json!(true);
-        msg.attachments.push(a);
+    // Sent view-once media cannot be opened by its sender, also not on another own device.
+    let viewed = msg.extra["view_once"]["viewed"].as_bool() == Some(true);
+    if !viewed {
+        msg.attachments = dm.attachments.iter().enumerate().map(|(i, a)| attachment_json(i, a)).collect();
+    }
+    if let Some(s) = &dm.sticker {
+        if let Some(data) = &s.data {
+            let mut a = attachment_json(msg.attachments.len(), data);
+            a["sticker"] = json!(true);
+            a["emoji"] = json!(s.emoji.clone().unwrap_or_default());
+            if let (Some(pack), Some(key), Some(id)) = (&s.pack_id, &s.pack_key, s.sticker_id) {
+                a["pack_id"] = json!(hex::encode(pack));
+                a["sticker_id"] = json!(id);
+                a["_pack_key"] = json!(hex::encode(key));
+            }
+            msg.attachments.push(a);
+        }
     }
 
     let id = core.db.borrow().insert_message(&msg)?;
@@ -606,6 +656,252 @@ async fn data_message(
     }
     crate::attachments::auto_download(core, id);
     Ok(())
+}
+
+/// Applies a data message that acts on other messages or the chat (deletion, reaction, poll vote, ...) instead of
+/// being one. Returns whether `dm` was such an action.
+fn action(core: &Rc<Core>, thread: &str, author: &str, dm: &DataMessage, outgoing: bool, ts: i64, ts_server: i64) -> Result<bool> {
+    if let Some(data_message::Delete { target_sent_timestamp: Some(t) }) = &dm.delete {
+        let id = core.db.borrow().apply_remote_delete(author, *t as i64)?;
+        if let Some(id) = id {
+            core.emit_message(id, false);
+            core.emit_thread(thread);
+            core.emit_unread_total();
+        }
+        return Ok(true);
+    }
+    if let Some(d) = &dm.admin_delete {
+        // A group admin deletes someone's message for everyone.
+        let target = ids::aci_of(None, d.target_author_aci_binary.as_deref());
+        let admin = core.db.borrow().group_admin(thread, author).unwrap_or(false);
+        match (target, d.target_sent_timestamp) {
+            (Some(target), Some(t)) if admin => {
+                let id = core.db.borrow().apply_remote_delete(&target, t as i64)?;
+                if let Some(id) = id {
+                    core.emit_message(id, false);
+                    core.emit_thread(thread);
+                    core.emit_unread_total();
+                }
+            }
+            _ => debug!(thread = %thread, "deletion by someone who is no admin ignored"),
+        }
+        return Ok(true);
+    }
+    if let Some(r) = &dm.reaction {
+        let target = ids::aci_of(r.target_author_aci.as_deref(), r.target_author_aci_binary.as_deref());
+        if let (Some(target), Some(target_ts)) = (target, r.target_sent_timestamp) {
+            let emoji = r.emoji.as_deref().unwrap_or_default();
+            let remove = r.remove.unwrap_or(false);
+            let id = core.db.borrow().apply_reaction(&target, target_ts as i64, author, emoji, remove, ts)?;
+            match id {
+                Some(id) => core.emit_message(id, false),
+                // A reaction to a story that is not (or no longer) here: shown as a reply to the story.
+                None if dm.story_context.is_some() && !remove && !emoji.is_empty() => return Ok(false),
+                None => {}
+            }
+        }
+        return Ok(true);
+    }
+    if let Some(v) = &dm.poll_vote {
+        let target = ids::aci_of(None, v.target_author_aci_binary.as_deref());
+        if let (Some(target), Some(t)) = (target, v.target_sent_timestamp) {
+            let count = i64::from(v.vote_count.unwrap_or(0));
+            let id = core.db.borrow().apply_poll_vote(&target, t as i64, author, &v.option_indexes, count)?;
+            if let Some(id) = id {
+                core.emit_message(id, false);
+            }
+        }
+        return Ok(true);
+    }
+    if let Some(p) = &dm.poll_terminate {
+        if let Some(t) = p.target_sent_timestamp {
+            let ended = core.db.borrow().end_poll(author, t as i64)?;
+            if let Some((id, question)) = ended {
+                core.emit_message(id, false);
+                let question: String = question.chars().filter(|c| *c != '\n').take(100).collect();
+                system_entry(core, thread, author, outgoing, ts, ts_server, &format!("poll_ended:{question}"));
+            }
+        }
+        return Ok(true);
+    }
+    let note = if dm.pin_message.is_some() {
+        "message_pinned"
+    } else if dm.unpin_message.is_some() {
+        "message_unpinned"
+    } else if dm.group_call_update.is_some() {
+        "group_call"
+    } else if dm.payment.is_some() {
+        "payment"
+    } else if dm.gift_badge.is_some() {
+        "gift_badge"
+    } else {
+        return Ok(false);
+    };
+    // Content Sigmo has no view for: a line in the chat says what came.
+    system_entry(core, thread, author, outgoing, ts, ts_server, note);
+    Ok(true)
+}
+
+/// Content of a data message beyond text and files (`NewMessage::extra`), as an object (empty for none).
+fn extra_json(dm: &DataMessage, outgoing: bool) -> Value {
+    let mut extra = json!({});
+    if let Some(p) = &dm.poll_create {
+        extra["poll"] = json!({
+            "question": p.question.clone().unwrap_or_default(),
+            "multiple": p.allow_multiple.unwrap_or(false),
+            "options": p.options,
+        });
+    }
+    if dm.is_view_once == Some(true) && (!dm.attachments.is_empty() || outgoing) {
+        let mime = dm.attachments.first().and_then(|a| a.content_type.clone()).unwrap_or_default();
+        extra["view_once"] = json!({"viewed": outgoing, "mime": mime});
+    }
+    if !dm.contact.is_empty() {
+        extra["contacts"] = Value::Array(dm.contact.iter().map(shared_contact).collect());
+    }
+    if let Some(c) = &dm.story_context {
+        if let (Some(a), Some(t)) = (ids::aci_of(c.author_aci.as_deref(), c.author_aci_binary.as_deref()), c.sent_timestamp) {
+            let mut reply = json!({"author": a, "ts": t});
+            if let Some(r) = dm.reaction.as_ref().and_then(|r| r.emoji.clone()) {
+                reply["reaction"] = json!(r);
+            }
+            extra["story_reply"] = reply;
+        }
+    }
+    extra
+}
+
+/// A shared contact card: name, numbers, e-mail addresses, organization.
+fn shared_contact(c: &data_message::Contact) -> Value {
+    let name = c.name.as_ref().map_or_else(String::new, |n| {
+        if let Some(nick) = n.nickname.as_deref().filter(|s| !s.is_empty()) {
+            return nick.to_owned();
+        }
+        [&n.prefix, &n.given_name, &n.middle_name, &n.family_name, &n.suffix]
+            .into_iter()
+            .filter_map(|p| p.as_deref().filter(|s| !s.is_empty()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    let organization = c.organization.clone().unwrap_or_default();
+    json!({
+        "name": if name.is_empty() { organization.clone() } else { name },
+        "organization": organization,
+        "numbers": c.number.iter().filter_map(|p| p.value.clone()).collect::<Vec<_>>(),
+        "emails": c.email.iter().filter_map(|e| e.value.clone()).collect::<Vec<_>>(),
+    })
+}
+
+/// Signal body ranges as stored: `{start, length, aci}` for mentions, `{start, length, style}` for text styles.
+pub(crate) fn ranges_json(ranges: &[BodyRange]) -> Vec<Value> {
+    use body_range::{AssociatedValue, Style};
+    ranges
+        .iter()
+        .filter_map(|r| {
+            let mut v = json!({"start": r.start?, "length": r.length?});
+            match r.associated_value.as_ref()? {
+                AssociatedValue::MentionAci(s) => v["aci"] = json!(ids::aci_of(Some(s), None)?),
+                AssociatedValue::MentionAciBinary(b) => v["aci"] = json!(ids::aci_of(None, Some(b))?),
+                AssociatedValue::Style(s) => {
+                    v["style"] = json!(match Style::try_from(*s).ok()? {
+                        Style::Bold => "bold",
+                        Style::Italic => "italic",
+                        Style::Spoiler => "spoiler",
+                        Style::Strikethrough => "strikethrough",
+                        Style::Monospace => "monospace",
+                        Style::None => return None,
+                    })
+                }
+            }
+            Some(v)
+        })
+        .collect()
+}
+
+/// The group a story was posted to, if any.
+fn story_group(sm: &StoryMessage) -> Option<[u8; 32]> {
+    sm.group.as_ref()?.master_key.as_deref()?.try_into().ok()
+}
+
+/// A story shows in the chat of its author (or its group) until it expires, 24 hours after it was posted. It is
+/// no unread message and no notification, and does not move the chat up.
+fn story(core: &Rc<Core>, thread: &str, author: &str, sm: &StoryMessage, outgoing: bool, ts: i64, ts_server: i64) -> Result<()> {
+    use presage::libsignal_service::proto::{story_message::Attachment, text_attachment};
+    let posted = if ts_server > 0 { ts_server } else { ts };
+    if now_ms() - posted >= STORY_MS {
+        trace!("expired story");
+        return Ok(());
+    }
+    if thread.starts_with("g:") && !core.db.borrow().thread_exists(thread)? {
+        debug!("story of an unknown group");
+        return Ok(());
+    }
+    let created = core.db.borrow().ensure_thread_of(thread).unwrap_or(false);
+    let hex = |c: u32| format!("#{:06x}", c & 0x00ff_ffff);
+    let mut story = json!({"replies": sm.allows_replies.unwrap_or(false)});
+    let mut msg = NewMessage {
+        thread: thread.to_owned(),
+        author: author.to_owned(),
+        outgoing,
+        ts,
+        ts_server,
+        status: if outgoing { "sent" } else { "received" }.to_owned(),
+        kind: "story".into(),
+        expires_in: STORY_MS / 1000,
+        read: true,
+        ranges: ranges_json(&sm.body_ranges),
+        ..Default::default()
+    };
+    match &sm.attachment {
+        Some(Attachment::FileAttachment(a)) => {
+            msg.body = a.caption.clone().unwrap_or_default();
+            msg.attachments = vec![attachment_json(0, a)];
+        }
+        Some(Attachment::TextAttachment(t)) => {
+            msg.body = t.text.clone().unwrap_or_default();
+            let background = match &t.background {
+                Some(text_attachment::Background::Color(c)) => Some(*c),
+                Some(text_attachment::Background::Gradient(g)) => g.colors.first().copied().or(g.start_color),
+                None => None,
+            };
+            if let Some(c) = background {
+                story["background"] = json!(hex(c));
+            }
+            if let Some(c) = t.text_foreground_color {
+                story["foreground"] = json!(hex(c));
+            }
+            if let Some(url) = t.preview.as_ref().and_then(|p| p.url.clone()) {
+                story["url"] = json!(url);
+            }
+        }
+        None => {}
+    }
+    msg.extra = json!({"story": story});
+    let id = core.db.borrow().insert_message(&msg)?;
+    match id {
+        Some(id) => {
+            core.expiry_wake.notify_one();
+            core.emit_message(id, true);
+            core.emit_thread(thread);
+            crate::attachments::auto_download(core, id);
+        }
+        None if created => core.emit_thread(thread),
+        None => {}
+    }
+    Ok(())
+}
+
+/// View-once media was opened (here or on another own device): its files go away.
+pub(crate) fn view_once_viewed(core: &Core, author: &str, ts: i64) -> Result<Option<i64>> {
+    let id = core.db.borrow().view_once_viewed(author, ts)?;
+    if let Some(id) = id {
+        core.emit_message(id, false);
+        if let Some(thread) = core.db.borrow().message_thread(id)? {
+            core.emit_thread(&thread);
+        }
+        core.emit_unread_total();
+    }
+    Ok(id)
 }
 
 /// Stores a system entry (`body` = code) of `author` and emits it.
@@ -636,10 +932,11 @@ pub(crate) fn system_entry(core: &Core, thread: &str, author: &str, outgoing: bo
 fn edit_message(core: &Rc<Core>, thread: &str, author: &str, em: &EditMessage) -> Result<()> {
     let (Some(target), Some(dm)) = (em.target_sent_timestamp, &em.data_message) else { return Ok(()) };
     let edit_ts = dm.timestamp.map(|t| t as i64).unwrap_or_else(now_ms);
+    let ranges = ranges_json(&dm.body_ranges);
     let id = core
         .db
         .borrow()
-        .apply_edit(author, target as i64, dm.body.as_deref().unwrap_or_default(), edit_ts)?;
+        .apply_edit(author, target as i64, dm.body.as_deref().unwrap_or_default(), &ranges, edit_ts)?;
     if let Some(id) = id {
         core.emit_message(id, false);
         core.emit_thread(thread);
@@ -649,17 +946,23 @@ fn edit_message(core: &Rc<Core>, thread: &str, author: &str, em: &EditMessage) -
 
 /// Emits "notify" for a new, unread, unmuted message from someone else.
 fn notify(core: &Core, thread: &str, id: i64, author: &str, msg: &NewMessage) {
+    if crate::storage::state_unknown(core) {
+        debug!(%thread, "no notification before the chat state is known");
+        return;
+    }
     let db = core.db.borrow();
     if db.thread_muted(thread, now_ms()).unwrap_or(false) || author == db.self_aci() {
         return;
     }
     let t = db.thread_json(thread).ok().flatten().unwrap_or(Value::Null);
     let sender_name = db.display_name(author).unwrap_or_default();
+    let attachments = Value::Array(msg.attachments.clone()).to_string();
     let body = if msg.body.is_empty() {
-        msg.attachments.first().and_then(|a| a["mime"].as_str()).unwrap_or_default().to_owned()
+        crate::timeline::snippet_of("", &attachments, &msg.extra)
     } else {
         msg.body.clone()
     };
+    let mentions: Vec<&Value> = msg.ranges.iter().filter(|r| r["aci"].is_string()).collect();
     core.emit.emit(
         "notify",
         json!({
@@ -667,6 +970,8 @@ fn notify(core: &Core, thread: &str, id: i64, author: &str, msg: &NewMessage) {
             "message_id": id,
             "title": t["title"],
             "body": body,
+            "mentions": mentions,
+            "kind": crate::timeline::content_kind(&msg.kind, &attachments, &msg.extra),
             "sender_name": sender_name,
             "avatar": t["avatar"],
         }),

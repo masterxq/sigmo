@@ -50,5 +50,7 @@ private:
     bool m_done = false;
     bool m_startTried = false;
     int m_retries = 0;
+    // Why the Secret Service could not be reached the last time (logged only when it stays away).
+    QString m_lastError;
     GCancellable *m_cancel = nullptr;
 };

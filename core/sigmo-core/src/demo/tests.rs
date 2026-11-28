@@ -254,3 +254,185 @@ fn contact_lookup_in_the_demo() {
     let found = d.cmd(json!({"cmd": "contact_lookup", "phone": "+4915199999999"}));
     assert_eq!(found["ok"], true);
 }
+
+#[test]
+fn stickers_polls_and_mentions_in_the_demo() {
+    let d = Demo::start(json!({}));
+    let packs = d.cmd(json!({"cmd": "sticker_packs"}));
+    let list = packs["data"]["packs"].as_array().unwrap().clone();
+    assert_eq!(list.len(), 1, "{packs}");
+    let stickers = list[0]["stickers"].as_array().unwrap();
+    assert_eq!(stickers.len(), 4);
+    assert!(stickers.iter().all(|s| std::path::Path::new(s["file"].as_str().unwrap()).exists()));
+
+    let mia = d.thread_of("Mia Hoffmann");
+    let sent = d.cmd(json!({"cmd": "send", "thread": mia["id"], "sticker": {"pack_id": list[0]["id"], "sticker_id": 2}}));
+    assert_eq!(sent["ok"], true, "{sent}");
+    let m = d.q(json!({"q": "message", "id": sent["data"]["message_id"]}));
+    assert_eq!((m["attachments"][0]["sticker"].as_bool(), m["attachments"][0]["emoji"].as_str()), (Some(true), Some("😎")));
+    d.connect();
+    d.wait("sticker sent", |e| e["ev"] == "message_updated" && e["message"]["id"] == m["id"] && e["message"]["status"] == "sent");
+
+    // The pack of Ben's sticker in the hiking group is not installed yet.
+    let hike = d.thread_of("Wandergruppe Harz");
+    let messages = d.q(json!({"q": "messages", "thread": hike["id"], "limit": 500}));
+    let messages = messages.as_array().unwrap();
+    let ben = messages.iter().find(|m| m["attachments"][0]["sticker"] == true).unwrap();
+    assert!(list.iter().all(|p| p["id"] != ben["attachments"][0]["pack_id"]));
+    let installed = d.cmd(json!({"cmd": "sticker_pack_install", "message_id": ben["id"], "index": 0}));
+    assert_eq!(installed["ok"], true, "{installed}");
+    assert_eq!(d.cmd(json!({"cmd": "sticker_packs"}))["data"]["packs"].as_array().unwrap().len(), 2);
+
+    let poll = messages.iter().find(|m| m["poll"].is_object()).unwrap();
+    assert_eq!(poll["poll"]["voters"], 3);
+    assert_eq!(poll["poll"]["options"][1]["votes"], 2);
+    assert!(messages.iter().any(|m| m["mentions"].as_array().unwrap().len() == 2));
+    assert!(messages.iter().any(|m| m["styles"][0]["style"] == "spoiler"));
+    assert_eq!(hike["unread"], 5);
+    let mia_messages = d.q(json!({"q": "messages", "thread": mia["id"], "limit": 500}));
+    let mia_messages = mia_messages.as_array().unwrap();
+    assert!(mia_messages.iter().any(|m| m["kind"] == "story"));
+    assert!(mia_messages.iter().any(|m| m["view_once"]["viewed"] == false));
+    assert!(mia_messages.iter().any(|m| m["story_reply"].is_object()));
+}
+
+/// The invite link in the newest message of a chat that carries one.
+fn link_in(d: &Demo, title: &str) -> String {
+    let messages = d.q(json!({"q": "messages", "thread": d.thread_of(title)["id"], "limit": 200}));
+    let body = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|m| m["body"].as_str().filter(|b| b.contains("https://signal.group/#")))
+        .unwrap_or_else(|| panic!("no link in {title}"))
+        .to_owned();
+    body[body.find("https://").unwrap()..].split_whitespace().next().unwrap().to_owned()
+}
+
+fn system_bodies(d: &Demo, thread: &Value) -> Vec<String> {
+    let messages = d.q(json!({"q": "messages", "thread": thread, "limit": 200}));
+    messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["kind"] == "system")
+        .map(|m| m["body"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn joining_through_invite_links() {
+    let d = Demo::start(json!({}));
+
+    // An open link: join at once.
+    let run = link_in(&d, "Emma Klein");
+    let info = d.cmd(json!({"cmd": "group_link_info", "link": run}));
+    assert_eq!(info["ok"], true, "{info}");
+    let info = &info["data"];
+    assert_eq!((info["title"].as_str(), info["member_count"].as_i64()), (Some("Lauftreff Nord"), Some(3)));
+    assert_eq!((info["approval"].as_bool(), info["state"].as_str()), (Some(false), Some("none")));
+    assert!(!info["avatar"].as_str().unwrap().is_empty());
+    let joined = d.cmd(json!({"cmd": "group_join", "link": run.replacen("https://", "sgnl://", 1)}));
+    assert_eq!(joined["data"]["state"], "member", "{joined}");
+    let thread = joined["data"]["thread"].clone();
+    assert_eq!(thread, info["group"]);
+    let t = d.q(json!({"q": "thread", "thread": thread}));
+    assert_eq!((t["left"].as_bool(), t["requested"].as_bool(), t["member_count"].as_i64()), (Some(false), Some(false), Some(4)));
+    assert_eq!(system_bodies(&d, &thread), ["member_joined"]);
+    assert_eq!(d.cmd(json!({"cmd": "group_link_info", "link": run}))["data"]["state"], "member");
+
+    // Broken and reset links.
+    assert_eq!(d.cmd(json!({"cmd": "group_link_info", "link": "https://signal.group/#xyz"}))["error"], "invalid_link");
+    let repair = link_in(&d, "Finn Wolf");
+    let mut wrong = crate::group_link::parse(&repair).unwrap();
+    wrong.password[0] ^= 1;
+    assert_eq!(d.cmd(json!({"cmd": "group_join", "link": wrong.to_url()}))["error"], "link_inactive");
+    // Our own group still shows when its link was reset.
+    let mut reset = crate::group_link::parse(&run).unwrap();
+    reset.password[0] ^= 1;
+    assert_eq!(d.cmd(json!({"cmd": "group_link_info", "link": reset.to_url()}))["data"]["state"], "member");
+
+    // With approval: the request waits as a placeholder chat; withdrawing removes it.
+    let info = d.cmd(json!({"cmd": "group_link_info", "link": repair}))["data"].clone();
+    assert_eq!((info["approval"].as_bool(), info["state"].as_str()), (Some(true), Some("none")));
+    let asked = d.cmd(json!({"cmd": "group_join", "link": repair}));
+    assert_eq!(asked["data"]["state"], "requested", "{asked}");
+    let thread = asked["data"]["thread"].clone();
+    let t = d.q(json!({"q": "thread", "thread": thread}));
+    assert_eq!((t["title"].as_str(), t["left"].as_bool(), t["requested"].as_bool()), (Some("Repair-Café Helfer"), Some(true), Some(true)));
+    assert_eq!(system_bodies(&d, &thread), ["join_requested"]);
+    assert_eq!(d.cmd(json!({"cmd": "group_link_info", "link": repair}))["data"]["state"], "requested");
+    let cancelled = d.cmd(json!({"cmd": "group_join_cancel", "group": thread}));
+    assert_eq!(cancelled["data"]["state"], "cancelled", "{cancelled}");
+    assert!(d.q(json!({"q": "thread", "thread": thread})).is_null());
+    assert_eq!(d.cmd(json!({"cmd": "group_link_info", "link": repair}))["data"]["state"], "none");
+
+    // An admin declines (before the demo admin would approve); the answer arrives with the connection.
+    assert_eq!(d.cmd(json!({"cmd": "group_join", "link": repair}))["data"]["state"], "requested");
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "answer_join", "thread": thread, "approve": false}))["ok"], true);
+    d.connect();
+    d.wait("declined", |e| e["ev"] == "message_new" && e["message"]["body"] == "join_request_declined");
+    let t = d.q(json!({"q": "thread", "thread": thread}));
+    assert_eq!((t["left"].as_bool(), t["requested"].as_bool()), (Some(true), Some(false)));
+    let declined = d.q(json!({"q": "messages", "thread": thread}));
+    let last = declined.as_array().unwrap().last().unwrap();
+    assert_eq!((last["author_name"].as_str(), last["outgoing"].as_bool()), (Some("Finn Wolf"), Some(false)));
+
+    // Asked again: the demo admin approves a few seconds later, the chat becomes the group.
+    assert_eq!(d.cmd(json!({"cmd": "group_join", "link": repair}))["data"]["state"], "requested");
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        let t = d.q(json!({"q": "thread", "thread": thread}));
+        if t["requested"] == false && t["left"] == false {
+            assert_eq!(t["member_count"], 3);
+            break;
+        }
+        assert!(Instant::now() < until, "request not approved: {t}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(system_bodies(&d, &thread).last().map(String::as_str), Some("join_request_approved"));
+    let group = d.q(json!({"q": "group", "group": thread}));
+    assert!(group["members"].as_array().unwrap().iter().any(|m| m["role"] == "admin" && m["name"] == "Finn Wolf"));
+}
+
+#[test]
+fn admins_answer_requests_to_join() {
+    let d = Demo::start(json!({}));
+    let hike = d.thread_of("Wandergruppe Harz")["id"].clone();
+    let requesting = |d: &Demo| d.q(json!({"q": "group", "group": hike}))["requesting"].as_array().unwrap().clone();
+    assert!(requesting(&d).is_empty());
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "ask_to_join", "thread": hike, "who": "paula"}))["ok"], true);
+    d.connect();
+    let until = Instant::now() + Duration::from_secs(10);
+    // The request shows with the name from the profile (its key comes with the group state).
+    while requesting(&d).first().is_none_or(|r| r["name"] != "Paula Richter") {
+        assert!(Instant::now() < until, "request not seen: {:?}", requesting(&d));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let r = requesting(&d);
+    let paula = r[0]["aci"].clone();
+    let answer = |approve: bool| d.cmd(json!({"cmd": "group_answer_request", "group": hike, "member": paula, "approve": approve}));
+    assert_eq!(answer(true)["ok"], true);
+    assert!(requesting(&d).is_empty());
+    let members = d.q(json!({"q": "group", "group": hike}))["members"].clone();
+    assert!(members.as_array().unwrap().iter().any(|m| m["aci"] == paula));
+    // Nothing left to answer.
+    assert_eq!(answer(false)["error"], "not_found");
+}
+
+#[test]
+fn chat_state_changed_on_the_phone_arrives() {
+    let d = Demo::start(json!({}));
+    d.connect();
+    let family = d.thread_of("Familie")["id"].clone();
+    let r = d.cmd(json!({"cmd": "demo", "action": "phone_state", "thread": family, "muted_until": 0, "archived": true}));
+    assert_eq!(r["ok"], true, "{r}");
+    d.wait("unmuted and archived", |e| {
+        e["ev"] == "thread_updated" && e["thread"]["id"] == family && e["thread"]["muted_until"] == 0 && e["thread"]["archived"] == true
+    });
+    // And back from here: the command answers at once, the storage service follows in the background.
+    let r = d.cmd(json!({"cmd": "thread_mute", "thread": family, "until": -1}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(d.thread_of("Familie")["muted_until"], -1);
+}

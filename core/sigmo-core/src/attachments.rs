@@ -83,7 +83,7 @@ fn file_path(dir: &Path, message_id: i64, index: u64, ext: &str) -> PathBuf {
     dir.join(format!("{message_id}_{index}.{ext}"))
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);

@@ -13,7 +13,9 @@ use presage::libsignal_service::configuration::{Endpoint, ServiceConfiguration, 
 use presage::libsignal_service::profile_cipher::ProfileCipher;
 use presage::libsignal_service::profile_name::ProfileName;
 use presage::libsignal_service::protocol::Aci;
-use presage::libsignal_service::push_service::{AttachmentV2UploadAttributes, HttpAuthOverride, PushService};
+use presage::libsignal_service::prelude::ProtobufMessage;
+use presage::libsignal_service::proto::{ReadOperation, StorageItem, StorageItems, StorageManifest, WriteOperation};
+use presage::libsignal_service::push_service::{AttachmentV2UploadAttributes, HttpAuth, HttpAuthOverride, PushService};
 use presage::libsignal_service::websocket::profile::SignalServiceProfile;
 use presage::libsignal_service::zkgroup::profiles::{
     ExpiringProfileKeyCredential, ExpiringProfileKeyCredentialResponse, ProfileKey,
@@ -167,6 +169,82 @@ pub async fn write_profile<R: Rng + CryptoRng>(
     let mut cdn = PushService::new(servers, None, USER_AGENT);
     cdn.upload_to_cdn0("", form, "file".into(), std::io::Cursor::new(encrypted)).await.context("avatar upload")?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------- storage service
+
+// Endpoints as in libsignal-service-rs `StorageService` (`src/storage_service.rs`, AGPL-3.0-or-later), which
+// has no write; the write follows the Signal service (`PUT /v1/storage`, 409 with the current manifest).
+
+/// Credentials for the storage service (`GET /v1/storage/auth`), valid for about a day.
+pub async fn storage_auth(push: &PushService) -> Result<HttpAuth> {
+    #[derive(Deserialize)]
+    struct Auth {
+        username: String,
+        password: String,
+    }
+    let body = get_bytes(push, Endpoint::service("/v1/storage/auth"), HttpAuthOverride::NoOverride, "storage auth").await?;
+    let auth: Auth = serde_json::from_slice(&body)?;
+    Ok(HttpAuth { username: auth.username, password: auth.password })
+}
+
+/// Answer of `storage_manifest`.
+pub enum ManifestAnswer {
+    /// The server has the version we know.
+    Unchanged,
+    /// The account has no storage service data at all.
+    Absent,
+    Manifest(StorageManifest),
+}
+
+/// The encrypted manifest, or `Unchanged` when the server's version is `known` (0: always the manifest).
+pub async fn storage_manifest(push: &PushService, auth: &HttpAuth, known: u64) -> Result<ManifestAnswer> {
+    let path = if known == 0 { "/v1/storage/manifest".to_owned() } else { format!("/v1/storage/manifest/version/{known}") };
+    let response = push
+        .request(Method::GET, Endpoint::storage(path), HttpAuthOverride::Identified(auth.clone()))?
+        .send()
+        .await
+        .context("storage manifest")?;
+    match response.status() {
+        StatusCode::NO_CONTENT => Ok(ManifestAnswer::Unchanged),
+        StatusCode::NOT_FOUND => Ok(ManifestAnswer::Absent),
+        s => {
+            check(s, "storage manifest")?;
+            Ok(ManifestAnswer::Manifest(StorageManifest::decode(response.bytes().await?)?))
+        }
+    }
+}
+
+/// Encrypted items by key (`PUT /v1/storage/read`); keys the server does not have are left out.
+pub async fn storage_read(push: &PushService, auth: &HttpAuth, keys: Vec<Vec<u8>>) -> Result<Vec<StorageItem>> {
+    let body = ReadOperation { read_key: keys }.encode_to_vec();
+    let response = push
+        .request(Method::PUT, Endpoint::storage("/v1/storage/read"), HttpAuthOverride::Identified(auth.clone()))?
+        .header("Content-Type", "application/x-protobuf")
+        .body(body)
+        .send()
+        .await
+        .context("storage read")?;
+    check(response.status(), "storage read")?;
+    Ok(StorageItems::decode(response.bytes().await?)?.items)
+}
+
+/// Writes a new manifest with its inserted and deleted items (`PUT /v1/storage`). `Some(manifest)`: another
+/// device wrote first (409); nothing was written and the server's current manifest is returned.
+pub async fn storage_write(push: &PushService, auth: &HttpAuth, op: WriteOperation) -> Result<Option<StorageManifest>> {
+    let response = push
+        .request(Method::PUT, Endpoint::storage("/v1/storage"), HttpAuthOverride::Identified(auth.clone()))?
+        .header("Content-Type", "application/x-protobuf")
+        .body(op.encode_to_vec())
+        .send()
+        .await
+        .context("storage write")?;
+    if response.status() == StatusCode::CONFLICT {
+        let body = response.bytes().await.unwrap_or_default();
+        return Ok(Some(StorageManifest::decode(body).unwrap_or_default()));
+    }
+    check(response.status(), "storage write")?;
+    Ok(None)
 }
 
 #[cfg(test)]

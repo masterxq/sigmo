@@ -131,19 +131,57 @@ presage-Manager und keine Verbindung. Ohne Oberfläche: `sigmo-cli <leerer Ordne
 - Anhänge liegen derzeit entschlüsselt (0600) unter `attachments/`, Vorschaubilder klein vorberechnet. Offen:
   verschlüsselter Cache (Entscheidung steht aus).
 - Volltextsuche über eine FTS5-Trigrammtabelle in `sigmo.db`.
+- Spiegel des Storage Service in `sigmo.db` (`storage_records`: gelesene Datensätze als Klartext, unverändert, mit
+  Chat und Chat-Zustand; `storage_pending`: hier geänderter, noch nicht geschriebener Zustand; Manifest im `kv`).
+
+## Abgleich mit den eigenen Geräten
+
+Sigmo ist meist gekoppeltes Gerät neben dem Telefon; was eines der Geräte an Chats ändert, sollen alle zeigen. Ein
+Weg je Zustand im Kern: `chat_state::apply` (stumm, archiviert, blockiert) und `deletes` (für mich gelöscht,
+gelöschte Chats) nehmen Änderungen von Befehlen und von anderen Geräten gleich entgegen, speichern sie und melden
+sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: Chat-Zustand über den Storage Service
+(`storage`), Löschungen und Blockliste als Sync-Nachricht.
+
+- Storage Service: verschlüsselte Datensätze des Kontos unter einem versionierten Manifest, geteilt mit Telefon und
+  anderen Clients. Der Kern liest nur Geänderte (neue Datensatz-IDs), schreibt Änderungen in die vorhandenen
+  Datensätze auf Protobuf-Ebene (unbekannte Felder und Datensätze bleiben Byte für Byte erhalten; prost würde sie
+  verwerfen, daher eigene Entschlüsselung in `storage/crypto.rs` nach dem Schema von libsignal-service) und
+  behandelt gleichzeitiges Schreiben anderer Geräte über die Version (409: lesen, neu schreiben). Neue Datensätze
+  legt Sigmo nicht an (das Hauptgerät tut es; doppelte Einträge wären die Folge).
+- Ein neu gekoppeltes Gerät benachrichtigt erst, wenn der Storage Service gelesen ist, damit stumme Chats von
+  Anfang an still sind.
+- Der Demo-Dienst hat einen eigenen Storage Service mit denselben Regeln (Version, Konsistenz von Manifest und
+  Einträgen) und spielt das Telefon (`demo {action:"phone_state"}`).
 
 ## Funktionsumfang
 
 | Bereich | Inhalt | Grundlage |
 |---|---|---|
-| Konto | Hauptgerät (SMS, Anruf in derselben Sitzung nach SMS-Versuch, Captcha), Zweitgerät per QR-Code, PIN/SVR, Geräteliste, Abmelden | presage Registration/Linking, eigener Ablauf für Sitzungswiederverwendung |
+| Konto | Hauptgerät (SMS, Anruf in derselben Sitzung nach SMS-Versuch, Captcha), Zweitgerät per QR-Code, Geräteliste, Abmelden; keine Signal-PIN (siehe unten) | presage Registration/Linking, eigener Ablauf für Sitzungswiederverwendung |
 | Profil | Name, Info, Bild setzen und ändern, Benutzername | presage `update_profile`, AccountManager |
-| Chats | Text, Antworten (Zitat), Reaktionen, Bearbeiten, Löschen für mich/alle, Lesebestätigungen, Tippanzeige, verschwindende Nachrichten, Entwürfe, Suche, Stummschalten, Archiv | DataMessage, EditMessage, ReceiptMessage, TypingMessage |
+| Chats | Text, Antworten (Zitat), Reaktionen, Bearbeiten, Löschen für mich/alle, Lesebestätigungen, Tippanzeige, verschwindende Nachrichten, Entwürfe, Suche, Stummschalten, Archiv; Stummschalten, Archiv, Blockieren und Löschen für mich mit den eigenen Geräten abgeglichen | DataMessage, EditMessage, ReceiptMessage, TypingMessage, Storage Service, SyncMessage (DeleteForMe, MessageRequestResponse) |
 | Anhänge | Bilder, Dateien, Sprachnachrichten, Sticker anzeigen | AttachmentPointer, CDN |
-| Gruppen | Erstellen, Namen/Bild/Beschreibung ändern, Mitglieder einladen/entfernen, Rollen, Einladungslink, Verlassen, aus dem Verlauf löschen | libsignal-service GroupsManager (presage hat dafür keine API) |
+| Gruppen | Erstellen, Namen/Bild/Beschreibung ändern, Mitglieder einladen/entfernen, Rollen, Verlassen, aus dem Verlauf löschen; per Einladungslink beitreten oder anfragen (Links aus Nachrichten, Browser, `sgnl://`), Anfragen als Admin beantworten; Einladungslink anzeigen und kopieren (verwalten noch nicht) | libsignal-service GroupsManager (presage hat dafür keine API) |
 | Kontakte | neue Chats per Nummer (CDSI) oder Benutzername, optional Telefonbuch (KPeople) | presage `discover_contacts_by_phone_number`, `lookup_username` |
 | Sicherheit | Sicherheitsnummer prüfen, Identitätswechsel anzeigen, Blockieren | libsignal IdentityKeyStore |
 | Anrufe | Platzhalter: Knöpfe und Anrufliste vorhanden, eingehende Anrufe als Hinweis | später RingRTC |
+
+## Signal-PIN und Registrierungssperre
+
+Sigmo setzt keine Signal-PIN und keine Registrierungssperre und kann eine gesperrte Nummer nicht registrieren.
+Die PIN schützt den Master-Key des Kontos (aus dem Account Entropy Pool) im SVR2-Enklave von Signal; die
+Registrierungssperre ist ein daraus abgeleitetes Token am Server. Beides verwaltet das Hauptgerät.
+
+- Gekoppeltes Gerät (der Normalfall): nicht sinnvoll. Kein offizieller Zweitgerät-Client bietet es an; das
+  Telefon kennt seine PIN selbst (PIN-Erinnerungen, erneute Sicherung bei Enklave-Wechseln) und würde eine auf dem
+  Zweitgerät gesetzte PIN nicht kennen bzw. später überschreiben. Ob die Sperre an ist, kann ein Gerät nicht
+  abfragen. Sigmo zeigt in den Einstellungen nur, dass das Telefon PIN und Sperre verwaltet.
+- Sigmo als Hauptgerät: technisch möglich, die Bausteine liefert libsignal (v0.106.2: `libsignal-account-keys` für
+  AEP, PIN-Hash und Sperr-Token, `libsignal-net` mit SVR2-Client und Enklave-Attestierung); libsignal-service-rs und
+  presage bieten keine SVR-Aufrufe. Fehlend: SVR2-Zugangsdaten (`/v2/svr/auth`), Sicherung und Wiederherstellung
+  über libsignal-net, Sperre setzen/löschen, PIN-Schritt bei der Registrierung (Antwort 423 mit SVR2-Zugang),
+  Demo-Attrappe, Oberfläche. Ohne Testkonto nicht prüfbar; Fehler kosten echte PIN-Versuche oder sperren die
+  Nummer. Entwurf mit Aufwand: `docs/entwurf-signal-pin.md`.
 
 ## Verbindung und Strom
 

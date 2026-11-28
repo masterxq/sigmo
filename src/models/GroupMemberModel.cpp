@@ -47,6 +47,8 @@ QVariant GroupMemberModel::data(const QModelIndex &index, int role) const
         return m.value(QStringLiteral("role")).toString() == QLatin1String("admin");
     case PendingRole:
         return m.value(QStringLiteral("pending")).toBool();
+    case RequestingRole:
+        return m.value(QStringLiteral("requesting")).toBool();
     case AvatarRole:
         if (isSelf)
             return api->profile().value(QStringLiteral("avatar"));
@@ -58,6 +60,8 @@ QVariant GroupMemberModel::data(const QModelIndex &index, int role) const
     case SubtitleRole: {
         if (m.value(QStringLiteral("pending")).toBool())
             return i18n("Invited");
+        if (m.value(QStringLiteral("requesting")).toBool())
+            return i18n("Asks to join");
         const QString number = api ? api->contact(aci).value(QStringLiteral("number")).toString() : QString();
         return number.isEmpty() ? QString() : api->formatPhone(number);
     }
@@ -71,6 +75,7 @@ QHash<int, QByteArray> GroupMemberModel::roleNames() const
         {AciRole, "aci"},         {NameRole, "name"},     {RoleRole, "role"},
         {IsAdminRole, "isAdmin"}, {PendingRole, "pending"}, {AvatarRole, "avatar"},
         {IsSelfRole, "isSelf"},   {ColorRole, "avatarColor"}, {SubtitleRole, "subtitle"},
+        {RequestingRole, "requesting"},
     };
 }
 
@@ -111,6 +116,7 @@ void GroupMemberModel::reload()
     m_rows.clear();
     m_info.clear();
     m_memberCount = 0;
+    m_pendingCount = 0;
     auto *api = SigmoApi::instance();
     if (api && !m_group.isEmpty()) {
         m_info = api->group(m_group);
@@ -136,6 +142,12 @@ void GroupMemberModel::reload()
             auto p = v.toMap();
             p.insert(QStringLiteral("pending"), true);
             m_rows << p;
+            ++m_pendingCount;
+        }
+        for (const auto &v : m_info.value(QStringLiteral("requesting")).toList()) {
+            auto r = v.toMap();
+            r.insert(QStringLiteral("requesting"), true);
+            m_rows << r;
         }
     }
     endResetModel();

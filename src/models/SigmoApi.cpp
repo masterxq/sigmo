@@ -10,6 +10,7 @@
 #include <KLocalizedString>
 
 #include <QClipboard>
+#include <QDesktopServices>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QLocale>
@@ -17,6 +18,8 @@
 #include <QTimer>
 #include <QUrl>
 #include <QUuid>
+
+#include <utility>
 
 namespace
 {
@@ -275,6 +278,12 @@ QString SigmoApi::errorText(const QString &cmd, const QString &error) const
         reason = i18nc("@info command failed", "changed meanwhile, please try again");
     else if (code == QLatin1String("rejected"))
         reason = i18nc("@info command failed", "the server refused it");
+    else if (code == QLatin1String("invalid_link"))
+        reason = i18nc("@info command failed", "this is not a valid group link");
+    else if (code == QLatin1String("link_inactive"))
+        reason = i18nc("@info command failed", "the group link is not active, or an admin removed you from the group");
+    else if (code == QLatin1String("poll_ended"))
+        reason = i18nc("@info command failed", "the poll has ended");
     else if (code == QLatin1String("unknown_command"))
         reason = i18nc("@info command failed", "not available in this version");
     else
@@ -291,6 +300,14 @@ QString SigmoApi::errorText(const QString &cmd, const QString &error) const
         action = i18nc("@info failed action", "Deleting failed");
     else if (cmd == QLatin1String("attachment_download"))
         action = i18nc("@info failed action", "Download failed");
+    else if (cmd.startsWith(QLatin1String("sticker_")))
+        action = i18nc("@info failed action", "Loading the stickers failed");
+    else if (cmd.startsWith(QLatin1String("poll_")))
+        action = i18nc("@info failed action", "Changing the poll failed");
+    else if (cmd == QLatin1String("view_once_open"))
+        action = i18nc("@info failed action", "Opening failed");
+    else if (cmd == QLatin1String("group_link_info") || cmd == QLatin1String("group_join"))
+        action = i18nc("@info failed action", "Joining the group failed");
     else if (cmd.startsWith(QLatin1String("group_")))
         action = i18nc("@info failed action", "Changing the group failed");
     else if (cmd.startsWith(QLatin1String("thread_")) || cmd == QLatin1String("block"))
@@ -654,18 +671,10 @@ qint64 SigmoApi::registerPrimary(const QString &phone, const QString &captcha, c
     return run(QStringLiteral("register_primary"), f);
 }
 
-qint64 SigmoApi::confirmCode(const QString &code, const QString &pin)
+qint64 SigmoApi::confirmCode(const QString &code)
 {
-    QJsonObject f{{QStringLiteral("code"), code}};
-    if (!pin.isEmpty())
-        f.insert(QStringLiteral("pin"), pin);
     m_registrationAnswered = false;
-    return run(QStringLiteral("confirm_code"), f);
-}
-
-qint64 SigmoApi::setPin(const QString &pin)
-{
-    return run(QStringLiteral("set_pin"), {{QStringLiteral("pin"), pin}});
+    return run(QStringLiteral("confirm_code"), {{QStringLiteral("code"), code}});
 }
 
 qint64 SigmoApi::logout()
@@ -698,7 +707,7 @@ qint64 SigmoApi::requestSync(const QString &what)
 }
 
 qint64 SigmoApi::sendMessage(const QString &thread, const QString &body, const QVariantMap &quote,
-                             const QStringList &attachments)
+                             const QStringList &attachments, const QVariantList &mentions)
 {
     QJsonObject f{{QStringLiteral("thread"), thread},
                   {QStringLiteral("body"), body},
@@ -708,7 +717,56 @@ qint64 SigmoApi::sendMessage(const QString &thread, const QString &body, const Q
                                                       {QStringLiteral("ts"), quote.value(QStringLiteral("ts")).toLongLong()}});
     if (!attachments.isEmpty())
         f.insert(QStringLiteral("attachments"), toArray(attachments));
+    if (!mentions.isEmpty())
+        f.insert(QStringLiteral("mentions"), QJsonArray::fromVariantList(mentions));
     return run(QStringLiteral("send"), f);
+}
+
+qint64 SigmoApi::sendSticker(const QString &thread, const QString &packId, int stickerId, const QVariantMap &quote)
+{
+    QJsonObject f{{QStringLiteral("thread"), thread},
+                  {QStringLiteral("sticker"), QJsonObject{{QStringLiteral("pack_id"), packId}, {QStringLiteral("sticker_id"), stickerId}}},
+                  {QStringLiteral("local_id"), QUuid::createUuid().toString(QUuid::WithoutBraces)}};
+    if (!quote.isEmpty())
+        f.insert(QStringLiteral("quote"), QJsonObject{{QStringLiteral("author"), quote.value(QStringLiteral("author")).toString()},
+                                                      {QStringLiteral("ts"), quote.value(QStringLiteral("ts")).toLongLong()}});
+    return run(QStringLiteral("send"), f);
+}
+
+qint64 SigmoApi::requestStickerPacks()
+{
+    return run(QStringLiteral("sticker_packs"), {});
+}
+
+qint64 SigmoApi::installStickerPack(qint64 messageId, int index)
+{
+    return run(QStringLiteral("sticker_pack_install"), {{QStringLiteral("message_id"), messageId}, {QStringLiteral("index"), index}});
+}
+
+qint64 SigmoApi::createPoll(const QString &thread, const QString &question, const QStringList &options, bool multiple)
+{
+    return run(QStringLiteral("poll_create"), {{QStringLiteral("thread"), thread},
+                                               {QStringLiteral("question"), question},
+                                               {QStringLiteral("options"), toArray(options)},
+                                               {QStringLiteral("multiple"), multiple}});
+}
+
+qint64 SigmoApi::votePoll(const QString &thread, const QString &targetAuthor, qint64 targetTs, const QVariantList &options)
+{
+    return run(QStringLiteral("poll_vote"), {{QStringLiteral("thread"), thread},
+                                             {QStringLiteral("target_author"), targetAuthor},
+                                             {QStringLiteral("target_ts"), targetTs},
+                                             {QStringLiteral("options"), QJsonArray::fromVariantList(options)}});
+}
+
+qint64 SigmoApi::endPoll(const QString &thread, qint64 targetTs)
+{
+    return run(QStringLiteral("poll_end"), {{QStringLiteral("thread"), thread}, {QStringLiteral("target_ts"), targetTs}});
+}
+
+qint64 SigmoApi::openViewOnce(qint64 messageId)
+{
+    return run(QStringLiteral("view_once_open"), {{QStringLiteral("message_id"), messageId}});
 }
 
 qint64 SigmoApi::react(const QString &thread, const QString &targetAuthor, qint64 targetTs, const QString &emoji,
@@ -721,10 +779,12 @@ qint64 SigmoApi::react(const QString &thread, const QString &targetAuthor, qint6
                                          {QStringLiteral("remove"), remove}});
 }
 
-qint64 SigmoApi::editMessage(const QString &thread, qint64 targetTs, const QString &body)
+qint64 SigmoApi::editMessage(const QString &thread, qint64 targetTs, const QString &body, const QVariantList &mentions)
 {
-    return run(QStringLiteral("edit"),
-               {{QStringLiteral("thread"), thread}, {QStringLiteral("target_ts"), targetTs}, {QStringLiteral("body"), body}});
+    QJsonObject f{{QStringLiteral("thread"), thread}, {QStringLiteral("target_ts"), targetTs}, {QStringLiteral("body"), body}};
+    if (!mentions.isEmpty())
+        f.insert(QStringLiteral("mentions"), QJsonArray::fromVariantList(mentions));
+    return run(QStringLiteral("edit"), f);
 }
 
 qint64 SigmoApi::deleteMessage(const QString &thread, const QString &targetAuthor, qint64 targetTs, bool forEveryone)
@@ -816,6 +876,52 @@ qint64 SigmoApi::leaveGroup(const QString &group, const QString &newAdmin)
     if (!newAdmin.isEmpty())
         f.insert(QStringLiteral("new_admin"), newAdmin);
     return run(QStringLiteral("group_leave"), f);
+}
+
+qint64 SigmoApi::answerJoinRequest(const QString &group, const QString &member, bool approve)
+{
+    return run(QStringLiteral("group_answer_request"),
+               {{QStringLiteral("group"), group}, {QStringLiteral("member"), member}, {QStringLiteral("approve"), approve}});
+}
+
+qint64 SigmoApi::groupLinkInfo(const QString &link)
+{
+    return run(QStringLiteral("group_link_info"), {{QStringLiteral("link"), link.trimmed()}});
+}
+
+qint64 SigmoApi::joinGroup(const QString &link)
+{
+    return run(QStringLiteral("group_join"), {{QStringLiteral("link"), link.trimmed()}});
+}
+
+qint64 SigmoApi::cancelJoinRequest(const QString &group)
+{
+    return run(QStringLiteral("group_join_cancel"), {{QStringLiteral("group"), group}});
+}
+
+bool SigmoApi::isGroupLink(const QString &text) const
+{
+    const QString t = text.trimmed();
+    return t.startsWith(QLatin1String("https://signal.group/#")) || t.startsWith(QLatin1String("sgnl://signal.group/#"));
+}
+
+void SigmoApi::openLink(const QString &url)
+{
+    if (isGroupLink(url))
+        handleGroupLink(url);
+    else
+        QDesktopServices::openUrl(QUrl(url));
+}
+
+void SigmoApi::handleGroupLink(const QString &url)
+{
+    m_groupLink = url.trimmed();
+    Q_EMIT groupLinkRequested();
+}
+
+QString SigmoApi::takeGroupLink()
+{
+    return std::exchange(m_groupLink, QString());
 }
 
 qint64 SigmoApi::setProfile(const QVariantMap &changes)
@@ -914,9 +1020,29 @@ QVariantMap SigmoApi::resolveThread(QVariantMap t) const
     return t;
 }
 
-QString SigmoApi::formatSnippet(const QString &snippet) const
+QString SigmoApi::formatSnippet(const QString &snippet, const QString &kind, const QVariantList &mentions) const
 {
-    return MessageText::snippet(snippet);
+    if (kind.isEmpty() && mentions.isEmpty())
+        return MessageText::snippet(snippet);
+    return MessageText::snippet(snippet, kind, mentions, [this](const QString &aci) { return mentionName(aci); });
+}
+
+QVariantMap SigmoApi::displayText(const QString &body, const QVariantList &mentions, const QVariantList &styles) const
+{
+    const auto d = MessageText::displayText(body, mentions, styles, [this](const QString &aci) { return mentionName(aci); });
+    return {{QStringLiteral("text"), d.text}, {QStringLiteral("mentions"), d.mentions}, {QStringLiteral("styles"), d.styles}};
+}
+
+QString SigmoApi::mentionName(const QString &aci) const
+{
+    if (aci == m_aci) {
+        const QString own = QStringList{m_profile.value(QStringLiteral("given_name")).toString(),
+                                        m_profile.value(QStringLiteral("family_name")).toString()}
+                                .join(QLatin1Char(' '))
+                                .trimmed();
+        return own.isEmpty() ? i18nc("the user themself", "You") : own;
+    }
+    return contactName(aci);
 }
 
 // ---- phone book

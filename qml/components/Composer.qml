@@ -7,7 +7,8 @@ import org.kde.kirigami as Kirigami
 import org.sigmo.models
 import org.sigmo.ui
 
-// Message input: reply/edit banner, attachment previews, growing text field, send button.
+// Message input: reply/edit banner, attachment previews, mention suggestions, growing text field, stickers, send
+// button.
 QQC2.Control {
     id: root
 
@@ -18,6 +19,23 @@ QQC2.Control {
     property var editing: null
     property var attachments: []
     property bool restoring: false
+    // People picked from the suggestions ({aci, name}); every "@name" of them in the text is sent as a mention.
+    property var mentions: []
+    // The "@…" being typed before the cursor (null when none): {start, query}.
+    property var mentionQuery: null
+    readonly property bool isGroup: threadId.startsWith("g:")
+    // Group members matching the query, as [{aci, name}].
+    readonly property var mentionCandidates: {
+        if (!mentionQuery || !isGroup)
+            return [];
+        const q = mentionQuery.query.toLowerCase();
+        const group = Sigmo.group(threadId);
+        return (group.members || [])
+            .filter(m => m.aci !== Sigmo.aci)
+            .map(m => ({ aci: m.aci, name: Sigmo.contactName(m.aci, m.name || "") }))
+            .filter(m => m.name.toLowerCase().split(/\s+/).some(w => w.startsWith(q)) || m.name.toLowerCase().startsWith(q))
+            .slice(0, 5);
+    }
 
     readonly property bool canSend: (text.trim().length > 0 || attachments.length > 0)
     property alias text: field.text
@@ -59,6 +77,7 @@ QQC2.Control {
         replyTo = null;
         attachments = [];
         editing = msg;
+        mentions = (msg.mentions || []).map(r => ({ aci: r.aci, name: msg.body.substr(r.start + 1, r.length - 1) }));
         field.text = msg.body;
         field.cursorPosition = field.length;
         focusInput();
@@ -68,23 +87,70 @@ QQC2.Control {
             field.text = "";
         editing = null;
         replyTo = null;
+        mentions = [];
+        mentionQuery = null;
+    }
+    // Replaces the "@query" before the cursor with "@Name " and remembers the person.
+    function pickMention(person) {
+        const q = mentionQuery;
+        if (!q)
+            return;
+        const insert = "@" + person.name + " ";
+        const end = q.start + 1 + q.query.length;
+        field.remove(q.start, end);
+        field.insert(q.start, insert);
+        field.cursorPosition = q.start + insert.length;
+        if (!mentions.some(m => m.aci === person.aci && m.name === person.name))
+            mentions = mentions.concat([person]);
+        mentionQuery = null;
+        field.forceActiveFocus();
+    }
+    // The mention ranges of `text` ([{start, length, aci}], UTF-16 offsets as in JS strings).
+    function mentionRanges(text) {
+        const ranges = [];
+        for (const m of mentions) {
+            const needle = "@" + m.name;
+            for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length)) {
+                if (!ranges.some(r => i < r.start + r.length && r.start < i + needle.length))
+                    ranges.push({ start: i, length: needle.length, aci: m.aci });
+            }
+        }
+        return ranges.sort((a, b) => a.start - b.start);
+    }
+    function updateMentionQuery() {
+        if (!isGroup) {
+            mentionQuery = null;
+            return;
+        }
+        const before = field.text.substring(0, field.cursorPosition);
+        const match = /(^|\s)@([^\s@]{0,30})$/.exec(before);
+        mentionQuery = match ? { start: before.length - match[2].length - 1, query: match[2] } : null;
+    }
+    function sendSticker(packId, stickerId) {
+        const quote = replyTo ? { author: replyTo.author, ts: replyTo.ts } : {};
+        Sigmo.sendSticker(threadId, packId, stickerId, quote);
+        replyTo = null;
+        sent();
     }
     function send() {
         if (!canSend)
             return;
         const body = field.text.trim();
+        const ranges = mentionRanges(body);
         if (editing) {
             if (body !== editing.body && body.length > 0)
-                Sigmo.editMessage(threadId, editing.ts, body);
+                Sigmo.editMessage(threadId, editing.ts, body, ranges);
         } else {
             const quote = replyTo ? { author: replyTo.author, ts: replyTo.ts } : {};
-            Sigmo.sendMessage(threadId, body, quote, attachments);
+            Sigmo.sendMessage(threadId, body, quote, attachments, ranges);
         }
         stopTyping();
         field.text = "";
         attachments = [];
         editing = null;
         replyTo = null;
+        mentions = [];
+        mentionQuery = null;
         sent();
     }
 
@@ -94,6 +160,33 @@ QQC2.Control {
         property bool announced: false
         interval: 5000
         onTriggered: root.stopTyping()
+    }
+
+    StickerPicker {
+        id: stickerPicker
+        onPicked: (packId, stickerId) => root.sendSticker(packId, stickerId)
+    }
+
+    PollDialog {
+        id: pollDialog
+        onCreate: (question, options, multiple) => {
+            Sigmo.createPoll(root.threadId, question, options, multiple);
+            root.sent();
+        }
+    }
+
+    QQC2.Menu {
+        id: attachMenu
+        QQC2.MenuItem {
+            icon.name: "mail-attachment"
+            text: i18nc("@action:inmenu", "File…")
+            onTriggered: fileDialog.open()
+        }
+        QQC2.MenuItem {
+            icon.name: "office-chart-bar"
+            text: i18nc("@action:inmenu", "Poll…")
+            onTriggered: pollDialog.open()
+        }
     }
 
     FileDialog {
@@ -200,6 +293,42 @@ QQC2.Control {
             }
         }
 
+        // mention suggestions while typing "@…" in a group
+        ColumnLayout {
+            visible: root.mentionCandidates.length > 0
+            Layout.fillWidth: true
+            spacing: 0
+            Repeater {
+                model: root.mentionCandidates
+                delegate: QQC2.ItemDelegate {
+                    id: candidate
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: Style.touchTarget
+                    text: modelData.name
+                    onClicked: root.pickMention(modelData)
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.largeSpacing
+                        ThreadAvatar {
+                            Layout.preferredWidth: Math.round(Kirigami.Units.gridUnit * 1.6)
+                            Layout.preferredHeight: Layout.preferredWidth
+                            key: "c:" + candidate.modelData.aci
+                            path: Sigmo.contactAvatar(candidate.modelData.aci, "")
+                            name: candidate.modelData.name
+                        }
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            text: candidate.modelData.name
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+            }
+            Kirigami.Separator {
+                Layout.fillWidth: true
+            }
+        }
+
         RowLayout {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
@@ -214,7 +343,7 @@ QQC2.Control {
                 text: i18nc("@action:button", "Attach")
                 QQC2.ToolTip.text: text
                 QQC2.ToolTip.visible: hovered
-                onClicked: fileDialog.open()
+                onClicked: attachMenu.popup(this, 0, -attachMenu.implicitHeight)
             }
 
             QQC2.ScrollView {
@@ -239,6 +368,13 @@ QQC2.Control {
                         border.color: Style.accent
                     }
                     Keys.onPressed: event => {
+                        // Enter or Tab takes the first suggestion while "@…" is typed.
+                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Tab)
+                                && root.mentionCandidates.length > 0) {
+                            root.pickMention(root.mentionCandidates[0]);
+                            event.accepted = true;
+                            return;
+                        }
                         // Desktop habit: Enter sends, Shift+Enter breaks the line. On phones Enter is a newline.
                         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !Kirigami.Settings.isMobile
                                 && !(event.modifiers & Qt.ShiftModifier)) {
@@ -249,7 +385,9 @@ QQC2.Control {
                             event.accepted = true;
                         }
                     }
+                    onCursorPositionChanged: root.updateMentionQuery()
                     onTextChanged: {
+                        root.updateMentionQuery();
                         if (text.length === 0 || root.editing || root.restoring)
                             return;
                         if (!typingTimer.announced) {
@@ -259,6 +397,19 @@ QQC2.Control {
                         typingTimer.restart();
                     }
                 }
+            }
+
+            QQC2.ToolButton {
+                Layout.alignment: Qt.AlignBottom
+                visible: root.editing === null && field.text.length === 0 && root.attachments.length === 0
+                implicitWidth: Style.touchTarget
+                implicitHeight: Style.touchTarget
+                icon.name: "face-smile"
+                display: QQC2.AbstractButton.IconOnly
+                text: i18nc("@action:button", "Stickers")
+                QQC2.ToolTip.text: text
+                QQC2.ToolTip.visible: hovered
+                onClicked: stickerPicker.open()
             }
 
             QQC2.AbstractButton {

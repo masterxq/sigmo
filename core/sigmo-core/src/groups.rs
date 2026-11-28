@@ -250,9 +250,56 @@ async fn leave_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     Ok(json!({"thread": id}))
 }
 
+/// `group_answer_request {group, member, approve}`: an admin lets someone in who asked to join through the
+/// invite link, or turns them down (they are told so directly, as they are no member).
+pub async fn answer_request(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    // Boxed: the command futures are large and would otherwise inflate the dispatcher's future.
+    Box::pin(answer_request_impl(core, cmd)).await
+}
+
+async fn answer_request_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    let (_, mk) = group_ref(core, cmd)?;
+    let member = parse_aci(cmd["member"].as_str().unwrap_or_default())?;
+    let approve = cmd["approve"].as_bool().ok_or_else(|| anyhow!("missing approve"))?;
+    let net = core.net()?;
+    let group = core.store.group(mk).await?.ok_or_else(|| anyhow!("not_member"))?;
+    if !group.requesting_members.iter().any(|r| r.aci == member) {
+        bail!("not_found");
+    }
+    let extra: Vec<Aci> = if approve { vec![] } else { vec![member] };
+    let mut gs = net.groups().await?;
+    let id = change_group(core, &net, &mut gs, &mk, Leave::No, &extra, "group_update", |ops, group, actions, _rng| {
+        request_answer_actions(ops, group, member, approve, actions)
+    })
+    .await?;
+    Ok(json!({"thread": id}))
+}
+
+fn request_answer_actions(
+    ops: &GroupOperations,
+    group: &Group,
+    member: Aci,
+    approve: bool,
+    actions: &mut Actions,
+) -> Result<()> {
+    if !group.requesting_members.iter().any(|r| r.aci == member) {
+        bail!("not_found");
+    }
+    if approve {
+        actions.promote_members_pending_admin_approval.push(
+            ops.build_promote_requesting_member_action(member, Role::Default).map_err(|e| anyhow!("approve: {e}"))?,
+        );
+    } else {
+        actions.delete_members_pending_admin_approval.push(
+            ops.build_remove_requesting_member_action(member).map_err(|e| anyhow!("decline: {e}"))?,
+        );
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------------------------------------ building
 
-fn operations(mk: &[u8; 32]) -> GroupOperations {
+pub(crate) fn operations(mk: &[u8; 32]) -> GroupOperations {
     GroupOperations::new(GroupSecretParams::derive_from_master_key(GroupMasterKey::new(*mk)))
 }
 
@@ -286,7 +333,7 @@ fn validate_description(d: &str) -> Result<String> {
     Ok(d.to_owned())
 }
 
-fn parse_aci(s: &str) -> Result<Aci> {
+pub(crate) fn parse_aci(s: &str) -> Result<Aci> {
     Ok(Aci::from(ids::parse_aci(s)?))
 }
 
@@ -436,7 +483,7 @@ pub(crate) fn group_error(e: ServiceError) -> anyhow::Error {
 }
 
 /// Fetches the current group state from the server into presage's store.
-async fn fetch_into_store(core: &Core, gs: &mut Groups, mk: &[u8; 32]) -> Result<()> {
+pub(crate) async fn fetch_into_store(core: &Core, gs: &mut Groups, mk: &[u8; 32]) -> Result<()> {
     let group = gs.fetch(mk).await?;
     core.store.save_group(*mk, group).await?;
     Ok(())
@@ -489,7 +536,7 @@ async fn change_group(
 }
 
 /// Sends the group context (and the signed change) to the members and to `extra` recipients.
-async fn send_update(
+pub(crate) async fn send_update(
     net: &Net,
     mk: &[u8; 32],
     revision: u32,
@@ -519,7 +566,7 @@ async fn send_update(
 
 /// Our own change as system entry in the timeline (incoming changes get one from the receive loop): authored by
 /// us, `outgoing`.
-fn system_message(core: &Core, thread: &str, body: &str) {
+pub(crate) fn system_message(core: &Core, thread: &str, body: &str) {
     let me = core.db.borrow().self_aci().to_owned();
     let ts = crate::send::own_timestamp(core);
     crate::receive::system_entry(core, thread, &me, true, ts, 0, body);
@@ -562,6 +609,8 @@ async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group) -> String {
         })
         .collect();
     let pending: Vec<Value> = group.pending_members.iter().map(|m| json!({"aci": m.uuid.to_string()})).collect();
+    let requesting: Vec<Value> =
+        group.requesting_members.iter().map(|m| json!({"aci": m.aci.service_id_string()})).collect();
     let i_am_admin =
         group.members.iter().any(|m| m.aci.service_id_string() == self_aci && m.role == Role::Administrator);
     let invite_link = if group.invite_link_password.is_empty() {
@@ -589,6 +638,11 @@ async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group) -> String {
         set(ThreadField::IAmAdmin, i64::from(i_am_admin).into());
         set(ThreadField::InviteLink, invite_link.into());
         set(ThreadField::Left, i64::from(left).into());
+        set(ThreadField::Requesting, Value::Array(requesting).to_string().into());
+        if !left {
+            // A request to join through the invite link was approved.
+            set(ThreadField::JoinRequested, 0i64.into());
+        }
         // No timer in the group state means none is set.
         let timer = group.disappearing_messages_timer.as_ref().map_or(0, |t| t.duration);
         let _ = db.set_expire_timer(&id, i64::from(timer));
@@ -603,19 +657,21 @@ async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group) -> String {
     id
 }
 
-/// The group state carries every member's profile key: store new ones and fetch the profiles, so that members
-/// who never wrote to us get names.
+/// The group state carries the profile key of every member and of everyone asking to join: store new ones and
+/// fetch the profiles, so that people who never wrote to us get names.
 async fn learn_member_profiles(core: &Rc<Core>, group: &Group, self_aci: &str) {
     let mut store = core.store.clone();
-    for m in &group.members {
-        let aci = m.aci.service_id_string();
-        if aci == self_aci || m.profile_key.get_bytes() == [0u8; 32] {
+    let people = group.members.iter().map(|m| (m.aci, m.profile_key));
+    let people = people.chain(group.requesting_members.iter().map(|r| (r.aci, r.profile_key)));
+    for (member, profile_key) in people {
+        let aci = member.service_id_string();
+        if aci == self_aci || profile_key.get_bytes() == [0u8; 32] {
             continue;
         }
-        let sid = ServiceId::Aci(m.aci);
+        let sid = ServiceId::Aci(member);
         let known = store.profile_key(&sid).await.ok().flatten();
-        if known.is_none_or(|k| k.get_bytes() != m.profile_key.get_bytes()) {
-            if let Err(e) = store.upsert_profile_key(&Uuid::from(m.aci), m.profile_key).await {
+        if known.is_none_or(|k| k.get_bytes() != profile_key.get_bytes()) {
+            if let Err(e) = store.upsert_profile_key(&Uuid::from(member), profile_key).await {
                 warn!(error = %e, "cannot store a member's profile key");
                 continue;
             }
@@ -868,6 +924,10 @@ mod future_size {
             size(&|c, v| add_members(c, v)),
             size(&|c, v| remove_member(c, v)),
             size(&|c, v| leave(c, v)),
+            size(&|c, v| answer_request(c, v)),
+            size(&|c, v| crate::group_link::link_info(c, v)),
+            size(&|c, v| crate::group_link::join(c, v)),
+            size(&|c, v| crate::group_link::cancel(c, v)),
             size(&|c, v| crate::send::thread_set_expiry(c, v)),
             size(&|c, v| crate::profile::profile_set(c, v)),
             size(&|c, v| crate::profile::contact_lookup(c, v)),

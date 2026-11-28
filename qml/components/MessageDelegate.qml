@@ -32,6 +32,13 @@ Item {
     required property string dayText
     required property string timeText
     required property color authorColor
+    required property var mentions
+    required property var styles
+    required property var viewOnce
+    required property var poll
+    required property var story
+    required property var storyReply
+    required property var sharedContacts
 
     property bool isGroup: false
     property real maxBubbleWidth: Kirigami.Units.gridUnit * 20
@@ -47,14 +54,26 @@ Item {
     signal imageClicked(string path)
     signal attachmentClicked(int index)
     signal reactionClicked(string emoji, bool mine)
+    signal mentionClicked(string aci)
+    // View-once media of someone else, not seen yet, was tapped.
+    signal viewOnceClicked()
+    signal pollVote(var options)
+    signal pollEnd()
 
     readonly property bool system: kind === "system"
     readonly property bool call: kind === "call"
-    readonly property var stickers: (attachments || []).filter(a => !!a.sticker)
-    readonly property var images: (attachments || []).filter(a => !a.sticker && (a.mime || "").startsWith("image/"))
-    readonly property var audios: (attachments || []).filter(a => !a.sticker && (a.mime || "").startsWith("audio/"))
-    readonly property var files: (attachments || []).filter(a => !a.sticker && !(a.mime || "").startsWith("image/") && !(a.mime || "").startsWith("audio/"))
-    readonly property bool imageOnly: !deleted && images.length > 0 && body.length === 0 && !quote && files.length === 0 && audios.length === 0
+    readonly property bool isStory: kind === "story"
+    // View-once media is never shown inline.
+    readonly property var media: viewOnce ? [] : (attachments || [])
+    readonly property var stickers: media.filter(a => !!a.sticker)
+    readonly property var images: media.filter(a => !a.sticker && (a.mime || "").startsWith("image/"))
+    readonly property var audios: media.filter(a => !a.sticker && (a.mime || "").startsWith("audio/"))
+    readonly property var files: media.filter(a => !a.sticker && !(a.mime || "").startsWith("image/") && !(a.mime || "").startsWith("audio/"))
+    // Covered text (spoiler) was tapped open.
+    property bool spoilersRevealed: false
+    // A text story brings its own colors.
+    readonly property bool coloredStory: isStory && !!story && !!story.background && images.length === 0
+    readonly property bool imageOnly: !deleted && !isStory && !storyReply && images.length > 0 && body.length === 0 && !quote && files.length === 0 && audios.length === 0
     // A sticker is shown on its own, without a bubble.
     readonly property bool stickerOnly: !deleted && stickers.length > 0 && body.length === 0 && !quote
     // No padding, footer as overlay.
@@ -102,7 +121,31 @@ Item {
             const text = Sigmo.formatExpiry(secs);
             return self ? i18n("You set disappearing messages to %1.", text) : i18n("%1 set disappearing messages to %2.", actor, text);
         }
+        case "join_requested":
+            return i18n("You asked to join the group. An admin has to approve your request.");
+        case "join_request_approved":
+            return self ? i18n("Your request to join was approved.") : i18n("%1 approved your request to join.", actor);
+        case "join_request_declined":
+            return self ? i18n("You withdrew your request to join.") : i18n("%1 declined your request to join.", actor);
         case "identity_changed": return i18n("The safety number with %1 has changed.", arg || actor);
+        case "poll_ended":
+            return self ? i18n("You ended the poll \"%1\".", arg) : i18n("%1 ended the poll \"%2\".", actor, arg);
+        case "message_pinned":
+            return self ? i18n("You pinned a message. Sigmo does not show pinned messages yet.")
+                        : i18n("%1 pinned a message. Sigmo does not show pinned messages yet.", actor);
+        case "message_unpinned":
+            return self ? i18n("You unpinned a message.") : i18n("%1 unpinned a message.", actor);
+        case "group_call":
+            return self ? i18n("You started a group call.") : i18n("%1 started a group call. Calls are not supported in Sigmo yet.", actor);
+        case "payment":
+            return self ? i18n("You sent a payment. Sigmo cannot show payments; see your phone.")
+                        : i18n("%1 sent a payment. Sigmo cannot show payments; see your phone.", actor);
+        case "gift_badge":
+            return self ? i18n("You sent a badge as a gift. Sigmo cannot show it; see your phone.")
+                        : i18n("%1 sent a badge as a gift. Sigmo cannot show it; see your phone.", actor);
+        case "unsupported":
+            return self ? i18n("You sent a message that this version of Sigmo cannot show. See your phone.")
+                        : i18n("%1 sent a message that this version of Sigmo cannot show. See your phone.", actor);
         case "profile_changed":
             return self ? i18n("You changed your profile.") : i18n("%1 changed their profile.", actor);
         }
@@ -259,7 +302,8 @@ Item {
                         anchors.fill: parent
                         implicitWidth: Math.min(root.maxBubbleWidth, content.implicitWidth + pad * 2)
                         implicitHeight: content.implicitHeight + (root.bare ? 0 : Kirigami.Units.smallSpacing * 3)
-                        color: root.deleted || root.stickerOnly ? "transparent" : root.outgoing ? Style.outgoingBubble : Style.incomingBubble(Kirigami.Theme)
+                        color: root.deleted || root.stickerOnly ? "transparent" : root.coloredStory ? root.story.background
+                             : root.outgoing ? Style.outgoingBubble : Style.incomingBubble(Kirigami.Theme)
                         border.width: root.deleted ? 1 : 0
                         border.color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.2)
                         corners.topLeftRadius: !root.outgoing && !root.firstOfGroup ? j : r
@@ -288,6 +332,28 @@ Item {
                                     margin: Kirigami.Units.smallSpacing
                                     onTapped: root.authorClicked()
                                 }
+                            }
+
+                            // story / reply to a story
+                            QQC2.Label {
+                                visible: (root.isStory || !!root.storyReply) && !root.deleted
+                                Layout.fillWidth: true
+                                text: {
+                                    if (root.isStory)
+                                        return i18nc("message is a story", "📖 Story · visible for 24 hours");
+                                    const r = root.storyReply;
+                                    if (!r)
+                                        return "";
+                                    const theirs = r.author === Sigmo.aci ? "" : r.author_name;
+                                    if (r.reaction)
+                                        return theirs ? i18nc("%1 emoji, %2 name", "Reacted %1 to %2's story", r.reaction, theirs)
+                                                      : i18nc("%1 emoji", "Reacted %1 to your story", r.reaction);
+                                    return theirs ? i18nc("%1 name", "Replied to %1's story", theirs) : i18n("Replied to your story");
+                                }
+                                wrapMode: Text.Wrap
+                                font.pointSize: Style.smallPt
+                                font.italic: true
+                                color: root.coloredStory ? (root.story.foreground || "white") : root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
                             }
 
                             // quote
@@ -554,25 +620,133 @@ Item {
                                 }
                             }
 
+                            // view-once media: opened once, then gone
+                            QQC2.AbstractButton {
+                                id: viewOnceItem
+                                visible: !!root.viewOnce && !root.deleted
+                                readonly property bool viewed: !!root.viewOnce && root.viewOnce.viewed
+                                readonly property string mime: root.viewOnce ? root.viewOnce.mime || "" : ""
+                                Layout.fillWidth: true
+                                implicitWidth: viewOnceRow.implicitWidth
+                                implicitHeight: Math.max(Style.touchTarget, viewOnceRow.implicitHeight)
+                                enabled: !viewed && !root.outgoing
+                                onClicked: root.viewOnceClicked()
+                                onPressAndHold: root.openMenu(root)
+                                contentItem: RowLayout {
+                                    id: viewOnceRow
+                                    spacing: Kirigami.Units.largeSpacing
+                                    Kirigami.Icon {
+                                        implicitWidth: Kirigami.Units.iconSizes.smallMedium
+                                        implicitHeight: implicitWidth
+                                        source: viewOnceItem.viewed ? "view-hidden" : viewOnceItem.mime.startsWith("video/") ? "media-playback-start" : "view-preview"
+                                        color: root.outgoing ? "white" : Style.accent
+                                        isMask: true
+                                    }
+                                    QQC2.Label {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        color: root.outgoing ? Style.outgoingText : Kirigami.Theme.textColor
+                                        text: root.outgoing ? i18nc("own view-once message", "View-once media")
+                                            : viewOnceItem.viewed ? i18nc("view-once media was seen", "Viewed")
+                                            : viewOnceItem.mime.startsWith("image/") ? i18nc("@action:button", "View-once photo · tap to view")
+                                            : viewOnceItem.mime.startsWith("video/") ? i18nc("@action:button", "View-once video · tap to play")
+                                            : i18nc("@action:button", "View-once media · tap to open")
+                                    }
+                                }
+                            }
+
+                            // poll
+                            Loader {
+                                active: !!root.poll && !root.deleted
+                                visible: active
+                                Layout.fillWidth: true
+                                sourceComponent: PollView {
+                                    poll: root.poll
+                                    outgoing: root.outgoing
+                                    onVote: options => root.pollVote(options)
+                                    onEnd: root.pollEnd()
+                                }
+                            }
+
+                            // shared contact cards
+                            Repeater {
+                                model: root.deleted ? [] : (root.sharedContacts || [])
+                                delegate: ColumnLayout {
+                                    id: card
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                    RowLayout {
+                                        spacing: Kirigami.Units.largeSpacing
+                                        Kirigami.Icon {
+                                            implicitWidth: Kirigami.Units.iconSizes.medium
+                                            implicitHeight: implicitWidth
+                                            source: "contact-new-symbolic"
+                                            color: root.outgoing ? "white" : Style.accent
+                                            isMask: true
+                                        }
+                                        ColumnLayout {
+                                            spacing: 0
+                                            QQC2.Label {
+                                                text: card.modelData.name || i18nc("shared contact without name", "Contact")
+                                                font.weight: Font.DemiBold
+                                                color: root.outgoing ? Style.outgoingText : Kirigami.Theme.textColor
+                                            }
+                                            QQC2.Label {
+                                                visible: text.length > 0 && text !== card.modelData.name
+                                                text: card.modelData.organization || ""
+                                                font.pointSize: Style.smallPt
+                                                color: root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
+                                            }
+                                        }
+                                    }
+                                    Repeater {
+                                        model: (card.modelData.numbers || []).concat(card.modelData.emails || [])
+                                        delegate: QQC2.Label {
+                                            required property string modelData
+                                            Layout.leftMargin: Kirigami.Units.iconSizes.medium + Kirigami.Units.largeSpacing
+                                            text: modelData.startsWith("+") ? Sigmo.formatPhone(modelData) : modelData
+                                            textFormat: Text.PlainText
+                                            color: root.outgoing ? Style.outgoingText : Kirigami.Theme.textColor
+                                            TapHandler {
+                                                onLongPressed: {
+                                                    Sigmo.copyToClipboard(parent.modelData);
+                                                    applicationWindow().showPassiveNotification(i18n("Copied"));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             // text
                             QQC2.Label {
                                 id: bodyLabel
-                                visible: root.body.length > 0 || root.deleted
+                                visible: (root.body.length > 0 && !root.poll) || root.deleted
                                 Layout.fillWidth: true
                                 Layout.maximumWidth: root.maxBubbleWidth - bubble.pad * 2
                                 text: root.deleted ? (root.outgoing ? i18n("You deleted this message.") : i18n("This message was deleted."))
                                     : root.highlightText.length > 0 && root.body.toLowerCase().includes(root.highlightText.toLowerCase())
                                       ? Style.highlight(root.body, root.highlightText, root.outgoing ? "#ffe680" : Style.accent)
-                                      : Style.linkify(root.body)
+                                      : Style.richText(root.body, root.mentions, root.styles, root.spoilersRevealed)
                                 textFormat: root.deleted ? Text.PlainText : Text.StyledText
                                 wrapMode: Text.Wrap
                                 font.italic: root.deleted
                                 // Emoji-only messages read better a bit larger.
                                 font.pointSize: !root.deleted && /^(\p{Extended_Pictographic}|‍|️|\s){1,8}$/u.test(root.body)
                                                 ? Kirigami.Theme.defaultFont.pointSize * 2 : Kirigami.Theme.defaultFont.pointSize
-                                color: root.deleted ? Style.subtle(Kirigami.Theme) : root.outgoing ? Style.outgoingText : Kirigami.Theme.textColor
-                                linkColor: root.outgoing ? "white" : Kirigami.Theme.linkColor
-                                onLinkActivated: link => Qt.openUrlExternally(link)
+                                color: root.deleted ? Style.subtle(Kirigami.Theme) : root.coloredStory ? (root.story.foreground || "white")
+                                     : root.outgoing ? Style.outgoingText : Kirigami.Theme.textColor
+                                linkColor: root.outgoing || root.coloredStory ? color : Kirigami.Theme.linkColor
+                                // Group invite links open in Sigmo.
+                                onLinkActivated: link => {
+                                    if (link.startsWith("mention:"))
+                                        root.mentionClicked(link.substring(8));
+                                    else if (link === "spoiler:")
+                                        root.spoilersRevealed = true;
+                                    else
+                                        Sigmo.openLink(link);
+                                }
                             }
 
                             // footer: edited, time, status
@@ -732,7 +906,7 @@ Item {
         id: swipe
         property real offset: 0
         readonly property real threshold: Kirigami.Units.gridUnit * 3
-        enabled: !root.system && !root.call && !root.deleted
+        enabled: !root.system && !root.call && !root.deleted && !root.isStory
         target: null
         xAxis.enabled: true
         yAxis.enabled: false

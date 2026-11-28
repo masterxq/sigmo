@@ -6,8 +6,11 @@
 pub mod account;
 pub mod attachments;
 pub mod audio;
+pub mod chat_state;
 pub mod core;
+pub mod deletes;
 pub mod demo;
+pub mod group_link;
 pub mod groups;
 pub mod identity;
 pub mod ids;
@@ -20,6 +23,8 @@ pub mod profile;
 pub mod receive;
 pub mod send;
 pub mod service;
+pub mod stickers;
+pub mod storage;
 pub mod sync;
 pub mod timeline;
 

@@ -9,14 +9,15 @@ use anyhow::Result;
 use presage::libsignal_service::content::ContentBody;
 use presage::libsignal_service::groups_v2::{self as gv2, AccessControl, AccessRequired, Member, PendingMember, Role, Timer};
 use presage::libsignal_service::proto::{
-    data_message, receipt_message, sync_message, ContactRecord, DataMessage, EditMessage, GroupContextV2,
-    ReceiptMessage, SyncMessage,
+    body_range, data_message, receipt_message, story_message, sync_message, text_attachment, AccountRecord, BodyRange,
+    ContactRecord, GroupV2Record, StoryDistributionListRecord,
+    DataMessage, EditMessage, GroupContextV2, ReceiptMessage, StoryMessage, SyncMessage, TextAttachment,
 };
 use presage::libsignal_service::protocol::{Aci, IdentityKeyPair, IdentityKeyStore, ProtocolAddress, ServiceId};
 use presage::libsignal_service::zkgroup::profiles::ProfileKey;
 use presage::model::contacts::Contact;
 use presage::model::messages::Received;
-use presage::store::{ContentsStore, StateStore, Store};
+use presage::store::{ContentsStore, StateStore, Sticker, StickerPack, StickerPackManifest, Store};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde_json::json;
@@ -154,12 +155,26 @@ pub fn contact_sync(people: &[Person]) -> Vec<Contact> {
         .collect()
 }
 
-/// Contact records of the storage service: address book names, numbers and profile keys.
-pub fn storage_records(people: &[Person]) -> Vec<ContactRecord> {
-    people
-        .iter()
-        .filter(|p| p.in_address_book)
-        .map(|p| ContactRecord {
+/// What the primary device keeps in the storage service, as (kind, plaintext record): contact records (address
+/// book names, numbers, profile keys; Tobias blocked), the groups of the account (family muted), the account record
+/// and a story list Sigmo does not read (the phone archives two chats later, see `fill`). A contact
+/// record and the account record carry a field of a newer client, which writes have to keep.
+pub(crate) fn storage_seed(server: &Server) -> Vec<(i32, Vec<u8>)> {
+    use crate::storage::{records, wire};
+    use presage::libsignal_service::prelude::ProtobufMessage;
+    // Field 111 = 1, unknown to this program.
+    const FUTURE_FIELD: [u8; 3] = [0xf8, 0x06, 0x01];
+    let record = |kind: u32, mut inner: Vec<u8>, future: bool| {
+        if future {
+            inner.extend(FUTURE_FIELD);
+        }
+        let mut outer = wire::Message::default();
+        outer.push_bytes(kind, &inner);
+        outer.encode()
+    };
+    let mut out = Vec::new();
+    for p in server.people.iter().filter(|p| p.in_address_book) {
+        let contact = ContactRecord {
             aci: p.aci.service_id_string(),
             aci_binary: Uuid::from(p.aci).as_bytes().to_vec(),
             e164: p.number.into(),
@@ -170,8 +185,29 @@ pub fn storage_records(people: &[Person]) -> Vec<ContactRecord> {
             system_family_name: p.family.into(),
             blocked: p.key == "tobias",
             ..Default::default()
-        })
-        .collect()
+        };
+        out.push((records::CONTACT, record(1, contact.encode_to_vec(), p.key == "mia")));
+    }
+    for spec in GROUPS.iter().filter(|g| g.members.iter().any(|m| m.trim_start_matches('!') == "me")) {
+        let group = GroupV2Record {
+            master_key: master_key(spec).to_vec(),
+            muted_until_timestamp: if spec.key == "family" { i64::MAX as u64 } else { 0 },
+            ..Default::default()
+        };
+        out.push((records::GROUP_V2, record(3, group.encode_to_vec(), false)));
+    }
+    let account = AccountRecord {
+        profile_key: server.profile_key.get_bytes().to_vec(),
+        given_name: "Alex".into(),
+        family_name: "Berger".into(),
+        read_receipts: true,
+        typing_indicators: true,
+        ..Default::default()
+    };
+    out.push((records::ACCOUNT, record(4, account.encode_to_vec(), true)));
+    let story = StoryDistributionListRecord { identifier: seed_bytes(952)[..16].to_vec(), name: "Meine Story".into(), ..Default::default() };
+    out.push((5, record(5, story.encode_to_vec(), false)));
+    out
 }
 
 pub fn blocked_sync(people: &[Person]) -> SyncMessage {
@@ -209,10 +245,21 @@ struct GroupSpec {
     /// Members with "!" in front are admins; "me" is the demo account.
     members: &'static [&'static str],
     pending: &'static [&'static str],
-    invite_link: bool,
+    link: Link,
 }
 
-const GROUPS: [GroupSpec; 4] = [
+/// Invite link of a sample group.
+#[derive(Clone, Copy, PartialEq)]
+enum Link {
+    Off,
+    /// Anyone with the link joins.
+    Open,
+    /// An admin approves who asks to join.
+    Approval,
+}
+
+/// The first groups have the demo account as member; the last two only come up as invite links in chats.
+const GROUPS: [GroupSpec; 6] = [
     GroupSpec {
         key: "hike",
         title: "Wandergruppe Harz",
@@ -220,7 +267,7 @@ const GROUPS: [GroupSpec; 4] = [
         avatar: Some((Avatar::Mountains, [0x8f, 0xc3, 0xe8], [0xf2, 0xc1, 0x8d], 31)),
         members: &["!me", "!lena", "ben", "jonas", "clara"],
         pending: &["paul"],
-        invite_link: true,
+        link: Link::Open,
     },
     GroupSpec {
         key: "family",
@@ -229,7 +276,7 @@ const GROUPS: [GroupSpec; 4] = [
         avatar: Some((Avatar::Sun, [0xff, 0xc8, 0x6b], [0xe0, 0x6b, 0x4d], 9)),
         members: &["me", "!mama", "papa", "hanna"],
         pending: &[],
-        invite_link: false,
+        link: Link::Off,
     },
     GroupSpec {
         key: "solar",
@@ -238,7 +285,7 @@ const GROUPS: [GroupSpec; 4] = [
         avatar: None,
         members: &["!me", "david", "emma", "paul", "ghost"],
         pending: &[],
-        invite_link: true,
+        link: Link::Open,
     },
     GroupSpec {
         key: "move",
@@ -247,13 +294,42 @@ const GROUPS: [GroupSpec; 4] = [
         avatar: Some((Avatar::Bokeh, [0x6b, 0x8e, 0xd6], [0x45, 0xb0, 0xa0], 41)),
         members: &["me", "!david", "ben"],
         pending: &[],
-        invite_link: false,
+        link: Link::Off,
+    },
+    GroupSpec {
+        key: "run",
+        title: "Lauftreff Nord",
+        description: "Dienstags und donnerstags um 18 Uhr am Stadtparkeingang, alle Tempos willkommen.",
+        avatar: Some((Avatar::Leaf, [0x9c, 0xd6, 0x8a], [0x3f, 0x8f, 0x6a], 52)),
+        members: &["!emma", "jonas", "tobias"],
+        pending: &[],
+        link: Link::Open,
+    },
+    GroupSpec {
+        key: "repair",
+        title: "Repair-Café Helfer",
+        description: "Absprachen für die Samstage im Repair-Café.",
+        avatar: None,
+        members: &["!finn", "clara"],
+        pending: &[],
+        link: Link::Approval,
     },
 ];
 
 fn master_key(spec: &GroupSpec) -> [u8; 32] {
     let n = GROUPS.iter().position(|g| g.key == spec.key).unwrap_or(0) as u64;
     seed_bytes(300 + n)
+}
+
+fn link_password(spec: &GroupSpec) -> Vec<u8> {
+    let n = GROUPS.iter().position(|g| g.key == spec.key).unwrap_or(0) as u64;
+    seed_bytes(400 + n)[..16].to_vec()
+}
+
+/// The invite link of a sample group.
+pub(crate) fn invite_link(key: &str) -> String {
+    let spec = group_spec(key);
+    gv2::GroupInviteLink { master_key: master_key(spec), password: link_password(spec) }.to_url()
 }
 
 /// Puts the sample groups on the demo group server.
@@ -284,7 +360,11 @@ fn add_groups(server: &Server) {
             access_control: Some(AccessControl {
                 attributes: AccessRequired::Member,
                 members: AccessRequired::Member,
-                add_from_invite_link: if spec.invite_link { AccessRequired::Any } else { AccessRequired::Unsatisfiable },
+                add_from_invite_link: match spec.link {
+                    Link::Off => AccessRequired::Unsatisfiable,
+                    Link::Open => AccessRequired::Any,
+                    Link::Approval => AccessRequired::Administrator,
+                },
                 member_label: AccessRequired::Member,
             }),
             version: 1,
@@ -300,7 +380,7 @@ fn add_groups(server: &Server) {
                 })
                 .collect(),
             members_pending_admin_approval: Vec::new(),
-            invite_link_password: if spec.invite_link { seed_bytes(400)[..16].to_vec() } else { Vec::new() },
+            invite_link_password: if spec.link == Link::Off { Vec::new() } else { link_password(spec) },
             description_text: Some(spec.description.to_owned()).filter(|d| !d.is_empty()),
             announcements_only: false,
             members_banned: Vec::new(),
@@ -314,6 +394,7 @@ fn add_groups(server: &Server) {
 /// restart are lost on the server side).
 pub fn restore_server(server: &Server) {
     add_groups(server);
+    server.seed_storage(storage_seed(server));
 }
 
 /// Threads in which the simulation writes.
@@ -383,7 +464,12 @@ impl<'a> Script<'a> {
         if p.has_profile {
             dm.profile_key = Some(p.profile_key.get_bytes().to_vec());
         }
-        let (aci, visible) = (p.aci, dm.body.is_some() || !dm.attachments.is_empty() || dm.sticker.is_some());
+        let visible = dm.body.is_some()
+            || !dm.attachments.is_empty()
+            || dm.sticker.is_some()
+            || dm.poll_create.is_some()
+            || !dm.contact.is_empty();
+        let aci = p.aci;
         self.push(aci, ts, dm.into());
         if visible {
             self.incoming.push((self.thread(chat), (aci, ts)));
@@ -428,6 +514,71 @@ impl<'a> Script<'a> {
             text: Some(text.into()),
             r#type: Some(data_message::quote::Type::Normal.into()),
             ..Default::default()
+        }
+    }
+
+    /// A mention of `who` at `start` (on a U+FFFC of the body).
+    fn mention(&self, who: &str, start: u32) -> BodyRange {
+        BodyRange {
+            start: Some(start),
+            length: Some(1),
+            associated_value: Some(body_range::AssociatedValue::MentionAci(self.aci_of(who).service_id_string())),
+        }
+    }
+
+    fn style(start: u32, length: u32, style: body_range::Style) -> BodyRange {
+        BodyRange { start: Some(start), length: Some(length), associated_value: Some(body_range::AssociatedValue::Style(style.into())) }
+    }
+
+    fn poll(&mut self, who: &str, chat: Chat, ts: u64, question: &str, options: &[&str], multiple: bool) -> Ref {
+        self.with(who, chat, ts, "", |dm| {
+            dm.poll_create = Some(data_message::PollCreate {
+                question: Some(question.into()),
+                allow_multiple: Some(multiple),
+                options: options.iter().map(|o| (*o).to_owned()).collect(),
+            });
+            dm.required_protocol_version = Some(8);
+        })
+    }
+
+    fn vote(&mut self, who: &str, chat: Chat, poll: Ref, options: &[u32]) {
+        let mut dm = self.base(chat, poll.1 + 120_000 + u64::from(options.first().copied().unwrap_or(0)));
+        dm.poll_vote = Some(data_message::PollVote {
+            target_author_aci_binary: Some(Uuid::from(poll.0).as_bytes().to_vec()),
+            target_sent_timestamp: Some(poll.1),
+            option_indexes: options.to_vec(),
+            vote_count: Some(1),
+        });
+        self.post(who, chat, dm);
+    }
+
+    /// A text story of `who` to their contacts.
+    fn story(&mut self, who: &str, ts: u64, text: &str, background: u32) {
+        let story = StoryMessage {
+            attachment: Some(story_message::Attachment::TextAttachment(TextAttachment {
+                text: Some(text.into()),
+                text_foreground_color: Some(0xffff_ffff),
+                background: Some(text_attachment::Background::Color(background)),
+                ..Default::default()
+            })),
+            allows_replies: Some(true),
+            ..Default::default()
+        };
+        let aci = self.aci_of(who);
+        self.push(aci, ts, ContentBody::StoryMessage(story));
+    }
+
+    /// A sticker of a demo pack, as a sender attaches it.
+    fn sticker(&self, pack: u64, id: u32) -> data_message::Sticker {
+        let spec = PACKS.iter().find(|p| p.0 == pack).expect("demo pack");
+        let (color, emoji) = spec.4[id as usize - 1];
+        let data = self.s.attachment(media::sticker(color), "image/png", None, (512, 512), 0);
+        data_message::Sticker {
+            pack_id: Some(pack_id(spec.0)),
+            pack_key: Some(seed_bytes(spec.1).to_vec()),
+            sticker_id: Some(id),
+            data: Some(data),
+            emoji: Some(emoji.into()),
         }
     }
 
@@ -507,6 +658,40 @@ fn pdf(title: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Sticker packs of the demo: id seed, key seed, title, author, stickers (color, emoji). The first is installed
+/// on the primary device (so here after linking); the second comes with a sticker in the hiking group.
+type PackSpec = (u64, u64, &'static str, &'static str, &'static [([u8; 3], &'static str)]);
+const PACKS: [PackSpec; 2] = [
+    (500, 501, "Sigmo Smileys", "Sigmo", &[
+        ([0xff, 0xc8, 0x3d], "😊"), ([0x6f, 0xc3, 0xff], "😎"), ([0xff, 0x8a, 0x80], "😍"), ([0x9c, 0xe0, 0x8a], "🤗"),
+    ]),
+    (510, 511, "Unterwegs", "Sigmo", &[([0x8d, 0x6e, 0x63], "🥾"), ([0x4d, 0xb6, 0xac], "⛰️"), ([0xff, 0xb7, 0x4d], "☀️")]),
+];
+
+fn pack_id(seed: u64) -> Vec<u8> {
+    seed_bytes(seed)[..16].to_vec()
+}
+
+/// A demo sticker pack with its pictures, as presage stores an installed pack.
+pub(crate) fn sticker_pack(id: &[u8]) -> Option<StickerPack> {
+    let (id_seed, key_seed, title, author, stickers) = PACKS.iter().find(|p| pack_id(p.0) == id)?;
+    let stickers = stickers
+        .iter()
+        .enumerate()
+        .map(|(i, (color, emoji))| Sticker {
+            id: i as u32 + 1,
+            emoji: Some((*emoji).to_owned()),
+            content_type: Some("image/png".into()),
+            bytes: Some(media::sticker(*color)),
+        })
+        .collect();
+    Some(StickerPack {
+        id: pack_id(*id_seed),
+        key: seed_bytes(*key_seed).to_vec(),
+        manifest: StickerPackManifest { title: (*title).into(), author: (*author).into(), cover: None, stickers },
+    })
+}
+
 fn history(s: &Server) -> Script<'_> {
     use Chat::{Group, Notes, With};
     let mut x = Script { s, items: Vec::new(), incoming: Vec::new() };
@@ -542,19 +727,25 @@ fn history(s: &Server) -> Script<'_> {
     x.with("mia", c, ago(94), "", |dm| dm.attachments = vec![v1]);
     let v2 = x.voice(3100, 2);
     let m7 = x.with("me", c, ago(90), "", |dm| dm.attachments = vec![v2]);
-    let sticker = s.attachment(media::sticker([0xff, 0xc8, 0x3d]), "image/png", None, (512, 512), 0);
-    x.with("mia", c, ago(89), "", |dm| {
-        dm.sticker = Some(data_message::Sticker {
-            pack_id: Some(seed_bytes(500)[..16].to_vec()),
-            pack_key: Some(seed_bytes(501).to_vec()),
-            sticker_id: Some(1),
-            data: Some(sticker),
-            emoji: Some("😊".into()),
-        })
-    });
+    let sticker = x.sticker(500, 1);
+    x.with("mia", c, ago(89), "", |dm| dm.sticker = Some(sticker));
     let m8 = x.text("me", c, ago(80), "Ich versuch's, muss aber vorher noch das Rad aus der Werkstatt holen");
     x.receipt("mia", true, &[m2, m4, m5, m6, m7, m8]);
     let q = Script::quote(m8, "Ich versuch's, muss aber vorher noch das Rad aus der Werkstatt holen");
+    x.story("mia", ago(300), "Erster Tag im neuen Atelier 🎨", 0xff7e57c2);
+    let me = s.me;
+    x.with("mia", c, ago(250), "Wie schön, wo war das?", |dm| {
+        dm.story_context = Some(data_message::StoryContext {
+            author_aci: Some(me.service_id_string()),
+            sent_timestamp: Some(ago(400)),
+            author_aci_binary: None,
+        })
+    });
+    let secret = x.photo(Photo::Sunset, 800, 600, 31, "");
+    x.with("mia", c, ago(30), "", |dm| {
+        dm.attachments = vec![secret];
+        dm.is_view_once = Some(true);
+    });
     x.with("mia", c, ago(14), "Die schließen um 18 Uhr, oder? Sonst kann ich dich auch abholen 🚲", |dm| dm.quote = Some(q));
     x.text("mia", c, ago(12), "Und bring eine Jacke mit, es soll kühl werden");
 
@@ -583,6 +774,20 @@ fn history(s: &Server) -> Script<'_> {
     x.react("lena", g, lake, "😍");
     x.react("me", g, lake, "😍");
     x.react("ben", g, lake, "🏔️");
+    let (me_at, ben_at) = (x.mention("me", 0), x.mention("ben", 2));
+    x.with("lena", g, ago(125), "\u{fffc} \u{fffc} habt ihr noch Platz im Auto?", |dm| dm.body_ranges = vec![me_at, ben_at]);
+    x.with("jonas", g, ago(118), "Bitte unbedingt Stirnlampen einpacken", |dm| {
+        dm.body_ranges = vec![Script::style(6, 9, body_range::Style::Bold)]
+    });
+    let start = x.poll("ben", g, ago(110), "Wann fahren wir los?", &["7:00", "7:30", "8:00"], false);
+    for (who, option) in [("lena", 1), ("jonas", 1), ("clara", 2)] {
+        x.vote(who, g, start, &[option]);
+    }
+    let sticker = x.sticker(510, 1);
+    x.with("ben", g, ago(108), "", |dm| dm.sticker = Some(sticker));
+    x.with("clara", g, ago(100), "Überraschung am Gipfel: Kuchen 🎂", |dm| {
+        dm.body_ranges = vec![Script::style(25, 9, body_range::Style::Spoiler)]
+    });
     let rq = x.text("jonas", g, ago(70), "Muss ich Grödel mitnehmen oder ist oben schon alles frei?");
     let q = Script::quote(rq, "Muss ich Grödel mitnehmen oder ist oben schon alles frei?");
     x.with("lena", g, ago(64), "Oben liegt noch Schnee, lieber mitnehmen", |dm| dm.quote = Some(q));
@@ -596,6 +801,22 @@ fn history(s: &Server) -> Script<'_> {
     x.text("jonas", c, at(1, 16, 20), "Kannst du dir den Vertrag für die WG nochmal anschauen?");
     let file = s.attachment(pdf("Mietvertrag (Entwurf)"), "application/pdf", Some("Mietvertrag-Entwurf.pdf"), (0, 0), 0);
     x.with("jonas", c, at(1, 16, 21), "", |dm| dm.attachments = vec![file]);
+    x.with("jonas", c, at(1, 16, 22), "", |dm| {
+        dm.contact = vec![data_message::Contact {
+            name: Some(data_message::contact::Name {
+                given_name: Some("Hausverwaltung".into()),
+                family_name: Some("Schmidt".into()),
+                ..Default::default()
+            }),
+            number: vec![data_message::contact::Phone {
+                value: Some("+4915100000199".into()),
+                r#type: Some(data_message::contact::phone::Type::Work.into()),
+                label: None,
+            }],
+            organization: Some("Hausverwaltung Schmidt".into()),
+            ..Default::default()
+        }]
+    });
     let oops = x.text("jonas", c, at(1, 16, 23), "Ups, falscher Chat");
     x.with("jonas", c, at(1, 16, 24), "", |dm| {
         dm.delete = Some(data_message::Delete { target_sent_timestamp: Some(oops.1) })
@@ -615,6 +836,9 @@ fn history(s: &Server) -> Script<'_> {
     let sunset = x.photo(Photo::Sunset, 960, 640, 3, "");
     x.with("papa", g, at(2, 11, 31), "", |dm| dm.attachments = vec![sunset]);
     x.text("me", g, at(2, 12, 2), "Wunderschön!");
+    x.with("papa", g, at(2, 19, 0), "", |dm| {
+        dm.group_call_update = Some(data_message::GroupCallUpdate { era_id: Some("demo".into()) })
+    });
 
     // Note to self.
     x.text("me", Notes, at(3, 8, 15), "Einkaufen: Hafermilch, Tomaten, Feta, Brot");
@@ -644,11 +868,17 @@ fn history(s: &Server) -> Script<'_> {
     x.text("finn", c, at(6, 14, 2), "Hi, hier ist Finn vom Repair-Café");
     let f1 = x.text("me", c, at(6, 14, 30), "Hallo Finn! Danke für die Hilfe mit dem Toaster");
     x.receipt("finn", true, &[f1]);
+    let repair = format!("Magst du samstags mithelfen? Hier ist unsere Helfergruppe, ich schalte dich dann frei: {}", invite_link("repair"));
+    x.text("finn", c, at(6, 14, 41), &repair);
 
     // Balcony solar group: I am admin.
     let g = Group("solar");
     x.group_update("me", "solar", at(9, 20, 0));
     x.text("me", g, at(9, 20, 2), "Hier sammeln wir die Bestellungen. Bitte bis Freitag melden!");
+    let power = x.poll("me", g, at(8, 8, 0), "Welche Leistung soll das Set haben?", &["400 W", "800 W"], true);
+    for (who, options) in [("emma", &[0][..]), ("david", &[1]), ("paul", &[0, 1])] {
+        x.vote(who, g, power, options);
+    }
     x.text("emma", g, at(8, 8, 30), "Ich nehme ein Set mit 2 Modulen");
     x.text("david", g, at(7, 19, 5), "Für mich eins mit Speicher, falls das geht");
     x.text("ghost", g, at(7, 20, 12), "Ich wäre auch dabei, 1 Set bitte");
@@ -665,6 +895,8 @@ fn history(s: &Server) -> Script<'_> {
     x.text("emma", c, at(14, 11, 0), "Hast du noch die Nummer vom Elektriker?");
     let e1 = x.text("me", c, at(14, 11, 20), "Schick ich dir gleich");
     x.receipt("emma", true, &[e1]);
+    let run = format!("Komm doch mal zum Lauftreff mit! {}", invite_link("run"));
+    x.text("emma", c, at(13, 9, 5), &run);
 
     // Archived later: David and the moving group.
     x.text("david", With("david"), at(60, 9, 0), "Danke nochmal für die Hilfe beim Umzug!");
@@ -705,8 +937,9 @@ pub(crate) async fn provision_store(server: &Server, store: &mut presage_store_s
 /// Fills a new demo account the way a real linked device learns its data.
 pub(crate) async fn fill(core: &Rc<Core>, server: &Rc<Server>) -> Result<()> {
     add_groups(server);
+    server.seed_storage(storage_seed(server));
     crate::sync::contacts_received(core, true, Some(contact_sync(&server.people))).await;
-    crate::sync::read_storage(core).await;
+    crate::storage::sync_now(core).await;
     for item in history(server).items {
         remember_profile_key(&core.store, &item).await;
         if let Received::Content(c) = &item {
@@ -715,6 +948,10 @@ pub(crate) async fn fill(core: &Rc<Core>, server: &Rc<Server>) -> Result<()> {
     }
     for body in [blocked_sync(&server.people), config_sync()] {
         crate::receive::ingest(core, &server.content(server.me, 1, now_ms() as u64, body.into())).await?;
+    }
+    // The primary device announces its installed sticker pack with the settings; presage stores it whole.
+    if let Some(pack) = sticker_pack(&pack_id(PACKS[0].0)) {
+        core.store.clone().add_sticker_pack(&pack).await?;
     }
 
     // Mia's safety number changed (she is the newest chat anyway): known identity first, then a new one.
@@ -725,15 +962,14 @@ pub(crate) async fn fill(core: &Rc<Core>, server: &Rc<Server>) -> Result<()> {
     core.store.aci_protocol_store().save_identity(&address, new_identity.identity_key()).await?;
     crate::profile::refresh_identities(core).await;
 
-    // Local state of the chats.
+    // State of the chats: archived on the phone after their last messages, the rest here.
     let thread = |k: &str| crate::ids::contact_thread(&server.person_by_key(k).aci.service_id_string());
-    let group = |k: &str| crate::ids::group_thread(&master_key(group_spec(k)));
+    for t in [thread("david"), crate::ids::group_thread(&master_key(group_spec("move")))] {
+        server.phone_state(&t, None, Some(true))?;
+    }
+    crate::storage::sync_now(core).await;
     crate::profile::verify_identity(core, &json!({"aci": server.person_by_key("mia").aci.service_id_string(), "verified": true})).await?;
     crate::send::set_draft(core, &json!({"thread": thread("finn"), "text": "Kannst du mir die Adresse vom"}))?;
-    crate::send::thread_mute(core, &json!({"thread": group("family"), "until": -1}))?;
-    for t in [thread("david"), group("move")] {
-        crate::send::thread_archive(core, &json!({"thread": t, "archived": true}))?;
-    }
     // Robert (address book) has no Signal account any more: this message fails once the device is online.
     crate::send::send(core, &json!({"thread": thread("robert"), "body": "Bist du noch dabei?"})).await?;
 

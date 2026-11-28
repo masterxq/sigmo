@@ -286,6 +286,15 @@ FormCard.FormCardPage {
             onClicked: applicationWindow().openLayer("pages/LinkedDevicesPage.qml")
         }
         FormCard.FormDelegateSeparator {}
+        // Only a note: the PIN belongs to the primary device, and Sigmo as primary device cannot set one yet.
+        FormCard.FormTextDelegate {
+            icon.name: "lock"
+            text: i18nc("@label", "Signal PIN and registration lock")
+            description: Sigmo.primaryDevice
+                         ? i18n("Sigmo cannot set a Signal PIN yet, so registration lock is off for this account.")
+                         : i18n("Managed by Signal on your phone (Settings, Account).")
+        }
+        FormCard.FormDelegateSeparator {}
         FormCard.FormButtonDelegate {
             icon.name: "system-log-out"
             icon.color: Kirigami.Theme.negativeTextColor

@@ -48,7 +48,6 @@ use libsignal_service::{
         auth::AuthCredentialWithPniResponse,
         groups::{GroupMasterKey, GroupSecretParams},
         profiles::ProfileKey,
-        GroupMasterKeyBytes,
     },
     AccountManager, Profile, ServiceIdExt,
 };
@@ -67,9 +66,6 @@ use crate::model::previews;
 use crate::serde::serde_profile_key;
 use crate::store::{ContentsStore, Sticker, StickerPack, StickerPackManifest, Store, Thread};
 use crate::{model::groups::Group, AvatarBytes, Error, Manager};
-use libsignal_service::master_key::StorageServiceKey;
-use libsignal_service::proto::{manifest_record, storage_record};
-use libsignal_service::StorageService;
 
 pub use crate::model::messages::Received;
 
@@ -627,13 +623,6 @@ impl<S: Store> Manager<S, Registered> {
         );
 
         Ok(groups_manager)
-    }
-
-    /// Sigmo: reads the storage service: saves groups listed there that are not known yet and returns the
-    /// contact records (names, number, profile key) for the client.
-    pub async fn sync_storage_service(&self) -> Result<StorageSync, Error<S::Error>> {
-        let mut groups_manager = Box::pin(self.groups_manager()).await?;
-        sync_storage_service(&self.store, self.identified_push_service(), &mut groups_manager).await
     }
 
     /// Starts receiving and storing messages.
@@ -1951,96 +1940,6 @@ fn ensure_data_message_timestamp(content_body: &mut ContentBody, timestamp: u64)
         }
         _ => (),
     }
-}
-
-/// Sigmo: outcome of [`Manager::sync_storage_service`].
-#[derive(Debug, Default)]
-pub struct StorageSync {
-    /// Groups listed in the storage service.
-    pub groups: usize,
-    /// Groups that were not known and were fetched now.
-    pub groups_new: usize,
-    /// Contact records.
-    pub contacts: Vec<libsignal_service::proto::ContactRecord>,
-}
-
-async fn sync_storage_service<S: Store>(
-    store: &S,
-    push_service: PushService,
-    groups_manager: &mut GroupsManager<SharedCredentialsCache>,
-) -> Result<StorageSync, Error<S::Error>> {
-    use manifest_record::identifier::Type;
-    const READ_CHUNK: usize = 100;
-
-    let master_key = store
-        .fetch_master_key()
-        .await?
-        .ok_or(Error::MissingKeyError("master_key".into()))?;
-    let storage_key = StorageServiceKey::from_master_key(&master_key);
-    let storage = StorageService::new(push_service, storage_key).await?;
-
-    let manifest = storage.manifest().await?;
-    let ids: Vec<Vec<u8>> = manifest
-        .identifiers
-        .iter()
-        .filter(|id| matches!(id.r#type(), Type::Groupv2 | Type::Contact))
-        .map(|id| id.raw.clone())
-        .collect();
-    debug!(count = ids.len(), "records listed in the storage service");
-
-    let mut result = StorageSync::default();
-    for chunk in ids.chunks(READ_CHUNK) {
-        // A failed chunk fails the sync: a partial contact list must not look complete.
-        let records = storage
-            .read_items(chunk.to_vec(), Some(&manifest.record_ikm))
-            .await?;
-        for record in records {
-            match record.record {
-                Some(storage_record::Record::GroupV2(record)) => {
-                    result.groups += 1;
-                    match save_unknown_group(store, groups_manager, &record.master_key).await {
-                        Ok(true) => result.groups_new += 1,
-                        Ok(false) => {}
-                        Err(error) => {
-                            warn!(%error, "failed to fetch group listed in the storage service")
-                        }
-                    }
-                }
-                Some(storage_record::Record::Contact(record)) => result.contacts.push(record),
-                _ => {}
-            }
-        }
-    }
-    Ok(result)
-}
-
-/// Incoming messages keep known groups current, so only unknown ones are fetched. True when one was saved.
-async fn save_unknown_group<S: Store>(
-    store: &S,
-    groups_manager: &mut GroupsManager<SharedCredentialsCache>,
-    master_key_bytes: &[u8],
-) -> Result<bool, Error<S::Error>> {
-    let master_key: GroupMasterKeyBytes = master_key_bytes.try_into()?;
-    if store.group(master_key).await?.is_some() || store.is_group_left(master_key).await? {
-        return Ok(false);
-    }
-    match groups_manager
-        .fetch_encrypted_group(&mut rand::rng(), master_key_bytes)
-        .await
-    {
-        Ok(encrypted_group) => {
-            let group = decrypt_group(master_key_bytes, encrypted_group)?;
-            store.save_group(master_key, group).await?;
-            return Ok(true);
-        }
-        // The group server refuses groups the account has left or was only invited to.
-        Err(libsignal_service::prelude::ServiceError::Unauthorized) => {
-            debug!("not a member of a group listed in the storage service");
-            store.mark_group_left(master_key).await?;
-        }
-        Err(error) => return Err(error.into()),
-    }
-    Ok(false)
 }
 
 async fn upsert_group<S: Store>(

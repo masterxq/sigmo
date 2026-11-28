@@ -3,6 +3,7 @@
 #include "ContactModel.h"
 #include "GroupMemberModel.h"
 #include "MessageModel.h"
+#include "MessageSearchModel.h"
 #include "PhoneBookModel.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
@@ -163,6 +164,40 @@ private Q_SLOTS:
         people.setExcluded(search.contactAcis());
         QCOMPARE(people.rowCount(), 1);
         QVERIFY(!api->thread(api->threadForContact(people.index(0).data(ContactModel::AciRole).toString())).contains(QStringLiteral("id")));
+    }
+
+    // Message hits of the chat list search: chat, author, the text around the hit, names for mentions.
+    void messageSearch()
+    {
+        MessageSearchModel model;
+        model.setFilterText(QStringLiteral("treffpunkt"));
+        QTRY_VERIFY(model.rowCount() >= 2);
+        QCOMPARE(model.index(0).data(MessageSearchModel::ThreadIdRole).toString(), hike);
+        QCOMPARE(model.index(0).data(MessageSearchModel::TitleRole).toString(), SigmoModels::api()->thread(hike).value(QStringLiteral("title")).toString());
+        QVERIFY(model.index(0).data(MessageSearchModel::SnippetRole).toString().contains(QStringLiteral("Treffpunkt")));
+        QVERIFY(!model.index(0).data(MessageSearchModel::AuthorNameRole).toString().isEmpty());
+        QVERIFY(!model.index(0).data(MessageSearchModel::TimeTextRole).toString().isEmpty());
+        // Newest first.
+        QVERIFY(model.index(0).data(MessageSearchModel::TimestampRole).toLongLong()
+                >= model.index(1).data(MessageSearchModel::TimestampRole).toLongLong());
+        // One letter finds nothing (nearly every message would match).
+        model.setFilterText(QStringLiteral("T"));
+        QTRY_COMPARE(model.rowCount(), 0);
+
+        // The part around a hit far into a message.
+        const QString text = QStringLiteral("Am Wochenende fahren wir alle zusammen in den Harz und treffen uns dort am Parkplatz");
+        const QString cut = MessageSearchModel::excerpt(text, QStringLiteral("parkplatz"));
+        QVERIFY(cut.startsWith(QStringLiteral("…")));
+        QVERIFY(cut.endsWith(QStringLiteral("Parkplatz")));
+        QCOMPARE(MessageSearchModel::excerpt(QStringLiteral("Treffpunkt\num 8"), QStringLiteral("um")), QStringLiteral("Treffpunkt um 8"));
+
+        // Mentions show names, not U+FFFC (demo data with a mention: "… habt ihr noch Platz im Auto?").
+        model.setFilterText(QStringLiteral("Platz im Auto"));
+        model.reload();
+        if (model.rowCount() == 0)
+            QSKIP("demo data without the mention message");
+        const QString snippet = model.index(0).data(MessageSearchModel::SnippetRole).toString();
+        QVERIFY2(!snippet.contains(QChar(0xfffc)) && snippet.contains(QLatin1Char('@')), qPrintable(snippet));
     }
 
     void markReadUpdatesUnread()

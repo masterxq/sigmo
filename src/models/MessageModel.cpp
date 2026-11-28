@@ -7,6 +7,8 @@
 #include <QDateTime>
 #include <QJsonArray>
 
+#include <algorithm>
+
 namespace
 {
 constexpr qint64 GroupGapMs = 5 * 60 * 1000;
@@ -36,7 +38,8 @@ MessageModel::MessageModel(QObject *parent)
         connect(api, &SigmoApi::coreEvent, this, &MessageModel::onEvent);
         connect(api, &SigmoApi::contactsChanged, this, [this] {
             if (!m_rows.isEmpty())
-                Q_EMIT dataChanged(index(0), index(int(m_rows.size()) - 1), {AuthorNameRole});
+                Q_EMIT dataChanged(index(0), index(int(m_rows.size()) - 1),
+                                   {AuthorNameRole, BodyRole, MentionsRole, StylesRole, QuoteRole, StoryReplyRole, MessageRole});
         });
         connect(api, &SigmoApi::typingChanged, this, [this](const QString &thread) {
             if (thread == m_thread)
@@ -61,6 +64,28 @@ bool MessageModel::sameGroup(const QVariantMap &newer, const QVariantMap &older)
     if (dayOf(newer) != dayOf(older))
         return false;
     return tsOf(newer) - tsOf(older) < GroupGapMs;
+}
+
+QVariantMap MessageModel::withNames(const QVariantMap &m) const
+{
+    auto *api = SigmoApi::instance();
+    const QVariantList mentions = m.value(QStringLiteral("mentions")).toList();
+    const QVariantList styles = m.value(QStringLiteral("styles")).toList();
+    QVariantMap out = m;
+    if (api && (!mentions.isEmpty() || !styles.isEmpty())) {
+        const QVariantMap d = api->displayText(m.value(QStringLiteral("body")).toString(), mentions, styles);
+        out.insert(QStringLiteral("body"), d.value(QStringLiteral("text")));
+        out.insert(QStringLiteral("mentions"), d.value(QStringLiteral("mentions")));
+        out.insert(QStringLiteral("styles"), d.value(QStringLiteral("styles")));
+    }
+    QVariantMap quote = m.value(QStringLiteral("quote")).toMap();
+    const QVariantList quoteMentions = quote.value(QStringLiteral("mentions")).toList();
+    if (api && !quoteMentions.isEmpty()) {
+        quote.insert(QStringLiteral("body"), api->displayText(quote.value(QStringLiteral("body")).toString(), quoteMentions)
+                                                 .value(QStringLiteral("text")));
+        out.insert(QStringLiteral("quote"), quote);
+    }
+    return out;
 }
 
 QVariant MessageModel::data(const QModelIndex &index, int role) const
@@ -89,7 +114,26 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
     case StatusRole:
         return m.value(QStringLiteral("status"));
     case BodyRole:
-        return m.value(QStringLiteral("body"));
+        return m.value(QStringLiteral("mentions")).toList().isEmpty() ? m.value(QStringLiteral("body"))
+                                                                     : withNames(m).value(QStringLiteral("body"));
+    case MentionsRole:
+        return withNames(m).value(QStringLiteral("mentions"));
+    case StylesRole:
+        return withNames(m).value(QStringLiteral("styles"));
+    case ViewOnceRole:
+        return m.value(QStringLiteral("view_once"));
+    case PollRole:
+        return m.value(QStringLiteral("poll"));
+    case StoryRole:
+        return m.value(QStringLiteral("story"));
+    case StoryReplyRole: {
+        QVariantMap r = m.value(QStringLiteral("story_reply")).toMap();
+        if (!r.isEmpty() && api)
+            r.insert(QStringLiteral("author_name"), api->displayName(r.value(QStringLiteral("author")).toString()));
+        return r.isEmpty() ? QVariant() : QVariant(r);
+    }
+    case SharedContactsRole:
+        return m.value(QStringLiteral("contacts"));
     case EditedRole:
         return m.value(QStringLiteral("edited"));
     case DeletedRole:
@@ -97,7 +141,7 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
     case KindRole:
         return m.value(QStringLiteral("kind"), QStringLiteral("text"));
     case QuoteRole: {
-        const auto q = m.value(QStringLiteral("quote"));
+        const auto q = withNames(m).value(QStringLiteral("quote"));
         return q.typeId() == QMetaType::QVariantMap ? q : QVariant();
     }
     case ReactionsRole:
@@ -120,15 +164,21 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
         return api ? api->formatTime(tsOf(m)) : QString();
     case AuthorColorRole:
         return api ? api->avatarColor(m.value(QStringLiteral("author")).toString()) : QColor();
-    case CanEditRole:
-        return m.value(QStringLiteral("outgoing")).toBool() && !m.value(QStringLiteral("deleted")).toBool()
+    case CanEditRole: {
+        // Text (and captions); not polls, stickers, view-once media or contact cards.
+        const QVariantList atts = m.value(QStringLiteral("attachments")).toList();
+        const bool special = !m.value(QStringLiteral("poll")).isNull() || !m.value(QStringLiteral("view_once")).isNull()
+            || !m.value(QStringLiteral("contacts")).toList().isEmpty()
+            || std::any_of(atts.cbegin(), atts.cend(), [](const QVariant &a) { return a.toMap().value(QStringLiteral("sticker")).toBool(); });
+        return m.value(QStringLiteral("outgoing")).toBool() && !m.value(QStringLiteral("deleted")).toBool() && !special
             && m.value(QStringLiteral("kind"), QStringLiteral("text")).toString() == QLatin1String("text")
             && QDateTime::currentMSecsSinceEpoch() - tsOf(m) < EditWindowMs;
+    }
     case CanDeleteForEveryoneRole:
         return m.value(QStringLiteral("outgoing")).toBool() && !m.value(QStringLiteral("deleted")).toBool()
             && QDateTime::currentMSecsSinceEpoch() - tsOf(m) < EditWindowMs;
     case MessageRole:
-        return m;
+        return withNames(m);
     }
     return {};
 }
@@ -159,6 +209,13 @@ QHash<int, QByteArray> MessageModel::roleNames() const
         {CanEditRole, "canEdit"},
         {CanDeleteForEveryoneRole, "canDeleteForEveryone"},
         {MessageRole, "message"},
+        {MentionsRole, "mentions"},
+        {StylesRole, "styles"},
+        {ViewOnceRole, "viewOnce"},
+        {PollRole, "poll"},
+        {StoryRole, "story"},
+        {StoryReplyRole, "storyReply"},
+        {SharedContactsRole, "sharedContacts"},
     };
 }
 
@@ -233,7 +290,7 @@ void MessageModel::loadOlder()
 
 QVariantMap MessageModel::get(int row) const
 {
-    return row >= 0 && row < m_rows.size() ? m_rows.at(row) : QVariantMap();
+    return row >= 0 && row < m_rows.size() ? withNames(m_rows.at(row)) : QVariantMap();
 }
 
 int MessageModel::indexOfId(qint64 id) const

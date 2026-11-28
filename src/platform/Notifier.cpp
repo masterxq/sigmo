@@ -11,6 +11,7 @@
 #include <KNotificationReplyAction>
 #include <QDateTime>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QPixmap>
 #include <QUuid>
 
@@ -121,6 +122,18 @@ QString Notifier::titleFor(const QString &thread, const QString &coreTitle) cons
     return m_contacts ? m_contacts->threadTitle(thread, coreTitle) : coreTitle;
 }
 
+QString Notifier::mentionName(const QString &aci) const
+{
+    if (m_core && m_core->query(QJsonObject{{u"q"_s, u"account"_s}}).toObject().value(u"aci").toString() == aci) {
+        const QJsonObject p = m_core->query(QJsonObject{{u"q"_s, u"profile"_s}}).toObject();
+        const QString own = QString(p.value(u"given_name").toString() + u' ' + p.value(u"family_name").toString()).trimmed();
+        if (!own.isEmpty()) {
+            return own;
+        }
+    }
+    return m_contacts ? m_contacts->displayName(aci, {}) : aci;
+}
+
 QString Notifier::senderFor(const QString &thread, const QString &coreName) const
 {
     if (!m_contacts) {
@@ -206,7 +219,10 @@ void Notifier::show(const QJsonObject &notify)
     // The shared notification of the hidden preview shows no lines, and its count follows the chats alone (a chat
     // read elsewhere leaves it).
     if (key != HiddenKey) {
-        note.entries.append({senderFor(thread, notify.value("sender_name"_L1).toString()), MessageText::snippet(notify.value("body"_L1).toString())});
+        const QString text = MessageText::snippet(notify.value("body"_L1).toString(), notify.value("kind"_L1).toString(),
+                                                  notify.value("mentions"_L1).toArray().toVariantList(),
+                                                  [this](const QString &aci) { return mentionName(aci); });
+        note.entries.append({senderFor(thread, notify.value("sender_name"_L1).toString()), text});
         while (note.entries.size() > MaxLines) {
             note.entries.removeFirst();
         }

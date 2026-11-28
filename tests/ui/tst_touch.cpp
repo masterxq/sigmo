@@ -238,6 +238,41 @@ private Q_SLOTS:
         QTest::qWait(300);
     }
 
+    // Search in the chat list: a message hit opens its chat at that message.
+    void messageHitOpensChatAtMessage()
+    {
+        auto *list = window->property("chatListPage").value<QObject *>();
+        QVERIFY(list);
+        QMetaObject::invokeMethod(list, "previewSearch", Q_ARG(QVariant, QStringLiteral("Treffpunkt")));
+        QList<QQuickItem *> hits;
+        QTRY_VERIFY((hits = window->findChildren<QQuickItem *>(QStringLiteral("messageHit")), hits.size() >= 2));
+        // The oldest hit: the chat has to scroll back to it.
+        QQuickItem *hit = nullptr;
+        for (auto *h : std::as_const(hits)) {
+            if (!hit || h->property("ts").toLongLong() < hit->property("ts").toLongLong())
+                hit = h;
+        }
+        QVERIFY(hit && hit->isVisible());
+        const QVariant id = hit->property("messageId");
+        tap(hit);
+        QCOMPARE(SigmoModels::api()->activeThread(), session->threadByTitle(QStringLiteral("Wander")));
+        QTest::qWait(1500);
+        auto *chat = window->property("chatPage").value<QObject *>();
+        auto *messages = chat ? chat->findChild<QQuickItem *>(QStringLiteral("messageList")) : nullptr;
+        QVERIFY(messages);
+        QQuickItem *row = nullptr;
+        for (auto *item : messages->findChildren<QQuickItem *>()) {
+            if (item->property("messageId").isValid() && item->property("messageId") == id && item->isVisible())
+                row = item;
+        }
+        QVERIFY(row);
+        const QPointF top = row->mapToItem(messages, QPointF(0, 0));
+        QVERIFY2(top.y() + row->height() > 0 && top.y() < messages->height(), "the hit is on screen");
+        QMetaObject::invokeMethod(list, "previewSearch", Q_ARG(QVariant, QString()));
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
     void longPressOpensMenu()
     {
         QQuickItem *row = rowOf("threadList", 0);

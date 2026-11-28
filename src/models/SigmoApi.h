@@ -170,8 +170,7 @@ public:
     Q_INVOKABLE qint64 linkSecondary(const QString &deviceName);
     Q_INVOKABLE qint64 cancelLinking();
     Q_INVOKABLE qint64 registerPrimary(const QString &phone, const QString &captcha, const QString &transport);
-    Q_INVOKABLE qint64 confirmCode(const QString &code, const QString &pin = QString());
-    Q_INVOKABLE qint64 setPin(const QString &pin);
+    Q_INVOKABLE qint64 confirmCode(const QString &code);
     Q_INVOKABLE qint64 logout();
     Q_INVOKABLE qint64 requestDevices();
     Q_INVOKABLE qint64 unlinkDevice(int deviceId);
@@ -182,11 +181,24 @@ public:
     Q_INVOKABLE void fetchNow();
 
     // Messages
+    // mentions: [{start, length, aci}] of the "@Name" texts in body (UTF-16 offsets, as QString/JS indexes).
     Q_INVOKABLE qint64 sendMessage(const QString &thread, const QString &body, const QVariantMap &quote = {},
-                                   const QStringList &attachments = {});
+                                   const QStringList &attachments = {}, const QVariantList &mentions = {});
+    // A sticker of an installed pack (stickerPacks()).
+    Q_INVOKABLE qint64 sendSticker(const QString &thread, const QString &packId, int stickerId, const QVariantMap &quote = {});
+    // Installed sticker packs; the result data holds {packs: [{id, title, author, cover, stickers: [{id, emoji, file}]}]}.
+    Q_INVOKABLE qint64 requestStickerPacks();
+    // Installs the pack of a received sticker (attachment `index` of message `messageId`).
+    Q_INVOKABLE qint64 installStickerPack(qint64 messageId, int index);
+    Q_INVOKABLE qint64 createPoll(const QString &thread, const QString &question, const QStringList &options, bool multiple);
+    // Our choice in a poll (option indexes; empty withdraws the vote).
+    Q_INVOKABLE qint64 votePoll(const QString &thread, const QString &targetAuthor, qint64 targetTs, const QVariantList &options);
+    Q_INVOKABLE qint64 endPoll(const QString &thread, qint64 targetTs);
+    // View-once media was looked at: it goes away here and on the other devices.
+    Q_INVOKABLE qint64 openViewOnce(qint64 messageId);
     Q_INVOKABLE qint64 react(const QString &thread, const QString &targetAuthor, qint64 targetTs, const QString &emoji,
                              bool remove = false);
-    Q_INVOKABLE qint64 editMessage(const QString &thread, qint64 targetTs, const QString &body);
+    Q_INVOKABLE qint64 editMessage(const QString &thread, qint64 targetTs, const QString &body, const QVariantList &mentions = {});
     Q_INVOKABLE qint64 deleteMessage(const QString &thread, const QString &targetAuthor, qint64 targetTs,
                                      bool forEveryone);
     Q_INVOKABLE qint64 markRead(const QString &thread, qint64 upToTs);
@@ -211,6 +223,19 @@ public:
     Q_INVOKABLE qint64 removeGroupMember(const QString &group, const QString &member);
     // newAdmin: ACI of the member who becomes admin when the last admin leaves.
     Q_INVOKABLE qint64 leaveGroup(const QString &group, const QString &newAdmin = {});
+    // Lets someone in who asked to join through the invite link, or turns them down.
+    Q_INVOKABLE qint64 answerJoinRequest(const QString &group, const QString &member, bool approve);
+    // Invite links: what the group shows to link holders (result data of group_link_info), joining or asking to
+    // join, withdrawing the request.
+    Q_INVOKABLE qint64 groupLinkInfo(const QString &link);
+    Q_INVOKABLE qint64 joinGroup(const QString &link);
+    Q_INVOKABLE qint64 cancelJoinRequest(const QString &group);
+    // Whether text is a group invite link (https://signal.group/#… or sgnl://signal.group/#…).
+    Q_INVOKABLE bool isGroupLink(const QString &text) const;
+    // A link tapped in a message: group invite links open in Sigmo, everything else in its application.
+    Q_INVOKABLE void openLink(const QString &url);
+    // The invite link waiting for the window (set by handleGroupLink), emptied by taking it.
+    Q_INVOKABLE QString takeGroupLink();
 
     // Profile and contacts
     // changes: any of given_name, family_name, about, avatar ("" removes the avatar)
@@ -246,8 +271,13 @@ public:
     // Thread object with title, avatar and "muted" resolved.
     QVariantMap resolveThread(QVariantMap thread) const;
     static bool isMuted(const QVariantMap &thread);
-    // Turns a MIME type the core sends instead of text (last_snippet, notify.body) into a readable label.
-    Q_INVOKABLE QString formatSnippet(const QString &snippet) const;
+    // Turns a MIME type the core sends instead of text (last_snippet, notify.body) into a readable label; with the
+    // kind and mentions of the message (last_kind, last_mentions) also polls, stickers, stories ... and names.
+    Q_INVOKABLE QString formatSnippet(const QString &snippet, const QString &kind = {}, const QVariantList &mentions = {}) const;
+    // A message text with "@Name" for its mentions: {text, mentions, styles} (see MessageText::displayText).
+    Q_INVOKABLE QVariantMap displayText(const QString &body, const QVariantList &mentions, const QVariantList &styles = {}) const;
+    // The name a mention shows: the own profile name for ourselves, else contactName().
+    Q_INVOKABLE QString mentionName(const QString &aci) const;
     Q_INVOKABLE QStringList typingNames(const QString &thread) const;
 
     // Helpers
@@ -282,6 +312,9 @@ public Q_SLOTS:
     // Accepts "signalcaptcha://<token>" (from a URL handler) or a bare token. With an open send challenge on a
     // registered account it is submitted there (submit_captcha), otherwise it fills the registration captcha.
     void handleCaptchaUrl(const QString &url);
+    // A group invite link from outside (browser, other apps) or from a message: kept for the window, which shows
+    // the group and offers to join (groupLinkRequested).
+    void handleGroupLink(const QString &url);
     // Reloads account state, profile, options, counters and the sync state from the core.
     void refresh();
 
@@ -318,6 +351,8 @@ Q_SIGNALS:
     void commandFinished(qint64 id, bool ok, const QString &error, const QVariantMap &data);
     void commandFailed(qint64 id, const QString &cmd, const QString &error, const QString &text);
     void openThreadRequested(const QString &thread);
+    // A group invite link waits (takeGroupLink).
+    void groupLinkRequested();
     void composerFocusRequested(const QString &thread);
     void callIncoming(const QString &thread, bool video);
     // Core event "error" (scope "account", "send", ...).
@@ -374,6 +409,7 @@ private:
     QVariantMap m_profile;
     QVariantMap m_options;
     QString m_sendCaptchaToken;
+    QString m_groupLink;
     qint64 m_captchaCommand = -1;
     QUrl m_uiSettingsLocation;
     QString m_activeThread;

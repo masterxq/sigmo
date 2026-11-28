@@ -37,7 +37,7 @@ ThreadListModel::ThreadListModel(QObject *parent)
         auto refreshNames = [this] {
             if (m_filter.isEmpty()) {
                 if (!m_rows.isEmpty())
-                    Q_EMIT dataChanged(index(0), index(int(m_rows.size()) - 1), {TitleRole, AvatarRole, LastAuthorRole, ThreadRole});
+                    Q_EMIT dataChanged(index(0), index(int(m_rows.size()) - 1), {TitleRole, AvatarRole, LastAuthorRole, LastSnippetRole, ThreadRole});
             } else {
                 reload();
             }
@@ -76,7 +76,9 @@ QVariant ThreadListModel::data(const QModelIndex &index, int role) const
         return t.value(QStringLiteral("last_ts"));
     case LastSnippetRole: {
         const QString snippet = t.value(QStringLiteral("last_snippet")).toString();
-        return api ? api->formatSnippet(snippet) : snippet;
+        return api ? api->formatSnippet(snippet, t.value(QStringLiteral("last_kind")).toString(),
+                                        t.value(QStringLiteral("last_mentions")).toList())
+                   : snippet;
     }
     case LastAuthorRole: {
         // Display name of the author of the last message; "You" for own messages (the core leaves it empty).
