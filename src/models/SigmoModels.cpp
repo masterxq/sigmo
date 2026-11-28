@@ -10,7 +10,7 @@
 #include "PhoneBookModel.h"
 #include "SigmoApi.h"
 #include "ThreadListModel.h"
-#include "TouchHover.h"
+#include "TouchInput.h"
 #include "VoiceRecorder.h"
 
 #include <QQmlEngine>
@@ -39,7 +39,7 @@ SigmoApi *initialize(CoreBackend *core, ContactDirectory *contacts)
         qmlRegisterType<PhoneBookModel>(uri, 1, 0, "PhoneBookModel");
         qmlRegisterType<NavigationTiming>(uri, 1, 0, "NavigationTiming");
         qmlRegisterType<VoiceRecorder>(uri, 1, 0, "VoiceRecorder");
-        TouchHover::install();
+        TouchInput::install();
     }
     return instance;
 }

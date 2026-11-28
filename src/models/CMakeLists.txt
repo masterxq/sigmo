@@ -11,7 +11,7 @@ add_library(sigmo_models STATIC
     GroupMemberModel.cpp GroupMemberModel.h
     PhoneBookModel.cpp PhoneBookModel.h
     PhoneBookImageProvider.cpp PhoneBookImageProvider.h
-    TouchHover.cpp TouchHover.h
+    TouchInput.cpp TouchInput.h
     VoiceRecorder.cpp VoiceRecorder.h
 )
 target_include_directories(sigmo_models PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

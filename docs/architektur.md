@@ -245,12 +245,18 @@ Quellen der Signale:
 - Ungelesen-Anzeige: StatusNotifierItem (Status `NeedsAttention` bei Ungelesenem, sonst `Passive`) und Launcher-Badge
   (`com.canonical.Unity.LauncherEntry`, Zähler).
 - Adressbuch: optional über KPeople (plasma-phonebook), nur lesend, nur nach Zustimmung in den Einstellungen.
-- Touch-Bedienung: Qt Quick lässt nach einem Tipp das Element unter dem Finger `hovered`; Tooltips (`ToolTip.visible:
-  hovered`), Hover-Tönungen und Kirigamis Hinweise (laufen nicht ab, solange "hovered") blieben stehen. `TouchHover`
-  (src/models, installiert von `SigmoModels::initialize`) schickt dem Fenster nach jedem Touch-Ende ein `Leave`, wie
-  beim Verlassen mit der Maus; mit Maus/Touchpad bleibt Hover unverändert. Knöpfe des Nachrichtenfelds nehmen den Fokus
-  nur per Tastatur (`Qt.TabFocus`), damit ein Tipp die Bildschirmtastatur nicht schließt (Senden mit einem Tipp, die
-  Tastatur bleibt offen); vor dem Senden übernimmt `Qt.inputMethod.commit()` das angefangene Wort der Tastatur.
+- Touch-Bedienung: `TouchInput` (src/models, installiert von `SigmoModels::initialize`, Ereignisfilter für alle
+  Fenster) gleicht zwei Eigenheiten von Qt Quick auf dem Telefon zentral aus. Hover: nach einem Tipp bliebe das
+  Element unter dem Finger `hovered` (Tooltips, Hover-Tönungen, Kirigamis Hinweise, deren Ablauf dann steht); nach
+  jedem Touch-Ende bekommt das Fenster ein `Leave` wie beim Verlassen mit der Maus. Fokus: Steuerelemente mit
+  `Qt.ClickFocus` nehmen den Fokus beim Drücken; hatte ein Textfeld ihn, schließt die Bildschirmtastatur noch unter
+  dem Finger, KWin vergrößert das Fenster, das Layout springt und das Loslassen verfehlt den Knopf (Dialog
+  bestätigen, Senden: zwei Tipps). Wie im Touch-Modus von Android nimmt ein Tipp den Fokus deshalb nur in Textfelder
+  mit; während eines Touch verlieren die Elemente unter dem Finger `ClickFocus` und bekommen ihn danach zurück. Maus
+  und Tab-Fokus bleiben unverändert. Qts eigene Einstellung (`QStyleHints::setFocusOnTouchRelease`) gibt nur das
+  Android-Plattformplugin vor, sie ist unter Wayland aus und nicht setzbar. Die Knöpfe des Nachrichtenfelds haben
+  zusätzlich `Qt.TabFocus` (auch ein Mausklick lässt den Fokus im Feld); vor dem Senden übernimmt
+  `Qt.inputMethod.commit()` das angefangene Wort der Tastatur.
   Kurze Bestätigungen ("Kopiert") zeigt `Main.showConfirmation` zwei Sekunden über dem Nachrichtenfeld, nicht als
   Kirigami-Hinweis am unteren Rand. Nachstellen am PC: Tests in `tests/ui/tst_touch.cpp` mit
   `QT_QUICK_CONTROLS_MOBILE=1` und Touch-Ereignissen.

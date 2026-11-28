@@ -5,6 +5,8 @@
 #include "SigmoModels.h"
 #include "demo/DemoSession.h"
 
+#include <functional>
+
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
 
@@ -17,6 +19,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QStyleHints>
 #include <QDateTime>
@@ -106,6 +109,42 @@ class TestTouch : public QObject
         if (QObject *o = find(popup))
             QMetaObject::invokeMethod(o, "close");
         QTest::qWait(300);
+    }
+
+    // The visible header button of a page action, found through the action it shows.
+    // (Kirigami's toolbar builds them outside the QObject tree: walk the items.)
+    static QQuickItem *buttonOf(QQuickItem *item, QObject *action)
+    {
+        if (!item || !item->isVisible())
+            return nullptr;
+        if (item->width() > 0 && item->property("action").value<QObject *>() == action)
+            return item;
+        for (QQuickItem *child : item->childItems()) {
+            if (QQuickItem *found = buttonOf(child, action))
+                return found;
+        }
+        return nullptr;
+    }
+    QQuickItem *buttonOf(QObject *action) const
+    {
+        return buttonOf(window->contentItem(), action);
+    }
+
+    // The phone's on-screen keyboard: the window is shorter while a text field has the focus and grows back as soon
+    // as the focus leaves it (the compositor resizes the window), so the layout jumps under a resting finger.
+    QMetaObject::Connection keyboard;
+    void simulateKeyboard(bool on)
+    {
+        QObject::disconnect(keyboard);
+        const auto follow = [this] {
+            QQuickItem *focus = window->activeFocusItem();
+            const bool open = focus && (focus->flags() & QQuickItem::ItemAcceptsInputMethod);
+            window->resize(415, open ? 520 : 920);
+        };
+        if (on)
+            keyboard = connect(window, &QQuickWindow::activeFocusItemChanged, this, follow);
+        else
+            window->resize(415, 920);
     }
 
 private Q_SLOTS:
@@ -595,25 +634,6 @@ private Q_SLOTS:
         QTest::qWait(300);
     }
 
-    // The visible header button of a page action, found through the action it shows.
-    // (Kirigami's toolbar builds them outside the QObject tree: walk the items.)
-    static QQuickItem *buttonOf(QQuickItem *item, QObject *action)
-    {
-        if (!item || !item->isVisible())
-            return nullptr;
-        if (item->width() > 0 && item->property("action").value<QObject *>() == action)
-            return item;
-        for (QQuickItem *child : item->childItems()) {
-            if (QQuickItem *found = buttonOf(child, action))
-                return found;
-        }
-        return nullptr;
-    }
-    QQuickItem *buttonOf(QObject *action) const
-    {
-        return buttonOf(window->contentItem(), action);
-    }
-
     // New group, step 2: after "Next" the picture and the name field are there, the field has the focus, and a
     // name makes "Create" available. Adding members to a group: picking someone makes "Add" available.
     void groupNamingStepShowsField()
@@ -668,6 +688,67 @@ private Q_SLOTS:
         tap(row);
         QVERIFY(add->property("enabled").toBool());
         QVERIFY(buttonOf(add));
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
+    // A dialog with text fields and a confirm button ("Send poll"): one tap confirms although the keyboard closes
+    // (the window grows) between press and release.
+    void dialogConfirmsWithOneTap()
+    {
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, session->threadByTitle(QStringLiteral("Wander"))));
+        QTest::qWait(800);
+        auto *chat = window->property("chatPage").value<QObject *>();
+        QVERIFY(chat);
+        simulateKeyboard(true);
+        QMetaObject::invokeMethod(chat, "previewComposer", Q_ARG(QVariant, QStringLiteral("poll")));
+        QTest::qWait(500);
+        QObject *poll = nullptr;
+        for (auto *o : window->findChildren<QObject *>()) {
+            if (QByteArray(o->metaObject()->className()).startsWith("PollDialog_QMLTYPE") && o->property("opened").toBool())
+                poll = o;
+        }
+        QVERIFY(poll);
+        QTRY_COMPARE(window->height(), 520);
+        QList<QQuickItem *> fields;
+        const std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+            if (!item || !item->isVisible())
+                return;
+            if (item->inherits("QQuickTextField"))
+                fields << item;
+            for (QQuickItem *child : item->childItems())
+                collect(child);
+        };
+        auto *content = poll->property("contentItem").value<QQuickItem *>();
+        collect(content ? content->parentItem() : nullptr);
+        std::sort(fields.begin(), fields.end(), [](QQuickItem *a, QQuickItem *b) {
+            return a->mapToScene(QPointF(0, 0)).y() < b->mapToScene(QPointF(0, 0)).y();
+        });
+        QVERIFY(fields.size() >= 3);
+        for (int i = 0; i < 3; ++i) {
+            tap(fields.at(i));
+            QTRY_VERIFY(fields.at(i)->hasActiveFocus());
+            QTest::keyClick(window, char('a' + i));
+        }
+        QCOMPARE(window->height(), 520);
+        QObject *send = QQmlListReference(poll, "customFooterActions").at(0);
+        QVERIFY(send && send->property("enabled").toBool());
+        QQuickItem *button = buttonOf(send);
+        QVERIFY(button);
+        QSignalSpy created(poll, SIGNAL(create(QString, QVariant, bool)));
+        QVERIFY(created.isValid());
+        // A real finger moves a little while it rests: that is when a button notices it moved away under it.
+        const QPoint pt = centerOf(button);
+        QTest::touchEvent(window, touch).press(0, pt, window);
+        QTest::qWait(80);
+        QTest::touchEvent(window, touch).move(0, pt + QPoint(1, 1), window);
+        QTest::qWait(30);
+        QTest::touchEvent(window, touch).release(0, pt + QPoint(1, 1), window);
+        QTest::qWait(300);
+        QVERIFY2(created.count() == 1, "one tap sends the poll");
+        QVERIFY(!poll->property("opened").toBool());
+        QTRY_COMPARE(window->height(), 920);
+        simulateKeyboard(false);
         QMetaObject::invokeMethod(window, "closeThread");
         QTest::qWait(300);
     }

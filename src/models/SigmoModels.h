@@ -13,7 +13,7 @@ namespace SigmoModels
 // ContactModel, GroupMemberModel, PhoneBookModel, NavigationTiming, VoiceRecorder) and binds them to the given core and contact
 // directory (which also carries the phone book). Call once, before the QML engine loads anything; the settings object
 // for QML is set with SigmoApi::setSettings(). Ownership of the arguments stays with the caller. Also installs
-// TouchHover, which the QML relies on for touch (no hover left behind by a tap).
+// TouchInput, which the QML relies on for touch (no hover left behind by a tap, no focus taken by a tap).
 SigmoApi *initialize(CoreBackend *core, ContactDirectory *contacts);
 
 // The singleton created by initialize(), or nullptr.
