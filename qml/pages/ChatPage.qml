@@ -351,9 +351,14 @@ Kirigami.Page {
             Qt.callLater(() => list.positionViewAtBeginning());
             settleTimer.restart();
         }
+        // The one place that follows new messages: our own (whatever was sent: text, poll, sticker, voice note,
+        // a scheduled one sent now, a reply) always brings the list to it, also when scrolled up or opened at an
+        // old message; others' only while the newest is on screen. It stays there while the new row settles.
         onMessageAdded: outgoing => {
-            if (outgoing || list.atNewest)
+            if (outgoing || list.atNewest) {
                 list.positionViewAtBeginning();
+                settleTimer.restart();
+            }
             markReadTimer.restart();
         }
     }
@@ -393,8 +398,22 @@ Kirigami.Page {
         }
         onContentYChanged: updateAtNewest()
         onCountChanged: Qt.callLater(updateAtNewest)
-        onHeightChanged: Qt.callLater(updateAtNewest)
-        onAtNewestChanged: if (atNewest) markReadTimer.restart()
+        // Whether the list stays with the newest message when its size changes: set when the newest is reached,
+        // cleared when the user scrolls away or a search hit is shown. A smaller view (the keyboard opens, e.g. when
+        // a dialog gives the focus back to the input field) would otherwise cut the newest message off.
+        property bool followNewest: true
+        onMovementEnded: followNewest = atNewest
+        onHeightChanged: {
+            if (followNewest)
+                positionViewAtBeginning();
+            Qt.callLater(updateAtNewest);
+        }
+        onAtNewestChanged: {
+            if (atNewest) {
+                followNewest = true;
+                markReadTimer.restart();
+            }
+        }
         // Older messages are loaded when the top is reached.
         onAtYBeginningChanged: if (atYBeginning && messages.hasOlder && count > 0) Qt.callLater(messages.loadOlder)
 
@@ -515,7 +534,6 @@ Kirigami.Page {
             id: composer
             Layout.fillWidth: true
             visible: page.canWrite
-            onSent: list.positionViewAtBeginning()
         }
         QQC2.ToolBar {
             Layout.fillWidth: true
@@ -570,6 +588,7 @@ Kirigami.Page {
                 win.showPassiveNotification(i18n("The original message is no longer available."));
             return;
         }
+        list.followNewest = false;
         list.positionViewAtIndex(row, ListView.Center);
         const item = list.itemAtIndex(row);
         if (item)

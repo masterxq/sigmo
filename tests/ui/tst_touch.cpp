@@ -423,6 +423,82 @@ private Q_SLOTS:
         QVERIFY2(field->hasActiveFocus(), "the text field keeps the focus after sending");
     }
 
+    // Whatever the user publishes (text, poll, a scheduled message sent now, a reply), the list goes to it, also
+    // when it was scrolled up or opened at an old message.
+    void ownMessageScrollsToNewest()
+    {
+        auto *api = SigmoModels::api();
+        const QString hike = session->threadByTitle(QStringLiteral("Wandergruppe"));
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, hike));
+        QTest::qWait(800);
+        auto *chat = window->property("chatPage").value<QObject *>();
+        QVERIFY(chat);
+        auto *list = chat->findChild<QQuickItem *>(QStringLiteral("messageList"));
+        QVERIFY(list);
+        auto scrollUp = [&] {
+            QTest::qWait(1200); // the opened chat settles at the newest message first
+            QMetaObject::invokeMethod(list, "positionViewAtEnd");
+            QTest::qWait(300);
+            QTRY_VERIFY(!list->property("atNewest").toBool());
+        };
+        auto newestBody = [&] {
+            QQuickItem *row = rowOf("messageList", 0);
+            return row ? row->property("body").toString() : QString();
+        };
+        const std::function<void()> publish[] = {
+            [&] { api->sendMessage(hike, QStringLiteral("Text nach oben")); },
+            [&] { api->createPoll(hike, QStringLiteral("Umfrage nach oben?"), {QStringLiteral("ja"), QStringLiteral("nein")}, false); },
+            [&] {
+                api->scheduleMessage(hike, QDateTime::currentMSecsSinceEpoch() + 3600'000, QStringLiteral("Geplant, jetzt"));
+                QTRY_VERIFY(!api->scheduledMessages(hike).isEmpty());
+                api->sendScheduledNow(api->scheduledMessages(hike).last().toMap().value(QStringLiteral("id")).toLongLong());
+            },
+        };
+        const QStringList bodies{QStringLiteral("Text nach oben"), QStringLiteral("Umfrage nach oben?"), QStringLiteral("Geplant, jetzt")};
+        for (int i = 0; i < 3; ++i) {
+            scrollUp();
+            publish[i]();
+            QTRY_COMPARE(newestBody(), bodies[i]);
+            QTRY_VERIFY2(list->property("atNewest").toBool(), qPrintable(bodies[i]));
+            // and stays there while the new row settles
+            QTest::qWait(1200);
+            QVERIFY2(list->property("atNewest").toBool(), qPrintable(bodies[i]));
+        }
+        // A poll through its dialog (closing it gives the focus back to the input field).
+        scrollUp();
+        QMetaObject::invokeMethod(chat, "previewComposer", Q_ARG(QVariant, QStringLiteral("poll")));
+        QObject *pollPopup = chat->findChild<QObject *>(QStringLiteral("pollDialog"));
+        QVERIFY(pollPopup);
+        QTRY_VERIFY(pollPopup->property("opened").toBool());
+        QObject *pollDialog = pollPopup->property("item").value<QObject *>();
+        QMetaObject::invokeMethod(pollDialog, "create", Q_ARG(QString, QStringLiteral("Mit Dialog?")),
+                                  Q_ARG(QVariant, QVariant(QStringList{QStringLiteral("a"), QStringLiteral("b")})), Q_ARG(bool, false));
+        QMetaObject::invokeMethod(pollDialog, "close");
+        QTRY_COMPARE(newestBody(), QStringLiteral("Mit Dialog?"));
+        QTRY_VERIFY(list->property("atNewest").toBool());
+        QTest::qWait(1200);
+        QVERIFY(list->property("atNewest").toBool());
+        // Then the keyboard opens (the input field has the focus again): the view gets smaller.
+        window->resize(415, 560);
+        QTest::qWait(600);
+        QVERIFY2(list->property("atNewest").toBool(), "the new message stays on screen above the keyboard");
+        window->resize(415, 920);
+        QTest::qWait(300);
+
+        // Typed and sent with the send button.
+        scrollUp();
+        auto *field = chat->findChild<QQuickItem *>(QStringLiteral("composerField"));
+        QVERIFY(field);
+        tap(field);
+        for (const char c : {'O', 'k'})
+            QTest::keyClick(window, c);
+        tap(chat->findChild<QQuickItem *>(QStringLiteral("sendButton")));
+        QTRY_COMPARE(newestBody(), QStringLiteral("Ok"));
+        QTRY_VERIFY(list->property("atNewest").toBool());
+        QTest::qWait(1200);
+        QVERIFY(list->property("atNewest").toBool());
+    }
+
     // Holding send asks when to send; the message is then scheduled instead of sent.
     void longPressOnSendSchedules()
     {

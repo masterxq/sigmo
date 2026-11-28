@@ -216,6 +216,7 @@ QQC2.Control {
 
     LazyPopup {
         id: pollDialog
+        objectName: "pollDialog"
         sourceComponent: PollDialog {
             onCreate: (question, options, multiple) => {
                 Sigmo.createPoll(root.threadId, question, options, multiple);
