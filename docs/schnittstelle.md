@@ -78,9 +78,15 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `unlink_device` | `device_id` | |
 | `connect` | `mode` `persistent`/`drain` | `connection`; bei `drain` nach `queue_empty` selbst trennen (siehe Verbindung) |
 | `disconnect` | | `connection {state:"offline"}`; hat inzwischen ein neuerer `connect` die Verbindung übernommen, bleibt sie bestehen (`data {generation_changed:true}`) |
-| `send` | `thread`, `body`, `quote` `{author, ts}` (optional), `attachments` `[path` oder `{path, voice_note}]` (`voice_note:true` = Sprachnachricht), `local_id` | `message_new` sofort (Status `pending`), später `message_updated`; `result.data {message_id, ts}`; leert den Entwurf des Threads |
+| `send` | `thread`, `body`, `mentions` `[{start, length, aci}]` (optional, siehe Erwähnungen), `quote` `{author, ts}` (optional), `attachments` `[path` oder `{path, voice_note}]` (`voice_note:true` = Sprachnachricht), `sticker` `{pack_id, sticker_id}` (optional, statt Text und Dateien; siehe Sticker), `local_id` | `message_new` sofort (Status `pending`), später `message_updated`; `result.data {message_id, ts}`; leert den Entwurf des Threads |
 | `react` | `thread`, `target_author`, `target_ts`, `emoji`, `remove` | `message_updated`; `data {message_id}` |
-| `edit` | `thread`, `target_ts`, `body` | `message_updated` (nur eigene, Signal-Grenze 24 h, sonst `edit_window_expired`); `data {message_id}` |
+| `edit` | `thread`, `target_ts`, `body`, `mentions` (optional, wie bei `send`) | `message_updated` (nur eigene, Signal-Grenze 24 h, sonst `edit_window_expired`); `data {message_id}` |
+| `poll_create` | `thread`, `question`, `options` `[text]` (mindestens 2), `multiple` (bool) | Umfrage als eigene Nachricht: `message_new` (`pending`), `data {message_id, ts}` |
+| `poll_vote` | `thread`, `target_author`, `target_ts`, `options` `[index]` (`[]` zieht die Stimme zurück) | ersetzt unsere Stimme, `message_updated`; Fehler `poll_ended` (beendet oder keine Umfrage); `data {message_id}` |
+| `poll_end` | `thread`, `target_ts` | beendet eine eigene Umfrage: `message_updated`, Systemnachricht `poll_ended:<frage>`; `data {message_id}` |
+| `view_once_open` | `message_id` | Einmal-Ansicht wurde angesehen: Dateien weg, `view_once.viewed:true`; an die eigenen Geräte (Sync) und mit Lesebestätigungen an den Absender (`viewed`); `data {message_id}` |
+| `sticker_packs` | | installierte Stickerpakete: `data {packs: [{id, title, author, cover, stickers: [{id, emoji, file}]}]}` (`id` hex, `cover`/`file` Pfade) |
+| `sticker_pack_install` | `message_id`, `index` (Sticker einer empfangenen Nachricht) oder `pack_id`, `pack_key` (hex) | lädt das Paket und meldet es den eigenen Geräten; `data {pack_id}` bzw. `{pack_id, already:true}` |
 | `delete` | `thread`, `target_author`, `target_ts`, `scope` `me`/`everyone` | `message_updated` bzw. `message_removed`; `data {message_id}`; `me` geht als „für mich gelöscht“ auch an die eigenen Geräte (siehe Geteilter Zustand) |
 | `mark_read` | `thread`, `up_to_ts` | Lesebestätigungen senden, `thread_updated`, `unread_total`; `data {count}` |
 | `typing` | `thread`, `started` | nur wenn online; `data {sent}` |
@@ -112,7 +118,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung nach `:`): `not_registered`,
 `already_registered`, `unknown_command`, `not_found`, `not_member`, `forbidden`, `last_admin`, `conflict`,
 `rate_limited`, `rejected`, `invalid_phone`, `no_identity`, `not_supported`, `edit_window_expired`,
-`no_registration_session`, `wrong_code`, `registration_lock`, `session_expired`, `unknown group: …`,
+`no_registration_session`, `wrong_code`, `registration_lock`, `session_expired`, `poll_ended`, `unknown group: …`,
 `invalid group: …`, `invalid thread id: …`, `message not found`, `empty message`, `missing seconds`,
 `invalid seconds: …`, `provisioning_expired`, `linking_failed: …`, `cancelled`, `invalid_link`, `link_inactive`. Andere Fehler sind freier Text.
 Fehler von `sigmo_core_start` siehe Brücke.
@@ -149,7 +155,11 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
   offener Einladung, Einladungslink, Beschreibung, Bild; ungelesene, stumme, archivierte Chats (Zustand aus dem
   Storage Service der Attrappe, wie bei einem gekoppelten Gerät), Entwurf, Notiz an
   mich; Kontakt nur mit Nummer, nur mit Benutzername, nur mit ACI, blockiert, verifiziert; Gruppenmitglied ohne
-  Einzelchat mit Bild und Nummer (Clara Wagner); drei Geräte.
+  Einzelchat mit Bild und Nummer (Clara Wagner); drei Geräte. Dazu: Erwähnungen, fette und verdeckte Textstellen
+  und eine Umfrage (mit Stimmen) in der Wandergruppe, eine eigene offene Umfrage im Balkon-Chat, eine Story, eine
+  Antwort auf eine Story und ein Foto zur einmaligen Ansicht von Mia, eine Kontaktkarte von Jonas, ein Gruppenanruf
+  in „Familie“; ein installiertes Stickerpaket (Mias Sticker) und ein nicht installiertes (Bens Sticker in der
+  Wandergruppe, `sticker_pack_install` holt es).
 - Einladungslinks zu Gruppen, in denen das Demo-Konto nicht ist: Emma schickt den Link zu „Lauftreff Nord“
   (offen, Beitritt sofort), Finn den zu „Repair-Café Helfer“ (mit Freigabe; der Admin stimmt einer Anfrage etwa
   4 s später zu, die Antwort kommt bei Verbindung).
@@ -184,7 +194,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `thread_removed` | `thread` |
 | `typing` | `thread`, `author`, `started` |
 | `unread_total` | `count` - Summe `unread` aller nicht stummgeschalteten Threads (archivierte zählen mit); kommt auch einmal beim Start |
-| `notify` | `thread`, `message_id`, `title` (Chatname), `body` (Text, sonst MIME-Typ des ersten Anhangs), `sender_name` (Autor), `avatar` - nur für neue, nicht stumme, ungelesene Nachrichten (`kind:"text"`) von anderen, nicht für eigene oder Systemnachrichten; auf einem neu gekoppelten Gerät erst nach dem ersten Lesen des Storage Service |
+| `notify` | `thread`, `message_id`, `title` (Chatname), `body` (Text, sonst wie `thread.last_snippet`), `mentions` und `kind` (wie `thread.last_mentions`/`last_kind`), `sender_name` (Autor), `avatar` - nur für neue, nicht stumme, ungelesene Nachrichten (`kind:"text"`) von anderen, nicht für eigene oder Systemnachrichten; auf einem neu gekoppelten Gerät erst nach dem ersten Lesen des Storage Service |
 | `notify_clear` | `thread` - auf anderem Gerät gelesen |
 | `profile_updated` | `profile` |
 | `group_updated` | `thread` (Thread-ID als Zeichenkette, kein Objekt; Objekt per Abfrage `thread`) |
@@ -309,6 +319,11 @@ anderen Gerät). Der Kern erzeugt derzeit:
 | `join_requested` | wir haben über den Einladungslink um Aufnahme gebeten (`outgoing:true`) |
 | `join_request_approved` | ein Admin (`author`) hat unsere Anfrage angenommen |
 | `join_request_declined` | ein Admin (`author`) hat unsere Anfrage abgelehnt; mit `outgoing:true` haben wir sie auf einem anderen Gerät zurückgezogen |
+| `poll_ended:<frage>` | `author` hat seine Umfrage beendet |
+| `message_pinned`, `message_unpinned` | `author` hat eine Nachricht angeheftet bzw. gelöst (Sigmo zeigt angeheftete Nachrichten nicht) |
+| `group_call` | `author` hat einen Gruppenanruf gestartet |
+| `payment`, `gift_badge` | Zahlung bzw. verschenktes Abzeichen; Sigmo kann sie nicht zeigen |
+| `unsupported` | eine Nachricht, die eine neuere Protokollversion verlangt (`requiredProtocolVersion` > 8) |
 
 Systemnachrichten zählen nicht als ungelesen, lösen kein `notify` aus und werden nicht zu `thread.last_snippet`.
 Eigene Änderungen (Gruppenänderungen, Timer, auch von einem anderen eigenen Gerät) haben `author` = eigene ACI und
@@ -372,25 +387,38 @@ thread = {
   "id": "c:…", "kind": "contact|group|self", "title": "…", "avatar": "/pfad|''",
   "last_ts": 0, "last_snippet": "…", "last_author": "…", "last_author_aci": "<aci>|''", "unread": 0,
   "muted_until": 0, "archived": false, "draft": "", "typing": [], "blocked": false,
-  "left": false, "member_count": 0, "expire_timer": 0, "requested": false
+  "left": false, "member_count": 0, "expire_timer": 0, "requested": false,
+  "last_mentions": [{"start": 0, "length": 1, "aci": "<aci>"}], "last_kind": "|sticker|view_once|poll|story|story_reply|contact"
 }
 message = {
   "id": 1, "thread": "c:…", "author": "<aci>", "author_name": "…", "outgoing": true,
   "ts": 0, "ts_server": 0, "status": "pending|sent|delivered|read|failed|received",
-  "body": "…", "edited": false, "deleted": false, "kind": "text|system|call",
-  "quote": {"author": "<aci>", "author_name": "…", "ts": 0, "body": "…"} | null,
+  "body": "…", "edited": false, "deleted": false, "kind": "text|system|call|story",
+  "mentions": [{"start": 0, "length": 1, "aci": "<aci>"}],
+  "styles": [{"start": 0, "length": 4, "style": "bold|italic|strikethrough|monospace|spoiler"}],
+  "quote": {"author": "<aci>", "author_name": "…", "ts": 0, "body": "…", "mentions": []} | null,
   "reactions": [{"emoji": "👍", "count": 2, "mine": true, "authors": ["…"]}],
   "attachments": [{"index": 0, "mime": "image/jpeg", "file": "/pfad|''", "thumb": "/pfad|''",
                    "width": 0, "height": 0, "size": 0, "name": "…", "caption": "…", "sticker": false,
-                   "voice_note": false, "duration_ms": 0, "state": "remote|loading|ready|failed"}],
-  "expires_in": 0
+                   "voice_note": false, "duration_ms": 0, "state": "remote|loading|ready|failed",
+                   "emoji": "…", "pack_id": "<hex>", "sticker_id": 1}],
+  "expires_in": 0,
+  "view_once": {"viewed": false, "mime": "image/jpeg"} | null,
+  "poll": {"question": "…", "multiple": false, "ended": false, "voters": 0,
+           "options": [{"text": "…", "votes": 0, "voters": ["<aci>"], "mine": false}]} | null,
+  "story": {"replies": true, "background": "#rrggbb", "foreground": "#rrggbb", "url": "…"} | null,
+  "story_reply": {"author": "<aci>", "author_name": "…", "ts": 0, "reaction": "🔥"} | null,
+  "contacts": [{"name": "…", "organization": "…", "numbers": ["+49…"], "emails": ["…"]}]
 }
 ```
 
 - `thread.last_ts`: Zeit der neuesten nicht gelöschten Nachricht, von der auch `last_snippet` stammt;
   Systemnachrichten (Sicherheitsnummer, Gruppenänderung) zählen nur, wenn der Chat sonst nichts hat. 0 ohne Nachrichten.
-- `thread.last_snippet`: Text der neuesten nicht gelöschten Nachricht, die keine Systemnachricht ist (höchstens 200
-  Zeichen); ohne Text der Dateiname des ersten Anhangs, sonst sein MIME-Typ.
+- `thread.last_snippet`: Text der neuesten nicht gelöschten Nachricht, die weder Systemnachricht noch Story ist
+  (höchstens 200 Zeichen; gibt es nur Storys, die neueste Story); ohne Text der Name einer Kontaktkarte, bei
+  Einmal-Ansicht der MIME-Typ, sonst der Dateiname des ersten Anhangs oder sein MIME-Typ. Erwähnungen stehen wie im
+  Text als U+FFFC, `last_mentions` sind ihre Bereiche im Ausschnitt; `last_kind` sagt, was die Nachricht außer Text
+  ist (leer für Text und Dateien). Die Oberfläche setzt Namen ein und beschreibt Sticker, Umfragen usw.
 - `thread.last_author`: Anzeigename des Autors dieser Nachricht, leer bei eigenen Nachrichten; `last_author_aci` ist
   die ACI (bei eigenen Nachrichten die eigene).
 - `thread.title`: Chatname; für Kontakte Name aus dem Adressbuch des Hauptgeräts, sonst Profilname, Nummer,
@@ -404,4 +432,38 @@ message = {
   `voice_note:true` markiert eine Sprachnachricht (Signal-Flag `VOICE_MESSAGE`). `duration_ms` (Spieldauer) gibt es
   nur für Audio, dessen Datei vorliegt und dessen Format der Kern lesen kann (AAC/ADTS, MP4/M4A, Ogg Opus/Vorbis);
   sonst fehlt das Feld.
-  `file`/`thumb` sind leer, solange `state` nicht `ready` ist; `width`/`height` können 0 sein.
+  `file`/`thumb` sind leer, solange `state` nicht `ready` ist; `width`/`height` können 0 sein. Sticker tragen
+  `emoji` und, wenn bekannt, `pack_id`/`sticker_id` (Paket installieren: `sticker_pack_install`).
+
+### Erwähnungen und Textstile
+
+Signal überträgt eine Erwähnung als U+FFFC im Text mit einem Bereich `{start, length, aci}` (UTF-16-Einheiten, wie
+QString- und JS-Indizes); Textstile als `{start, length, style}`. `message.body` enthält den Text so (mit U+FFFC),
+`mentions`/`styles` die Bereiche; ebenso `quote.body`/`quote.mentions`, `thread.last_snippet`/`last_mentions` und
+`notify.body`/`mentions`. Die Namen setzt die Oberfläche ein ("@Name", Quelle `ContactDirectory`, für uns selbst
+der Profilname) und verschiebt die Stilbereiche entsprechend (`MessageText::displayText`). Beim Senden und
+Bearbeiten nimmt der Kern den sichtbaren Text: `mentions` sind die Bereiche der "@Name"-Texte in `body`; der Kern
+ersetzt jeden durch U+FFFC. Ein Zitat übernimmt Text und Bereiche der zitierten Nachricht. Die Suche findet Namen
+in Erwähnungen nicht (der Index enthält U+FFFC).
+
+### Umfragen, Einmal-Ansicht, Storys, Kontaktkarten
+
+- Umfrage: eine Nachricht mit `poll` (die Frage ist auch `body`). Stimmen kommen als eigene Nachrichten; je Person
+  zählt die Stimme mit dem höchsten Zähler (`voteCount`), bei Einfachauswahl höchstens eine Antwort. Nach dem
+  Ende (nur durch den Autor, Systemnachricht `poll_ended:<frage>`) zählen keine Stimmen mehr.
+- Einmal-Ansicht: `view_once {viewed, mime}`; die Datei wird wie sonst geladen, die Oberfläche zeigt sie nicht im
+  Chat, sondern einmal auf Wunsch und meldet `view_once_open`; danach (oder nach dem Öffnen auf einem anderen
+  eigenen Gerät) sind die Dateien gelöscht (`attachments:[]`, `viewed:true`). Eigene Einmal-Ansicht-Nachrichten
+  (von einem anderen Gerät gesendet) haben keine Anhänge.
+- Story: `kind:"story"` im Chat des Autors (Gruppenstory: in der Gruppe), Text oder ein Anhang, `story` mit Farben;
+  verschwindet 24 h nach dem Posten (`expires_in:86400` ab `ts_server`), zählt nicht als ungelesen, kein `notify`,
+  bewegt den Chat nicht. Ältere Storys werden nicht angelegt; eigene Storys an Kontakte („Meine Story“) zeigt
+  kein Chat. Antworten und Reaktionen auf Storys sind Nachrichten mit `story_reply`.
+- Kontaktkarte: `contacts` (Name, Organisation, Nummern, E-Mail).
+
+### Sticker
+
+Installierte Pakete liegen im Protokollspeicher (presage): das Hauptgerät meldet jedes installierte Paket (auch als
+Antwort auf die Konfigurationsanfrage nach dem Koppeln), presage lädt es vollständig. `sticker_packs` schreibt die
+Bilder beim ersten Abruf nach `stickers/` im Datenordner. `send` mit `sticker` lädt das Bild als Anhang hoch und
+schickt Paket-ID, -Schlüssel, Sticker-ID und Emoji mit.

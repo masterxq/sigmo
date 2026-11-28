@@ -464,6 +464,11 @@ Kirigami.ApplicationWindow {
         case "safety":
             openLayer("pages/SafetyNumberPage.qml", { aci: Sigmo.aciOfThread(arg) });
             return true;
+        case "mention":
+        case "stickers":
+        case "poll":
+            openThread(arg);
+            return chatPage ? chatPage.previewComposer(state) : false;
         case "search":
             openThread(arg);
             return chatPage ? chatPage.previewSearch("Treffpunkt") : false;

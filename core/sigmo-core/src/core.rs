@@ -591,6 +591,11 @@ impl Core {
         self.config.data_dir.join("avatars")
     }
 
+    /// Pictures of the installed sticker packs, written when the packs are listed.
+    pub fn stickers_dir(&self) -> PathBuf {
+        self.config.data_dir.join("stickers")
+    }
+
     // ----------------------------------------------------------------------------------- event helpers
 
     pub fn emit_account_state(&self) {

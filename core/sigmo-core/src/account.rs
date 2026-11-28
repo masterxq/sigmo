@@ -82,7 +82,7 @@ pub async fn load_on_start(core: &Rc<Core>) {
 
 /// Files of the account outside the databases.
 fn remove_account_files(core: &Core) {
-    for dir in [core.attachments_dir(), core.avatars_dir()] {
+    for dir in [core.attachments_dir(), core.avatars_dir(), core.stickers_dir()] {
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 warn!(error = %e, "cannot remove account files");

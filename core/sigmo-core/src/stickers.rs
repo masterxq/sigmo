@@ -5,7 +5,6 @@
 //! the configuration request after linking) and presage downloads it whole. Installing a pack here goes the same
 //! way and tells the other devices.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use anyhow::{anyhow, Context, Result};
@@ -25,17 +24,13 @@ pub(crate) struct Outgoing {
     pub file: String,
 }
 
-fn dir(core: &Core) -> PathBuf {
-    core.config.data_dir.join("stickers")
-}
-
 /// The picture of a sticker of an installed pack as a file (written once). None when the pack has no bytes for it.
 fn export(core: &Core, pack: &str, sticker: &Sticker) -> Option<String> {
     let bytes = sticker.bytes.as_ref()?;
     let mime = sticker.content_type.as_deref().filter(|m| !m.is_empty()).unwrap_or("image/webp");
-    let path = dir(core).join(format!("{pack}_{}.{}", sticker.id, crate::attachments::extension("", mime)));
+    let path = core.stickers_dir().join(format!("{pack}_{}.{}", sticker.id, crate::attachments::extension("", mime)));
     if !path.exists() {
-        let written = std::fs::create_dir_all(dir(core)).map_err(anyhow::Error::from)
+        let written = std::fs::create_dir_all(core.stickers_dir()).map_err(anyhow::Error::from)
             .and_then(|()| crate::attachments::write_private(&path, bytes));
         if let Err(e) = written {
             tracing::warn!(error = %e, "cannot write sticker");

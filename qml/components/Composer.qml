@@ -68,6 +68,18 @@ QQC2.Control {
     function focusInput() {
         field.forceActiveFocus();
     }
+    // Preview tool: text typed with the cursor at its end; sticker picker and poll dialog.
+    function previewType(text) {
+        field.text = text;
+        field.cursorPosition = field.length;
+        field.forceActiveFocus();
+    }
+    function openStickers() {
+        stickerPicker.open();
+    }
+    function openPoll() {
+        pollDialog.open();
+    }
     function startReply(msg) {
         editing = null;
         replyTo = msg;

@@ -128,7 +128,8 @@ presage-Manager und keine Verbindung. Ohne Oberfläche: `sigmo-cli <leerer Ordne
   `org.freedesktop.secrets`) und versucht es 5 s lang erneut. Gibt es danach keinen Secret Service (oder mit
   `--no-wallet`), liegt der Schlüssel in `database.key` (0600) im Datenordner; das schützt weniger als der
   Passwortspeicher. Für vorhandene Datenbanken wird nie ein neuer Schlüssel erzeugt.
-- Anhänge liegen derzeit entschlüsselt (0600) unter `attachments/`, Vorschaubilder klein vorberechnet. Offen:
+- Anhänge liegen derzeit entschlüsselt (0600) unter `attachments/`, Vorschaubilder klein vorberechnet. Bilder
+  installierter Stickerpakete (im presage-Store) schreibt der Kern beim ersten Abruf nach `stickers/` (0600). Offen:
   verschlüsselter Cache (Entscheidung steht aus).
 - Volltextsuche über eine FTS5-Trigrammtabelle in `sigmo.db`.
 - Spiegel des Storage Service in `sigmo.db` (`storage_records`: gelesene Datensätze als Klartext, unverändert, mit
@@ -159,8 +160,8 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
 |---|---|---|
 | Konto | Hauptgerät (SMS, Anruf in derselben Sitzung nach SMS-Versuch, Captcha), Zweitgerät per QR-Code, Geräteliste, Abmelden; keine Signal-PIN (siehe unten) | presage Registration/Linking, eigener Ablauf für Sitzungswiederverwendung |
 | Profil | Name, Info, Bild setzen und ändern, Benutzername | presage `update_profile`, AccountManager |
-| Chats | Text, Antworten (Zitat), Reaktionen, Bearbeiten, Löschen für mich/alle, Lesebestätigungen, Tippanzeige, verschwindende Nachrichten, Entwürfe, Suche, Stummschalten, Archiv; Stummschalten, Archiv, Blockieren und Löschen für mich mit den eigenen Geräten abgeglichen | DataMessage, EditMessage, ReceiptMessage, TypingMessage, Storage Service, SyncMessage (DeleteForMe, MessageRequestResponse) |
-| Anhänge | Bilder, Dateien, Sprachnachrichten, Sticker anzeigen | AttachmentPointer, CDN |
+| Chats | Text mit Erwähnungen und Textstilen, Antworten (Zitat), Reaktionen, Bearbeiten, Löschen für mich/alle (auch durch Gruppenadmins), Umfragen (anlegen, abstimmen, beenden), Einmal-Ansicht (einmal öffnen), Storys als Eintrag im Chat (24 h, nur lesen), Kontaktkarten, Hinweise für Zahlungen, Geschenke, angeheftete Nachrichten, Gruppenanrufe und neuere Protokollversionen, Lesebestätigungen, Tippanzeige, verschwindende Nachrichten, Entwürfe, Suche, Stummschalten, Archiv; Stummschalten, Archiv, Blockieren und Löschen für mich mit den eigenen Geräten abgeglichen | DataMessage, EditMessage, ReceiptMessage, TypingMessage, Storage Service, SyncMessage (DeleteForMe, MessageRequestResponse) |
+| Anhänge | Bilder, Dateien, Sprachnachrichten, Sticker anzeigen und aus installierten Paketen senden, Pakete installieren | AttachmentPointer, CDN |
 | Gruppen | Erstellen, Namen/Bild/Beschreibung ändern, Mitglieder einladen/entfernen, Rollen, Verlassen, aus dem Verlauf löschen; per Einladungslink beitreten oder anfragen (Links aus Nachrichten, Browser, `sgnl://`), Anfragen als Admin beantworten; Einladungslink anzeigen und kopieren (verwalten noch nicht) | libsignal-service GroupsManager (presage hat dafür keine API) |
 | Kontakte | neue Chats per Nummer (CDSI) oder Benutzername, optional Telefonbuch (KPeople) | presage `discover_contacts_by_phone_number`, `lookup_username` |
 | Sicherheit | Sicherheitsnummer prüfen, Identitätswechsel anzeigen, Blockieren | libsignal IdentityKeyStore |

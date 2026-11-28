@@ -40,6 +40,17 @@ Kirigami.Page {
             searchField.text = "";
     }
 
+    // Preview tool: mention suggestions, sticker picker, poll dialog.
+    function previewComposer(what) {
+        if (what === "mention")
+            composer.previewType("@Be");
+        else if (what === "stickers")
+            composer.openStickers();
+        else
+            composer.openPoll();
+        return true;
+    }
+
     // Preview tool: search for text.
     function previewSearch(text) {
         openSearch();
