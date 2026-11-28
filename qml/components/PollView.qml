@@ -124,6 +124,13 @@ ColumnLayout {
             flat: true
             text: i18nc("@action:button", "End poll")
             onClicked: root.end()
+            contentItem: QQC2.Label {
+                text: parent.text
+                font.weight: Font.DemiBold
+                color: root.textColor
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
         }
     }
 }

@@ -681,7 +681,7 @@ Item {
                                         Kirigami.Icon {
                                             implicitWidth: Kirigami.Units.iconSizes.medium
                                             implicitHeight: implicitWidth
-                                            source: "contact-new-symbolic"
+                                            source: "user-identity"
                                             color: root.outgoing ? "white" : Style.accent
                                             isMask: true
                                         }
@@ -760,7 +760,7 @@ Item {
                                     source: "chronometer"
                                     implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
                                     implicitHeight: implicitWidth
-                                    color: root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
+                                    color: root.coloredStory ? (root.story.foreground || "white") : root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
                                     isMask: true
                                     Accessible.name: i18n("Disappears %1 after it was seen", Sigmo.formatExpiry(root.expiresIn || 0))
                                 }
@@ -768,12 +768,12 @@ Item {
                                     visible: root.edited && !root.deleted
                                     text: i18nc("message was edited", "edited")
                                     font.pointSize: Style.smallPt * 0.92
-                                    color: root.outgoing && !root.deleted ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
+                                    color: root.coloredStory ? (root.story.foreground || "white") : root.outgoing && !root.deleted ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
                                 }
                                 QQC2.Label {
                                     text: root.timeText
                                     font.pointSize: Style.smallPt * 0.92
-                                    color: root.outgoing && !root.deleted ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
+                                    color: root.coloredStory ? (root.story.foreground || "white") : root.outgoing && !root.deleted ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
                                 }
                                 StatusTicks {
                                     visible: root.outgoing && !root.deleted

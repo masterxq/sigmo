@@ -200,6 +200,49 @@ private Q_SLOTS:
         QVERIFY2(!snippet.contains(QChar(0xfffc)) && snippet.contains(QStringLiteral("Schulz")), qPrintable(snippet));
     }
 
+    // Mentions show names (also in snippets), styles move along, polls take votes.
+    void mentionsStylesAndPolls()
+    {
+        auto *api = SigmoModels::api();
+        MessageModel model;
+        model.setProperty("pageSize", 100);
+        model.setThread(hike);
+        int mentionRow = -1, pollRow = -1;
+        for (int i = 0; i < model.rowCount(); ++i) {
+            if (!model.index(i).data(MessageModel::MentionsRole).toList().isEmpty())
+                mentionRow = i;
+            if (model.index(i).data(MessageModel::PollRole).isValid() && !model.index(i).data(MessageModel::PollRole).isNull())
+                pollRow = i;
+        }
+        QVERIFY(mentionRow >= 0 && pollRow >= 0);
+        const QString body = model.index(mentionRow).data(MessageModel::BodyRole).toString();
+        QVERIFY2(!body.contains(QChar(0xfffc)) && body.contains(QStringLiteral("@Ben Schulz")), qPrintable(body));
+        for (const auto &v : model.index(mentionRow).data(MessageModel::MentionsRole).toList()) {
+            const auto m = v.toMap();
+            QVERIFY(body.mid(m.value(QStringLiteral("start")).toInt(), m.value(QStringLiteral("length")).toInt()).startsWith(QLatin1Char('@')));
+        }
+        // The message for reply and menu carries the names as well.
+        QVERIFY(model.get(mentionRow).value(QStringLiteral("body")).toString().contains(QStringLiteral("@Ben")));
+
+        const QString ben = model.index(mentionRow).data(MessageModel::MentionsRole).toList().last().toMap().value(QStringLiteral("aci")).toString();
+        const QVariantList mention{QVariantMap{{QStringLiteral("start"), 0}, {QStringLiteral("length"), 1}, {QStringLiteral("aci"), ben}}};
+        const QVariantList bold{QVariantMap{{QStringLiteral("start"), 2}, {QStringLiteral("length"), 4}, {QStringLiteral("style"), QStringLiteral("bold")}}};
+        const QVariantMap shown = api->displayText(QString(QChar(0xfffc)) + QStringLiteral(" fett"), mention, bold);
+        QCOMPARE(shown.value(QStringLiteral("text")).toString(), QStringLiteral("@Ben Schulz fett"));
+        QCOMPARE(shown.value(QStringLiteral("styles")).toList().first().toMap().value(QStringLiteral("start")).toInt(), 12);
+        QCOMPARE(api->formatSnippet(QString(QChar(0xfffc)) + QStringLiteral(" kommst du?"), {}, mention), QStringLiteral("@Ben Schulz kommst du?"));
+        QCOMPARE(api->formatSnippet(QStringLiteral("Wann?"), QStringLiteral("poll")), QStringLiteral("📊 Poll: Wann?"));
+        QCOMPARE(api->formatSnippet(QStringLiteral("image/png"), QStringLiteral("sticker")), QStringLiteral("Sticker"));
+        QCOMPARE(api->formatSnippet(QStringLiteral("image/jpeg"), QStringLiteral("view_once")), QStringLiteral("📷 View-once photo"));
+
+        // Our vote on Ben's poll.
+        const QVariantMap poll = model.index(pollRow).data(MessageModel::PollRole).toMap();
+        QVERIFY(!poll.value(QStringLiteral("options")).toList().first().toMap().value(QStringLiteral("mine")).toBool());
+        api->votePoll(hike, model.index(pollRow).data(MessageModel::AuthorRole).toString(),
+                      model.index(pollRow).data(MessageModel::TimestampRole).toLongLong(), {0});
+        QTRY_VERIFY(model.index(pollRow).data(MessageModel::PollRole).toMap().value(QStringLiteral("options")).toList().first().toMap().value(QStringLiteral("mine")).toBool());
+    }
+
     void markReadUpdatesUnread()
     {
         QSignalSpy spy(SigmoModels::api(), &SigmoApi::unreadTotalChanged);

@@ -786,7 +786,7 @@ fn history(s: &Server) -> Script<'_> {
     let sticker = x.sticker(510, 1);
     x.with("ben", g, ago(108), "", |dm| dm.sticker = Some(sticker));
     x.with("clara", g, ago(100), "Überraschung am Gipfel: Kuchen 🎂", |dm| {
-        dm.body_ranges = vec![Script::style(25, 9, body_range::Style::Spoiler)]
+        dm.body_ranges = vec![Script::style(24, 9, body_range::Style::Spoiler)]
     });
     let rq = x.text("jonas", g, ago(70), "Muss ich Grödel mitnehmen oder ist oben schon alles frei?");
     let q = Script::quote(rq, "Muss ich Grödel mitnehmen oder ist oben schon alles frei?");
