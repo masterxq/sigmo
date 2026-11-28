@@ -19,6 +19,7 @@
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QStyleHints>
+#include <QDateTime>
 #include <QTest>
 
 Q_IMPORT_QML_PLUGIN(org_sigmo_uiPlugin)
@@ -377,6 +378,32 @@ private Q_SLOTS:
         tap(send);
         QCOMPARE(field->property("text").toString(), QString());
         QVERIFY2(field->hasActiveFocus(), "the text field keeps the focus after sending");
+    }
+
+    // Holding send asks when to send; the message is then scheduled instead of sent.
+    void longPressOnSendSchedules()
+    {
+        const QString mia = session->threadByTitle(QStringLiteral("Mia"));
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, mia));
+        QTest::qWait(800);
+        auto *chat = window->property("chatPage").value<QObject *>();
+        QVERIFY(chat);
+        auto *field = chat->findChild<QQuickItem *>(QStringLiteral("composerField"));
+        auto *send = chat->findChild<QQuickItem *>(QStringLiteral("sendButton"));
+        auto *dialog = chat->findChild<QObject *>(QStringLiteral("scheduleDialog"));
+        QVERIFY(field && send && dialog);
+        tap(field);
+        for (const char c : {'L', 'a', 't', 'e', 'r'})
+            QTest::keyClick(window, c);
+        longPress(send);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(field->property("text").toString(), QStringLiteral("Later"));
+        const int before = SigmoModels::api()->scheduledMessages(mia).size();
+        QMetaObject::invokeMethod(dialog, "chosen", Q_ARG(double, double(QDateTime::currentMSecsSinceEpoch() + 3600'000)));
+        QCOMPARE(field->property("text").toString(), QString());
+        QTRY_COMPARE(SigmoModels::api()->scheduledMessages(mia).size(), before + 1);
+        QMetaObject::invokeMethod(dialog, "close");
+        QTest::qWait(300);
     }
 
     // A tap leaves no tooltip behind (touch kept the button "hovered", its tooltip covered the menu) and no focus

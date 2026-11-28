@@ -206,6 +206,7 @@ QQC2.Control {
     // Long press on send: send later.
     ScheduleDialog {
         id: scheduleDialog
+        objectName: "scheduleDialog"
         onChosen: at => root.send(at)
     }
 
