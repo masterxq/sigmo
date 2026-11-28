@@ -16,23 +16,26 @@ Item {
     readonly property real s: height
 
     // pending: small clock
-    Shape {
-        visible: root.status === "pending"
+    Loader {
+        active: root.status === "pending"
+        visible: active
         anchors.fill: parent
-        preferredRendererType: Shape.CurveRenderer
-        ShapePath {
-            strokeColor: root.color
-            strokeWidth: 1.3
-            fillColor: "transparent"
-            capStyle: ShapePath.RoundCap
-            PathAngleArc { centerX: root.s / 2; centerY: root.s / 2; radiusX: root.s / 2 - 1; radiusY: root.s / 2 - 1; startAngle: 0; sweepAngle: 360 }
-        }
-        ShapePath {
-            strokeColor: root.color
-            strokeWidth: 1.3
-            fillColor: "transparent"
-            capStyle: ShapePath.RoundCap
-            PathPolyline { path: [Qt.point(root.s / 2, root.s * 0.25), Qt.point(root.s / 2, root.s / 2), Qt.point(root.s * 0.7, root.s * 0.62)] }
+        sourceComponent: Shape {
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: root.color
+                strokeWidth: 1.3
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                PathAngleArc { centerX: root.s / 2; centerY: root.s / 2; radiusX: root.s / 2 - 1; radiusY: root.s / 2 - 1; startAngle: 0; sweepAngle: 360 }
+            }
+            ShapePath {
+                strokeColor: root.color
+                strokeWidth: 1.3
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                PathPolyline { path: [Qt.point(root.s / 2, root.s * 0.25), Qt.point(root.s / 2, root.s / 2), Qt.point(root.s * 0.7, root.s * 0.62)] }
+            }
         }
     }
 
@@ -58,13 +61,16 @@ Item {
         }
     }
 
-    Kirigami.Icon {
-        visible: root.status === "failed"
+    Loader {
+        active: root.status === "failed"
+        visible: active
         anchors.centerIn: parent
-        width: Math.round(root.s * 1.2)
-        height: width
-        source: "data-error"
-        color: Kirigami.Theme.negativeTextColor
-        isMask: false
+        sourceComponent: Kirigami.Icon {
+            width: Math.round(root.s * 1.2)
+            height: width
+            source: "data-error"
+            color: Kirigami.Theme.negativeTextColor
+            isMask: false
+        }
     }
 }

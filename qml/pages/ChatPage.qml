@@ -180,6 +180,26 @@ Kirigami.Page {
         finishViewOnce();
     }
 
+    // The window keeps this page, hidden, after the chat was left (leave) and shows the next chat in it (enter).
+    function leave() {
+        closeSearch();
+        closePopups();
+        composer.storeDraft();
+        // Ends typing, a reply or edit and a running voice recording; the draft stays.
+        composer.load(threadId, composer.editing ? "" : composer.text);
+        finishViewOnce();
+    }
+    function enter(thread) {
+        if (thread !== threadId) {
+            threadId = thread;
+            return;
+        }
+        reloadThread();
+        list.positionViewAtBeginning();
+        settleTimer.restart();
+        markReadTimer.restart();
+    }
+
     function finishViewOnce() {
         for (const id of viewOnceOpened)
             Sigmo.openViewOnce(id);
@@ -575,115 +595,116 @@ Kirigami.Page {
         return false;
     }
 
-    ActionSheet {
+    LazyPopup {
         id: messageMenu
         objectName: "messageMenu"
         readonly property var m: page.menuMessage || ({})
-
-        header: [
-            RowLayout {
-                width: parent ? parent.width : 0
-                spacing: 0
-                Repeater {
-                    model: Style.quickReactions
-                    delegate: QQC2.AbstractButton {
-                        id: quick
-                        required property string modelData
-                        readonly property bool mine: (messageMenu.m.reactions || []).some(r => r.mine && r.emoji === modelData)
-                        Layout.fillWidth: true
-                        implicitHeight: Math.round(Kirigami.Units.gridUnit * 3.2)
+        sourceComponent: ActionSheet {
+            header: [
+                RowLayout {
+                    width: parent ? parent.width : 0
+                    spacing: 0
+                    Repeater {
+                        model: Style.quickReactions
+                        delegate: QQC2.AbstractButton {
+                            id: quick
+                            required property string modelData
+                            readonly property bool mine: (messageMenu.m.reactions || []).some(r => r.mine && r.emoji === modelData)
+                            Layout.fillWidth: true
+                            implicitHeight: Math.round(Kirigami.Units.gridUnit * 3.2)
+                            onClicked: {
+                                messageMenu.close();
+                                page.reactWith(modelData);
+                            }
+                            background: Rectangle {
+                                anchors.centerIn: parent
+                                width: Math.min(parent.width, parent.height) - Kirigami.Units.smallSpacing
+                                height: width
+                                radius: width / 2
+                                color: quick.mine ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Style.accent, 0.25)
+                                     : quick.pressed ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.1)
+                                     : "transparent"
+                            }
+                            contentItem: QQC2.Label {
+                                text: quick.modelData
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.7
+                            }
+                        }
+                    }
+                    QQC2.ToolButton {
+                        implicitWidth: Math.round(Kirigami.Units.gridUnit * 3)
+                        implicitHeight: implicitWidth
+                        icon.name: "list-add"
+                        display: QQC2.AbstractButton.IconOnly
+                        text: i18nc("@action:button", "More reactions")
                         onClicked: {
                             messageMenu.close();
-                            page.reactWith(modelData);
-                        }
-                        background: Rectangle {
-                            anchors.centerIn: parent
-                            width: Math.min(parent.width, parent.height) - Kirigami.Units.smallSpacing
-                            height: width
-                            radius: width / 2
-                            color: quick.mine ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Style.accent, 0.25)
-                                 : quick.pressed ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.1)
-                                 : "transparent"
-                        }
-                        contentItem: QQC2.Label {
-                            text: quick.modelData
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.7
+                            emojiPicker.open();
                         }
                     }
+                },
+                Kirigami.Separator {
+                    y: Math.round(Kirigami.Units.gridUnit * 3.4)
+                    width: parent ? parent.width : 0
                 }
-                QQC2.ToolButton {
-                    implicitWidth: Math.round(Kirigami.Units.gridUnit * 3)
-                    implicitHeight: implicitWidth
-                    icon.name: "list-add"
-                    display: QQC2.AbstractButton.IconOnly
-                    text: i18nc("@action:button", "More reactions")
-                    onClicked: {
-                        messageMenu.close();
-                        emojiPicker.open();
-                    }
-                }
-            },
-            Kirigami.Separator {
-                y: Math.round(Kirigami.Units.gridUnit * 3.4)
-                width: parent ? parent.width : 0
-            }
-        ]
+            ]
 
-        actions: [
-            Kirigami.Action {
-                icon.name: "mail-reply-sender"
-                text: i18nc("@action", "Reply")
-                visible: page.canWrite && messageMenu.m.kind !== "story"
-                onTriggered: composer.startReply(page.menuMessage)
-            },
-            Kirigami.Action {
-                icon.name: "document-edit"
-                text: i18nc("@action", "Edit")
-                visible: {
-                    const m = messageMenu.m;
-                    return page.canWrite && !!m.outgoing && !m.deleted && m.kind === "text" && Sigmo.now() - (m.ts || 0) < Style.changeWindowMs
-                           && (m.body || "").length > 0 && !m.poll && !m.view_once;
+            actions: [
+                Kirigami.Action {
+                    icon.name: "mail-reply-sender"
+                    text: i18nc("@action", "Reply")
+                    visible: page.canWrite && messageMenu.m.kind !== "story"
+                    onTriggered: composer.startReply(page.menuMessage)
+                },
+                Kirigami.Action {
+                    icon.name: "document-edit"
+                    text: i18nc("@action", "Edit")
+                    visible: {
+                        const m = messageMenu.m;
+                        return page.canWrite && !!m.outgoing && !m.deleted && m.kind === "text" && Sigmo.now() - (m.ts || 0) < Style.changeWindowMs
+                               && (m.body || "").length > 0 && !m.poll && !m.view_once;
+                    }
+                    onTriggered: composer.startEdit(page.menuMessage)
+                },
+                Kirigami.Action {
+                    icon.name: "edit-copy"
+                    text: i18nc("@action", "Copy text")
+                    visible: (messageMenu.m.body || "").length > 0 && !messageMenu.m.deleted
+                    onTriggered: {
+                        Sigmo.copyToClipboard(page.menuMessage.body);
+                        page.win.showConfirmation(i18n("Copied"));
+                    }
+                },
+                Kirigami.Action {
+                    icon.name: "list-add"
+                    text: i18nc("@action", "Add sticker pack")
+                    visible: !messageMenu.m.outgoing && (messageMenu.m.attachments || []).some(a => a.sticker && a.pack_id)
+                    onTriggered: {
+                        const a = page.menuMessage.attachments.find(x => x.sticker && x.pack_id);
+                        stickerInstall.run(Sigmo.installStickerPack(page.menuMessage.id, a.index));
+                    }
+                },
+                Kirigami.Action {
+                    icon.name: "edit-delete"
+                    text: i18nc("@action", "Delete for me")
+                    onTriggered: Sigmo.deleteMessage(page.threadId, page.menuMessage.author, page.menuMessage.ts, false)
+                },
+                Kirigami.Action {
+                    icon.name: "edit-delete"
+                    icon.color: Kirigami.Theme.negativeTextColor
+                    text: i18nc("@action", "Delete for everyone")
+                    visible: !!messageMenu.m.outgoing && !messageMenu.m.deleted && Sigmo.now() - (messageMenu.m.ts || 0) < Style.changeWindowMs
+                    onTriggered: deleteEveryoneDialog.open()
+                },
+                Kirigami.Action {
+                    icon.name: "documentinfo"
+                    text: i18nc("@action", "Info")
+                    onTriggered: infoDialog.open()
                 }
-                onTriggered: composer.startEdit(page.menuMessage)
-            },
-            Kirigami.Action {
-                icon.name: "edit-copy"
-                text: i18nc("@action", "Copy text")
-                visible: (messageMenu.m.body || "").length > 0 && !messageMenu.m.deleted
-                onTriggered: {
-                    Sigmo.copyToClipboard(page.menuMessage.body);
-                    page.win.showConfirmation(i18n("Copied"));
-                }
-            },
-            Kirigami.Action {
-                icon.name: "list-add"
-                text: i18nc("@action", "Add sticker pack")
-                visible: !messageMenu.m.outgoing && (messageMenu.m.attachments || []).some(a => a.sticker && a.pack_id)
-                onTriggered: {
-                    const a = page.menuMessage.attachments.find(x => x.sticker && x.pack_id);
-                    stickerInstall.run(Sigmo.installStickerPack(page.menuMessage.id, a.index));
-                }
-            },
-            Kirigami.Action {
-                icon.name: "edit-delete"
-                text: i18nc("@action", "Delete for me")
-                onTriggered: Sigmo.deleteMessage(page.threadId, page.menuMessage.author, page.menuMessage.ts, false)
-            },
-            Kirigami.Action {
-                icon.name: "edit-delete"
-                icon.color: Kirigami.Theme.negativeTextColor
-                text: i18nc("@action", "Delete for everyone")
-                visible: !!messageMenu.m.outgoing && !messageMenu.m.deleted && Sigmo.now() - (messageMenu.m.ts || 0) < Style.changeWindowMs
-                onTriggered: deleteEveryoneDialog.open()
-            },
-            Kirigami.Action {
-                icon.name: "documentinfo"
-                text: i18nc("@action", "Info")
-                onTriggered: infoDialog.open()
-            }
-        ]
+            ]
+        }
     }
 
     PendingCommand {
@@ -692,62 +713,68 @@ Kirigami.Page {
                                                                            : i18n("Sticker pack added."))
     }
 
-    EmojiPicker {
+    LazyPopup {
         id: emojiPicker
-        recent: page.win.uiSettings.recentEmojis || []
-        onPicked: emoji => page.reactWith(emoji)
+        sourceComponent: EmojiPicker {
+                recent: page.win.uiSettings.recentEmojis || []
+                onPicked: emoji => page.reactWith(emoji)
+        }
     }
 
-    Kirigami.PromptDialog {
+    LazyPopup {
         id: deleteEveryoneDialog
-        title: i18nc("@title:dialog", "Delete for everyone?")
-        subtitle: i18n("The message will be deleted for all recipients who use an up-to-date Signal app.")
-        standardButtons: Kirigami.Dialog.Cancel
-        customFooterActions: [
-            Kirigami.Action {
-                text: i18nc("@action:button", "Delete")
-                icon.name: "edit-delete"
-                onTriggered: {
-                    Sigmo.deleteMessage(page.threadId, page.menuMessage.author, page.menuMessage.ts, true);
-                    deleteEveryoneDialog.close();
+        sourceComponent: Kirigami.PromptDialog {
+            title: i18nc("@title:dialog", "Delete for everyone?")
+            subtitle: i18n("The message will be deleted for all recipients who use an up-to-date Signal app.")
+            standardButtons: Kirigami.Dialog.Cancel
+            customFooterActions: [
+                Kirigami.Action {
+                    text: i18nc("@action:button", "Delete")
+                    icon.name: "edit-delete"
+                    onTriggered: {
+                        Sigmo.deleteMessage(page.threadId, page.menuMessage.author, page.menuMessage.ts, true);
+                        deleteEveryoneDialog.close();
+                    }
                 }
-            }
-        ]
+            ]
+        }
     }
 
-    Kirigami.Dialog {
+    LazyPopup {
         id: infoDialog
         readonly property var m: page.menuMessage || ({})
-        title: i18nc("@title:dialog", "Message details")
-        standardButtons: Kirigami.Dialog.Close
-        preferredWidth: Kirigami.Units.gridUnit * 20
-        padding: Kirigami.Units.largeSpacing
-        contentItem: Kirigami.FormLayout {
-            QQC2.Label {
-                Kirigami.FormData.label: infoDialog.m.outgoing ? i18n("Sent:") : i18n("From:")
-                text: infoDialog.m.outgoing ? Sigmo.formatDateTime(infoDialog.m.ts || 0) : (infoDialog.m.author_name || "")
-            }
-            QQC2.Label {
-                visible: !infoDialog.m.outgoing
-                Kirigami.FormData.label: i18n("Sent:")
-                text: Sigmo.formatDateTime(infoDialog.m.ts || 0)
-            }
-            QQC2.Label {
-                visible: !infoDialog.m.outgoing && (infoDialog.m.ts_server || 0) > 0
-                Kirigami.FormData.label: i18n("Received:")
-                text: Sigmo.formatDateTime(infoDialog.m.ts_server || 0)
-            }
-            QQC2.Label {
-                visible: !!infoDialog.m.outgoing
-                Kirigami.FormData.label: i18n("Status:")
-                text: ({ pending: i18n("Sending"), sent: i18n("Sent"), delivered: i18n("Delivered"), read: i18n("Read"),
-                         failed: i18n("Not sent") })[infoDialog.m.status] || ""
-            }
-            QQC2.Label {
-                visible: !!infoDialog.m.edited
-                Kirigami.FormData.label: i18n("Edited:")
-                text: i18n("Yes")
-            }
+        sourceComponent: Kirigami.Dialog {
+            title: i18nc("@title:dialog", "Message details")
+            standardButtons: Kirigami.Dialog.Close
+            preferredWidth: Kirigami.Units.gridUnit * 20
+            padding: Kirigami.Units.largeSpacing
+            contentItem: Kirigami.FormLayout {
+                QQC2.Label {
+                    Kirigami.FormData.label: infoDialog.m.outgoing ? i18n("Sent:") : i18n("From:")
+                    text: infoDialog.m.outgoing ? Sigmo.formatDateTime(infoDialog.m.ts || 0) : (infoDialog.m.author_name || "")
+                }
+                QQC2.Label {
+                    visible: !infoDialog.m.outgoing
+                    Kirigami.FormData.label: i18n("Sent:")
+                    text: Sigmo.formatDateTime(infoDialog.m.ts || 0)
+                }
+                QQC2.Label {
+                    visible: !infoDialog.m.outgoing && (infoDialog.m.ts_server || 0) > 0
+                    Kirigami.FormData.label: i18n("Received:")
+                    text: Sigmo.formatDateTime(infoDialog.m.ts_server || 0)
+                }
+                QQC2.Label {
+                    visible: !!infoDialog.m.outgoing
+                    Kirigami.FormData.label: i18n("Status:")
+                    text: ({ pending: i18n("Sending"), sent: i18n("Sent"), delivered: i18n("Delivered"), read: i18n("Read"),
+                             failed: i18n("Not sent") })[infoDialog.m.status] || ""
+                }
+                QQC2.Label {
+                    visible: !!infoDialog.m.edited
+                    Kirigami.FormData.label: i18n("Edited:")
+                    text: i18n("Yes")
+                }
         }
+    }
     }
 }

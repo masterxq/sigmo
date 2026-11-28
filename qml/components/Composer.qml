@@ -89,7 +89,7 @@ QQC2.Control {
         voice.startWithoutHolding();
     }
     function openSchedule() {
-        scheduleDialog.at = 0;
+        scheduleDialog.load().at = 0;
         scheduleDialog.open();
     }
     function startReply(msg) {
@@ -198,23 +198,29 @@ QQC2.Control {
         onTriggered: root.stopTyping()
     }
 
-    StickerPicker {
+    LazyPopup {
         id: stickerPicker
-        onPicked: (packId, stickerId) => root.sendSticker(packId, stickerId)
+        sourceComponent: StickerPicker {
+            onPicked: (packId, stickerId) => root.sendSticker(packId, stickerId)
+        }
     }
 
     // Long press on send: send later.
-    ScheduleDialog {
+    LazyPopup {
         id: scheduleDialog
         objectName: "scheduleDialog"
-        onChosen: at => root.send(at)
+        sourceComponent: ScheduleDialog {
+            onChosen: at => root.send(at)
+        }
     }
 
-    PollDialog {
+    LazyPopup {
         id: pollDialog
-        onCreate: (question, options, multiple) => {
-            Sigmo.createPoll(root.threadId, question, options, multiple);
-            root.sent();
+        sourceComponent: PollDialog {
+            onCreate: (question, options, multiple) => {
+                Sigmo.createPoll(root.threadId, question, options, multiple);
+                root.sent();
+            }
         }
     }
 

@@ -48,6 +48,9 @@ liegt in C++ und steuert den Kern über wenige Befehle. Damit bleibt der Kern oh
   und als dauerhafte Benachrichtigung.
 - Beenden über SIGTERM/SIGINT/SIGHUP stoppt den Kern sauber (`shutdown`, höchstens 2 s).
 - Start bei der Anmeldung über XDG-Autostart mit `--background`: kein Fenster, Kern und Plattformdienste laufen.
+- Einspaltig bleibt die Seite eines mit Zurück verlassenen Chats verborgen hinter der Liste und nimmt den nächsten
+  Chat auf (kein Neuaufbau); seltene Menüs und Dialoge einer Seite entstehen erst beim ersten Öffnen (`LazyPopup`),
+  Mediaplayer von Sprachnachrichten erst beim Abspielen.
 - Das Fenster entsteht erst beim Öffnen aus dem Launcher oder aus einer Benachrichtigung. Nach dem Schließen wird die
   QML-Engine nach einer Karenzzeit freigegeben (Speicher, GPU-Puffer); der Prozess bleibt im Hintergrund.
 - Threads: Qt-Hauptthread (Oberfläche, D-Bus), ein Kern-Thread mit tokio current_thread + LocalSet (presage braucht
@@ -90,6 +93,10 @@ Jede Angabe hat genau eine Quelle; alles andere fragt dort nach.
 - Anonymisiert vor der Ausgabe, auch für Rust-Zeilen: ACI/UUID, Gruppen-IDs und Telefonnummern werden zu
   Pseudonymen (`<aci:…>`, `<grp:…>`, `<tel:…>`, gesalzener Hash, Salz je Installation in `sigmorc`), absolute Pfade
   zu `<path>`. Inhalte, Namen und Schlüssel werden gar nicht geloggt.
+- `sigmo.perf` (nur Stufe debug): Zeit von einem Navigationsschritt bis zu seinem ersten Frame, mit Zwischenschritten
+  und den Frames der folgenden 500 ms (Seitenanimation, längste Lücke), z. B. `open chat: first frame after 212 ms
+  (created 180, shown 190), 15 frames in 500 ms after it, longest gap 48 ms`; dazu `window built in` und
+  `window: first frame after` beim Aufbau des Fensters. Gemessen von `NavigationTiming` (QML-Typ) in `Main.qml`.
 - Ausgabe auf stderr (Journal der App-Unit); optional zusätzlich in `$XDG_STATE_HOME/sigmo/sigmo.log` (0600,
   zwei Dateien zu 512 KB), exportierbar aus den Einstellungen.
 

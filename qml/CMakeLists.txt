@@ -22,6 +22,7 @@ qt_add_qml_module(sigmo_qml
         components/ContactDelegate.qml
         components/EmojiPicker.qml
         components/FloatingActionButton.qml
+        components/LazyPopup.qml
         components/MessageDelegate.qml
         components/MuteSheet.qml
         components/PendingCommand.qml

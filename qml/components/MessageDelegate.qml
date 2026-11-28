@@ -175,24 +175,27 @@ Item {
         spacing: 0
 
         // ---- day separator
-        Item {
-            visible: root.showDay
+        Loader {
+            active: root.showDay
+            visible: active
             Layout.fillWidth: true
-            implicitHeight: dayPill.implicitHeight + Kirigami.Units.largeSpacing * 2
-            Rectangle {
-                id: dayPill
-                anchors.centerIn: parent
-                implicitWidth: dayLabel.implicitWidth + Kirigami.Units.largeSpacing * 2
-                implicitHeight: dayLabel.implicitHeight + Kirigami.Units.smallSpacing * 1.5
-                radius: height / 2
-                color: Style.incomingBubble(Kirigami.Theme)
-                QQC2.Label {
-                    id: dayLabel
+            sourceComponent: Item {
+                implicitHeight: dayPill.implicitHeight + Kirigami.Units.largeSpacing * 2
+                Rectangle {
+                    id: dayPill
                     anchors.centerIn: parent
-                    text: root.dayText
-                    font.pointSize: Style.smallPt
-                    font.weight: Font.DemiBold
-                    color: Style.subtle(Kirigami.Theme)
+                    implicitWidth: dayLabel.implicitWidth + Kirigami.Units.largeSpacing * 2
+                    implicitHeight: dayLabel.implicitHeight + Kirigami.Units.smallSpacing * 1.5
+                    radius: height / 2
+                    color: Style.incomingBubble(Kirigami.Theme)
+                    QQC2.Label {
+                        id: dayLabel
+                        anchors.centerIn: parent
+                        text: root.dayText
+                        font.pointSize: Style.smallPt
+                        font.weight: Font.DemiBold
+                        color: Style.subtle(Kirigami.Theme)
+                    }
                 }
             }
         }
@@ -202,47 +205,53 @@ Item {
         }
 
         // ---- system line ("Lena created the group.")
-        QQC2.Label {
-            visible: root.system
+        Loader {
+            active: root.system
+            visible: active
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.gridUnit * 2
             Layout.rightMargin: Kirigami.Units.gridUnit * 2
             Layout.bottomMargin: Kirigami.Units.smallSpacing
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            text: root.system ? root.systemText(root.body, root.outgoing, root.authorName) : ""
-            font.pointSize: Style.smallPt
-            color: Style.subtle(Kirigami.Theme)
+            sourceComponent: QQC2.Label {
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                text: root.systemText(root.body, root.outgoing, root.authorName)
+                font.pointSize: Style.smallPt
+                color: Style.subtle(Kirigami.Theme)
+            }
         }
 
         // ---- call line (placeholder for the call log)
-        Item {
-            visible: root.call
+        Loader {
+            active: root.call
+            visible: active
             Layout.fillWidth: true
-            implicitHeight: callPill.implicitHeight + Kirigami.Units.smallSpacing
-            Rectangle {
-                id: callPill
-                anchors.horizontalCenter: parent.horizontalCenter
-                implicitWidth: callRow.implicitWidth + Kirigami.Units.largeSpacing * 2
-                implicitHeight: callRow.implicitHeight + Kirigami.Units.largeSpacing
-                radius: Style.bubbleRadius
-                color: Style.incomingBubble(Kirigami.Theme)
-                RowLayout {
-                    id: callRow
-                    anchors.centerIn: parent
-                    Kirigami.Icon {
-                        source: "call-incoming"
-                        color: Kirigami.Theme.negativeTextColor
-                        implicitWidth: Kirigami.Units.iconSizes.small
-                        implicitHeight: implicitWidth
-                    }
-                    QQC2.Label {
-                        text: root.body
-                    }
-                    QQC2.Label {
-                        text: root.timeText
-                        font.pointSize: Style.smallPt
-                        color: Style.subtle(Kirigami.Theme)
+            sourceComponent: Item {
+                implicitHeight: callPill.implicitHeight + Kirigami.Units.smallSpacing
+                Rectangle {
+                    id: callPill
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    implicitWidth: callRow.implicitWidth + Kirigami.Units.largeSpacing * 2
+                    implicitHeight: callRow.implicitHeight + Kirigami.Units.largeSpacing
+                    radius: Style.bubbleRadius
+                    color: Style.incomingBubble(Kirigami.Theme)
+                    RowLayout {
+                        id: callRow
+                        anchors.centerIn: parent
+                        Kirigami.Icon {
+                            source: "call-incoming"
+                            color: Kirigami.Theme.negativeTextColor
+                            implicitWidth: Kirigami.Units.iconSizes.small
+                            implicitHeight: implicitWidth
+                        }
+                        QQC2.Label {
+                            text: root.body
+                        }
+                        QQC2.Label {
+                            text: root.timeText
+                            font.pointSize: Style.smallPt
+                            color: Style.subtle(Kirigami.Theme)
+                        }
                     }
                 }
             }
@@ -266,20 +275,22 @@ Item {
                 Layout.bottomMargin: reactionRow.visible ? reactionRow.height - Kirigami.Units.smallSpacing : 0
                 implicitWidth: root.avatarSize
                 implicitHeight: root.avatarSize
-                ThreadAvatar {
-                    objectName: "authorAvatar"
-                    visible: root.lastOfGroup
+                Loader {
+                    active: root.showAvatar && root.lastOfGroup
                     anchors.fill: parent
-                    TapHandler {
-                        margin: Math.max(0, (Style.touchTarget - root.avatarSize) / 2)
-                        onTapped: root.authorClicked()
+                    sourceComponent: ThreadAvatar {
+                        objectName: "authorAvatar"
+                        TapHandler {
+                            margin: Math.max(0, (Style.touchTarget - root.avatarSize) / 2)
+                            onTapped: root.authorClicked()
+                        }
+                        key: "c:" + root.author
+                        path: {
+                            Sigmo.phoneBookActive; // re-evaluate when the phone book changes
+                            return Sigmo.contactAvatar(root.author, "");
+                        }
+                        name: root.authorName
                     }
-                    key: "c:" + root.author
-                    path: {
-                        Sigmo.phoneBookActive; // re-evaluate when the phone book changes
-                        return Sigmo.contactAvatar(root.author, "");
-                    }
-                    name: root.authorName
                 }
             }
 
@@ -335,70 +346,76 @@ Item {
                             }
 
                             // story / reply to a story
-                            QQC2.Label {
-                                visible: (root.isStory || !!root.storyReply) && !root.deleted
+                            Loader {
+                                active: (root.isStory || !!root.storyReply) && !root.deleted
+                                visible: active
                                 Layout.fillWidth: true
-                                text: {
-                                    if (root.isStory)
-                                        return i18nc("message is a story", "📖 Story · visible for 24 hours");
-                                    const r = root.storyReply;
-                                    if (!r)
-                                        return "";
-                                    const theirs = r.author === Sigmo.aci ? "" : r.author_name;
-                                    if (r.reaction)
-                                        return theirs ? i18nc("%1 emoji, %2 name", "Reacted %1 to %2's story", r.reaction, theirs)
-                                                      : i18nc("%1 emoji", "Reacted %1 to your story", r.reaction);
-                                    return theirs ? i18nc("%1 name", "Replied to %1's story", theirs) : i18n("Replied to your story");
+                                sourceComponent: QQC2.Label {
+                                    text: {
+                                        if (root.isStory)
+                                            return i18nc("message is a story", "📖 Story · visible for 24 hours");
+                                        const r = root.storyReply;
+                                        if (!r)
+                                            return "";
+                                        const theirs = r.author === Sigmo.aci ? "" : r.author_name;
+                                        if (r.reaction)
+                                            return theirs ? i18nc("%1 emoji, %2 name", "Reacted %1 to %2's story", r.reaction, theirs)
+                                                          : i18nc("%1 emoji", "Reacted %1 to your story", r.reaction);
+                                        return theirs ? i18nc("%1 name", "Replied to %1's story", theirs) : i18n("Replied to your story");
+                                    }
+                                    wrapMode: Text.Wrap
+                                    font.pointSize: Style.smallPt
+                                    font.italic: true
+                                    color: root.coloredStory ? (root.story.foreground || "white") : root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
                                 }
-                                wrapMode: Text.Wrap
-                                font.pointSize: Style.smallPt
-                                font.italic: true
-                                color: root.coloredStory ? (root.story.foreground || "white") : root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
                             }
 
                             // quote
-                            QQC2.AbstractButton {
-                                id: quoteBox
-                                visible: !!root.quote && !root.deleted
+                            Loader {
+                                active: !!root.quote && !root.deleted
+                                visible: active
                                 Layout.fillWidth: true
-                                Layout.minimumWidth: Math.min(quoteCol.implicitWidth + Kirigami.Units.largeSpacing * 2, root.maxBubbleWidth - bubble.pad * 2)
-                                implicitWidth: quoteCol.implicitWidth + Kirigami.Units.largeSpacing * 2
-                                implicitHeight: quoteCol.implicitHeight + Kirigami.Units.smallSpacing * 2
-                                onClicked: root.quoteClicked(root.quote.author, root.quote.ts)
-                                background: Rectangle {
-                                    radius: Kirigami.Units.smallSpacing * 2
-                                    color: root.outgoing ? Qt.rgba(1, 1, 1, 0.18) : Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.04)
-                                    Rectangle {
-                                        width: 3
-                                        radius: 1.5
-                                        anchors.left: parent.left
-                                        anchors.top: parent.top
-                                        anchors.bottom: parent.bottom
-                                        anchors.margins: 0
-                                        color: root.outgoing ? "white" : Sigmo.avatarColor("c:" + (root.quote ? root.quote.author : ""))
+                                Layout.minimumWidth: Math.min(implicitWidth, root.maxBubbleWidth - bubble.pad * 2)
+                                sourceComponent: QQC2.AbstractButton {
+                                    id: quoteBox
+                                    implicitWidth: quoteCol.implicitWidth + Kirigami.Units.largeSpacing * 2
+                                    implicitHeight: quoteCol.implicitHeight + Kirigami.Units.smallSpacing * 2
+                                    onClicked: root.quoteClicked(root.quote.author, root.quote.ts)
+                                    background: Rectangle {
+                                        radius: Kirigami.Units.smallSpacing * 2
+                                        color: root.outgoing ? Qt.rgba(1, 1, 1, 0.18) : Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.04)
+                                        Rectangle {
+                                            width: 3
+                                            radius: 1.5
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            anchors.margins: 0
+                                            color: root.outgoing ? "white" : Sigmo.avatarColor("c:" + (root.quote ? root.quote.author : ""))
+                                        }
                                     }
-                                }
-                                contentItem: ColumnLayout {
-                                    id: quoteCol
-                                    spacing: 0
-                                    QQC2.Label {
-                                        Layout.fillWidth: true
-                                        Layout.leftMargin: Kirigami.Units.smallSpacing
-                                        text: root.quote ? (root.quote.author === Sigmo.aci ? i18nc("quote author", "You") : root.quote.author_name) : ""
-                                        font.weight: Font.DemiBold
-                                        font.pointSize: Style.smallPt
-                                        color: root.outgoing ? Style.outgoingText : Kirigami.Theme.textColor
-                                        elide: Text.ElideRight
-                                    }
-                                    QQC2.Label {
-                                        Layout.fillWidth: true
-                                        Layout.leftMargin: Kirigami.Units.smallSpacing
-                                        text: root.quote ? (root.quote.body || i18n("Attachment")) : ""
-                                        font.pointSize: Style.smallPt
-                                        color: root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
-                                        elide: Text.ElideRight
-                                        maximumLineCount: 2
-                                        wrapMode: Text.Wrap
+                                    contentItem: ColumnLayout {
+                                        id: quoteCol
+                                        spacing: 0
+                                        QQC2.Label {
+                                            Layout.fillWidth: true
+                                            Layout.leftMargin: Kirigami.Units.smallSpacing
+                                            text: root.quote ? (root.quote.author === Sigmo.aci ? i18nc("quote author", "You") : root.quote.author_name) : ""
+                                            font.weight: Font.DemiBold
+                                            font.pointSize: Style.smallPt
+                                            color: root.outgoing ? Style.outgoingText : Kirigami.Theme.textColor
+                                            elide: Text.ElideRight
+                                        }
+                                        QQC2.Label {
+                                            Layout.fillWidth: true
+                                            Layout.leftMargin: Kirigami.Units.smallSpacing
+                                            text: root.quote ? (root.quote.body || i18n("Attachment")) : ""
+                                            font.pointSize: Style.smallPt
+                                            color: root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
+                                            elide: Text.ElideRight
+                                            maximumLineCount: 2
+                                            wrapMode: Text.Wrap
+                                        }
                                     }
                                 }
                             }
@@ -621,36 +638,39 @@ Item {
                             }
 
                             // view-once media: opened once, then gone
-                            QQC2.AbstractButton {
-                                id: viewOnceItem
-                                visible: !!root.viewOnce && !root.deleted
-                                readonly property bool viewed: !!root.viewOnce && root.viewOnce.viewed
-                                readonly property string mime: root.viewOnce ? root.viewOnce.mime || "" : ""
+                            Loader {
+                                active: !!root.viewOnce && !root.deleted
+                                visible: active
                                 Layout.fillWidth: true
-                                implicitWidth: viewOnceRow.implicitWidth
-                                implicitHeight: Math.max(Style.touchTarget, viewOnceRow.implicitHeight)
-                                enabled: !viewed && !root.outgoing
-                                onClicked: root.viewOnceClicked()
-                                onPressAndHold: root.openMenu(root)
-                                contentItem: RowLayout {
-                                    id: viewOnceRow
-                                    spacing: Kirigami.Units.largeSpacing
-                                    Kirigami.Icon {
-                                        implicitWidth: Kirigami.Units.iconSizes.smallMedium
-                                        implicitHeight: implicitWidth
-                                        source: viewOnceItem.viewed ? "view-hidden" : viewOnceItem.mime.startsWith("video/") ? "media-playback-start" : "view-preview"
-                                        color: root.outgoing ? "white" : Style.accent
-                                        isMask: true
-                                    }
-                                    QQC2.Label {
-                                        Layout.fillWidth: true
-                                        wrapMode: Text.Wrap
-                                        color: root.outgoing ? Style.outgoingText : Kirigami.Theme.textColor
-                                        text: root.outgoing ? i18nc("own view-once message", "View-once media")
-                                            : viewOnceItem.viewed ? i18nc("view-once media was seen", "Viewed")
-                                            : viewOnceItem.mime.startsWith("image/") ? i18nc("@action:button", "View-once photo · tap to view")
-                                            : viewOnceItem.mime.startsWith("video/") ? i18nc("@action:button", "View-once video · tap to play")
-                                            : i18nc("@action:button", "View-once media · tap to open")
+                                sourceComponent: QQC2.AbstractButton {
+                                    id: viewOnceItem
+                                    readonly property bool viewed: !!root.viewOnce && root.viewOnce.viewed
+                                    readonly property string mime: root.viewOnce ? root.viewOnce.mime || "" : ""
+                                    implicitWidth: viewOnceRow.implicitWidth
+                                    implicitHeight: Math.max(Style.touchTarget, viewOnceRow.implicitHeight)
+                                    enabled: !viewed && !root.outgoing
+                                    onClicked: root.viewOnceClicked()
+                                    onPressAndHold: root.openMenu(root)
+                                    contentItem: RowLayout {
+                                        id: viewOnceRow
+                                        spacing: Kirigami.Units.largeSpacing
+                                        Kirigami.Icon {
+                                            implicitWidth: Kirigami.Units.iconSizes.smallMedium
+                                            implicitHeight: implicitWidth
+                                            source: viewOnceItem.viewed ? "view-hidden" : viewOnceItem.mime.startsWith("video/") ? "media-playback-start" : "view-preview"
+                                            color: root.outgoing ? "white" : Style.accent
+                                            isMask: true
+                                        }
+                                        QQC2.Label {
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            color: root.outgoing ? Style.outgoingText : Kirigami.Theme.textColor
+                                            text: root.outgoing ? i18nc("own view-once message", "View-once media")
+                                                : viewOnceItem.viewed ? i18nc("view-once media was seen", "Viewed")
+                                                : viewOnceItem.mime.startsWith("image/") ? i18nc("@action:button", "View-once photo · tap to view")
+                                                : viewOnceItem.mime.startsWith("video/") ? i18nc("@action:button", "View-once video · tap to play")
+                                                : i18nc("@action:button", "View-once media · tap to open")
+                                        }
                                     }
                                 }
                             }
@@ -755,57 +775,72 @@ Item {
                                 visible: !root.bare
                                 Layout.alignment: Qt.AlignRight
                                 spacing: Kirigami.Units.smallSpacing
-                                Kirigami.Icon {
-                                    visible: (root.expiresIn || 0) > 0 && !root.deleted
-                                    source: "chronometer"
-                                    implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
-                                    implicitHeight: implicitWidth
-                                    color: root.coloredStory ? (root.story.foreground || "white") : root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
-                                    isMask: true
-                                    Accessible.name: i18n("Disappears %1 after it was seen", Sigmo.formatExpiry(root.expiresIn || 0))
+                                Loader {
+                                    active: (root.expiresIn || 0) > 0 && !root.deleted
+                                    visible: active
+                                    sourceComponent: Kirigami.Icon {
+                                        source: "chronometer"
+                                        implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+                                        implicitHeight: implicitWidth
+                                        color: root.coloredStory ? (root.story.foreground || "white") : root.outgoing ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
+                                        isMask: true
+                                        Accessible.name: i18n("Disappears %1 after it was seen", Sigmo.formatExpiry(root.expiresIn || 0))
+                                    }
                                 }
-                                QQC2.Label {
-                                    visible: root.edited && !root.deleted
-                                    text: i18nc("message was edited", "edited")
-                                    font.pointSize: Style.smallPt * 0.92
-                                    color: root.coloredStory ? (root.story.foreground || "white") : root.outgoing && !root.deleted ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
+                                Loader {
+                                    active: root.edited && !root.deleted
+                                    visible: active
+                                    sourceComponent: QQC2.Label {
+                                        text: i18nc("message was edited", "edited")
+                                        font.pointSize: Style.smallPt * 0.92
+                                        color: root.coloredStory ? (root.story.foreground || "white") : root.outgoing && !root.deleted ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
+                                    }
                                 }
                                 QQC2.Label {
                                     text: root.timeText
                                     font.pointSize: Style.smallPt * 0.92
                                     color: root.coloredStory ? (root.story.foreground || "white") : root.outgoing && !root.deleted ? Style.outgoingSubtle : Style.subtle(Kirigami.Theme)
                                 }
-                                StatusTicks {
-                                    visible: root.outgoing && !root.deleted
-                                    status: root.status
-                                    color: Style.outgoingSubtle
+                                Loader {
+                                    active: root.outgoing && !root.deleted
+                                    visible: active
+                                    sourceComponent: StatusTicks {
+                                        status: root.status
+                                        color: Style.outgoingSubtle
+                                    }
                                 }
                             }
                         }
 
                         // time over images and stickers without text
-                        Rectangle {
-                            visible: root.bare
+                        Loader {
+                            active: root.bare
+                            visible: active
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
                             anchors.margins: Kirigami.Units.smallSpacing * 1.5
-                            implicitWidth: overlayRow.implicitWidth + Kirigami.Units.largeSpacing
-                            implicitHeight: overlayRow.implicitHeight + Kirigami.Units.smallSpacing
-                            radius: height / 2
-                            color: Qt.rgba(0, 0, 0, 0.45)
-                            RowLayout {
-                                id: overlayRow
-                                anchors.centerIn: parent
-                                spacing: Kirigami.Units.smallSpacing
-                                QQC2.Label {
-                                    text: root.timeText
-                                    font.pointSize: Style.smallPt * 0.92
-                                    color: "white"
-                                }
-                                StatusTicks {
-                                    visible: root.outgoing
-                                    status: root.status
-                                    color: "white"
+                            sourceComponent: Rectangle {
+                                implicitWidth: overlayRow.implicitWidth + Kirigami.Units.largeSpacing
+                                implicitHeight: overlayRow.implicitHeight + Kirigami.Units.smallSpacing
+                                radius: height / 2
+                                color: Qt.rgba(0, 0, 0, 0.45)
+                                RowLayout {
+                                    id: overlayRow
+                                    anchors.centerIn: parent
+                                    spacing: Kirigami.Units.smallSpacing
+                                    QQC2.Label {
+                                        text: root.timeText
+                                        font.pointSize: Style.smallPt * 0.92
+                                        color: "white"
+                                    }
+                                    Loader {
+                                        active: root.outgoing
+                                        visible: active
+                                        sourceComponent: StatusTicks {
+                                            status: root.status
+                                            color: "white"
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -877,16 +912,19 @@ Item {
     }
 
     // reply arrow revealed by the swipe
-    Kirigami.Icon {
-        visible: swipe.offset < -Kirigami.Units.gridUnit * 0.5
+    Loader {
+        active: swipe.offset < -Kirigami.Units.gridUnit * 0.5
+        visible: active
         anchors.verticalCenter: parent.verticalCenter
         anchors.right: parent.right
         anchors.rightMargin: Kirigami.Units.largeSpacing
-        implicitWidth: Kirigami.Units.iconSizes.smallMedium
-        implicitHeight: implicitWidth
-        source: "mail-reply-sender"
-        opacity: Math.min(1, -swipe.offset / swipe.threshold)
-        color: swipe.offset <= -swipe.threshold ? Style.accent : Kirigami.Theme.disabledTextColor
+        sourceComponent: Kirigami.Icon {
+            implicitWidth: Kirigami.Units.iconSizes.smallMedium
+            implicitHeight: implicitWidth
+            source: "mail-reply-sender"
+            opacity: Math.min(1, -swipe.offset / swipe.threshold)
+            color: swipe.offset <= -swipe.threshold ? Style.accent : Kirigami.Theme.disabledTextColor
+        }
     }
 
     // ---- input

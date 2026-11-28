@@ -144,7 +144,8 @@ private Q_SLOTS:
         QVERIFY2(!opened("threadSheet"), "a tap must not open the chat menu");
     }
 
-    // One column: the back button closes the chat (no longer active, page gone with its back button's tooltip).
+    // One column: the back button closes the chat (no longer active, page hidden with its back button's tooltip). The
+    // page is kept for the next chat, which opens in it.
     void backClosesChat()
     {
         QTest::qWait(500);
@@ -161,14 +162,17 @@ private Q_SLOTS:
         tap(back);
         QVERIFY(SigmoModels::api()->activeThread().isEmpty());
         QTRY_VERIFY(!window->property("chatPage").value<QObject *>());
-        QTRY_VERIFY(!chat);
+        QVERIFY(chat);
+        QVERIFY(!chat->property("visible").toBool());
         for (auto *tip : window->findChildren<QObject *>()) {
             if (tip->inherits("QQuickToolTip"))
                 QVERIFY2(!tip->property("visible").toBool(), qPrintable(tip->property("text").toString()));
         }
-        // Open again for the next test.
+        // Open again for the next test, in the same page.
         tap(rowOf("threadList", 0));
         QVERIFY(!SigmoModels::api()->activeThread().isEmpty());
+        QCOMPARE(window->property("chatPage").value<QObject *>(), chat.data());
+        QVERIFY(chat->property("visible").toBool());
     }
 
     void tapOnMessageOpensNoMenu()
@@ -399,7 +403,9 @@ private Q_SLOTS:
         QTRY_VERIFY(dialog->property("opened").toBool());
         QCOMPARE(field->property("text").toString(), QStringLiteral("Later"));
         const int before = SigmoModels::api()->scheduledMessages(mia).size();
-        QMetaObject::invokeMethod(dialog, "chosen", Q_ARG(double, double(QDateTime::currentMSecsSinceEpoch() + 3600'000)));
+        // The dialog is built on first use (a LazyPopup): its signal is on the loaded item.
+        QMetaObject::invokeMethod(dialog->property("item").value<QObject *>(), "chosen",
+                                  Q_ARG(double, double(QDateTime::currentMSecsSinceEpoch() + 3600'000)));
         QCOMPARE(field->property("text").toString(), QString());
         QTRY_COMPARE(SigmoModels::api()->scheduledMessages(mia).size(), before + 1);
         QMetaObject::invokeMethod(dialog, "close");
@@ -540,6 +546,29 @@ private Q_SLOTS:
         QVERIFY2(bottom <= field->mapToScene(QPointF(0, 0)).y(), "the confirmation is above the message field");
         QTRY_VERIFY_WITH_TIMEOUT(!tip->property("visible").toBool(), 3000);
         QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
+    // The page of a chat left with Back stays hidden for the next chat; a wide window (two columns) would show it, so
+    // it goes away there.
+    void leftChatPageNotShownWide()
+    {
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, session->threadByTitle(QStringLiteral("Mia"))));
+        QTest::qWait(800);
+        QPointer<QObject> chat = window->property("chatPage").value<QObject *>();
+        QVERIFY(chat);
+        auto *stack = window->property("pageStack").value<QObject *>();
+        QVERIFY(stack);
+        QMetaObject::invokeMethod(stack, "goBack", Q_ARG(QVariant, QVariant()));
+        QTRY_VERIFY(!window->property("chatPage").value<QObject *>());
+        QCOMPARE(window->property("spareChatPage").value<QObject *>(), chat.data());
+        QVERIFY(!chat->property("visible").toBool());
+        QCOMPARE(stack->property("depth").toInt(), 2);
+        window->resize(1280, 800);
+        QTRY_COMPARE(stack->property("depth").toInt(), 1);
+        QVERIFY(!window->property("spareChatPage").value<QObject *>());
+        QTRY_VERIFY(!chat);
+        window->resize(415, 920);
         QTest::qWait(300);
     }
 };

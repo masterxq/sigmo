@@ -28,6 +28,8 @@ Kirigami.ApplicationWindow {
 
     property Kirigami.Page chatListPage
     property Kirigami.Page chatPage
+    // One column: the page of the chat that was left with Back, hidden behind the list and used for the next chat.
+    property Kirigami.Page spareChatPage
 
     Core.Settings {
         id: uiSettings
@@ -50,13 +52,17 @@ Kirigami.ApplicationWindow {
     pageStack.columnView.columnResizeMode: twoColumns ? Kirigami.ColumnView.FixedColumns : Kirigami.ColumnView.SingleColumn
     // In two-column mode only the list column uses this width; the chat fills the rest.
     pageStack.defaultColumnWidth: chatListPage && twoColumns ? Math.max(1, chatListPage.columnWidth) : listWidth
-    pageStack.interactive: !twoColumns
+    // No swipe forward to a chat that was left.
+    pageStack.interactive: !twoColumns && !spareChatPage
 
-    onWideChanged: if (!wide && Sigmo.registered && pageStack.depth > 1) pageStack.currentIndex = pageStack.depth - 1
+    onWideChanged: if (!wide && Sigmo.registered && pageStack.depth > 1 && !spareChatPage) pageStack.currentIndex = pageStack.depth - 1
+    // Two columns would show the hidden page.
+    onTwoColumnsChanged: if (twoColumns && spareChatPage) pageStack.pop()
 
     // One column: the back button and the back swipe only scroll the row back to the list; the chat page would stay
-    // alive beside it, still the active chat (no notifications for it, read receipts) and with whatever it showed
-    // (a tooltip of the back button that a touch left "hovered"). Going back closes the chat once it slid out.
+    // beside it, still the active chat (no notifications for it, read receipts) and with whatever it showed (a
+    // tooltip of the back button that a touch left "hovered"). Once it slid out, the chat is left and the page hidden;
+    // the next chat opens in it, which is much faster than building a new page.
     Connections {
         target: root.pageStack
         function onCurrentIndexChanged() {
@@ -65,17 +71,24 @@ Kirigami.ApplicationWindow {
             if (root.pageStack.currentIndex === 0) {
                 navTiming.begin("back to list");
                 Sigmo.activeThread = "";
-                closeAfterBack.restart();
+                leaveAfterBack.restart();
             } else {
-                closeAfterBack.stop();
+                leaveAfterBack.stop();
                 Sigmo.activeThread = root.chatPage.threadId;
             }
         }
     }
     Timer {
-        id: closeAfterBack
+        id: leaveAfterBack
         interval: Kirigami.Units.longDuration * 2
-        onTriggered: if (!root.twoColumns && root.chatPage && root.pageStack.currentIndex === 0) root.closeThread()
+        onTriggered: if (!root.twoColumns && root.chatPage && root.pageStack.currentIndex === 0) root.leaveChat()
+    }
+    function leaveChat() {
+        chatPage.leave();
+        chatPage.visible = false;
+        spareChatPage = chatPage;
+        chatPage = null;
+        listMode = "full";
     }
 
     // Time from a navigation step to its first frame on screen, logged with sigmo.perf at level debug.
@@ -206,6 +219,8 @@ Kirigami.ApplicationWindow {
         id: pageHolder
         visible: false
     }
+    // Pages this window created, in the column stack and in the layers; destroyed once they are removed.
+    property var ownedPages: []
     property var ownedLayers: []
 
     function createPage(file, props) {
@@ -219,12 +234,21 @@ Kirigami.ApplicationWindow {
 
     function pushPage(file, props) {
         const page = createPage(file, props);
-        return page ? pageStack.push(page) : null;
+        navTiming.step("created");
+        if (!page)
+            return null;
+        ownedPages = ownedPages.concat([page]);
+        return pageStack.push(page);
     }
 
+    // Kirigami's column view keeps a removed page as its own child, so the parent does not tell whose it is.
     pageStack.onPageRemoved: page => {
-        if (page && page.parent === pageHolder)
-            page.destroy();
+        if (page === spareChatPage)
+            spareChatPage = null;
+        if (!ownedPages.includes(page))
+            return;
+        ownedPages = ownedPages.filter(p => p !== page);
+        page.destroy();
     }
 
     Connections {
@@ -281,13 +305,16 @@ Kirigami.ApplicationWindow {
         navTiming.begin(pageStack.depth < 2 || pageStack.get(1) !== chatPage ? "open chat" : "switch chat");
         pageStack.layers.clear();
         Sigmo.activeThread = thread;
-        if (pageStack.depth < 2 || pageStack.get(1) !== chatPage) {
+        if (spareChatPage && pageStack.depth === 2 && pageStack.get(1) === spareChatPage) {
+            chatPage = spareChatPage;
+            spareChatPage = null;
+            chatPage.visible = true;
+            chatPage.enter(thread);
+            pageStack.currentIndex = 1;
+        } else if (pageStack.depth < 2 || pageStack.get(1) !== chatPage) {
             while (pageStack.depth > 1)
                 pageStack.pop();
-            chatPage = createPage("pages/ChatPage.qml", { threadId: thread });
-            navTiming.step("created");
-            if (chatPage)
-                pageStack.push(chatPage);
+            chatPage = pushPage("pages/ChatPage.qml", { threadId: thread });
         } else {
             chatPage.threadId = thread;
             pageStack.currentIndex = 1;
@@ -428,12 +455,16 @@ Kirigami.ApplicationWindow {
                 chatListPage.showArchive = state === "archive";
                 chatListPage.previewSearch(state === "listsearch" ? arg : "");
             }
-            if (pageStack.depth > 1 && state !== "chat" && state !== "menu" && state !== "details" && state !== "person" && state !== "incoming-call" && state !== "reactions" && state !== "search" && state !== "copied")
+            if (pageStack.depth > 1 && state !== "chat" && state !== "back" && state !== "menu" && state !== "details" && state !== "person" && state !== "incoming-call" && state !== "reactions" && state !== "search" && state !== "copied")
                 closeThread();
         }
         switch (state) {
         case "chatlist":
             listMode = "full";
+            return true;
+        case "back":
+            // As the back button of a chat: back to the list, the page stays for the next chat.
+            pageStack.goBack();
             return true;
         case "listsearch":
             // arg: text for the search in the chat list
