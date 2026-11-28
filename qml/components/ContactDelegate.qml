@@ -66,11 +66,14 @@ QQC2.ItemDelegate {
             visible: running
             running: root.busy
         }
+        // Shows the state; a tap on it acts like a tap on the row. It stays checkable (Breeze hides the box of a
+        // check box that is not) and keeps its state itself: the selection decides.
         QQC2.CheckBox {
+            objectName: "selectionBox"
             visible: root.selectable
             checked: root.selected
-            // Shows the state; a tap on it acts like a tap on the row.
-            checkable: false
+            nextCheckState: () => checkState
+            focusPolicy: Qt.NoFocus
             onClicked: root.clicked()
             Accessible.ignored: true
         }

@@ -466,6 +466,20 @@ private Q_SLOTS:
         QTest::qWait(500);
         QVERIFY(row(0));
         QVERIFY2(row(0)->mapToScene(QPointF(0, 0)).y() >= headerBottom(), "the first contact is below the chips");
+        // The check box of a row shows whether the person is picked; a tap on it picks like a tap on the row.
+        const auto box = [](QQuickItem *r) { return r->findChild<QQuickItem *>(QStringLiteral("selectionBox")); };
+        const auto boxShown = [](QQuickItem *b) {
+            auto *indicator = b->property("indicator").value<QQuickItem *>();
+            return b->isVisible() && b->width() > 0 && indicator && indicator->isVisible() && indicator->width() > 0;
+        };
+        QVERIFY(box(row(0)) && box(row(1)));
+        QVERIFY2(boxShown(box(row(1))), "the check box of an unpicked person is drawn");
+        QVERIFY(!box(row(1))->property("checked").toBool());
+        tap(box(row(1)));
+        QVERIFY(box(row(1))->property("checked").toBool());
+        QVERIFY(boxShown(box(row(1))));
+        tap(row(1));
+        QVERIFY(!box(row(1))->property("checked").toBool());
         // More people: the chip row keeps its height.
         const qreal height = header->height();
         tap(row(2));
