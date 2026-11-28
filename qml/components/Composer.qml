@@ -8,7 +8,9 @@ import org.sigmo.models
 import org.sigmo.ui
 
 // Message input: reply/edit banner, attachment previews, mention suggestions, growing text field, stickers, send
-// button.
+// button; with nothing to send, a voice message button in its place.
+// The buttons take the focus only by keyboard (Qt.TabFocus): a tap must leave it in the text field, or the on-screen
+// keyboard closes on press, the layout jumps and the release misses the button (sending needed two taps).
 QQC2.Control {
     id: root
 
@@ -37,7 +39,8 @@ QQC2.Control {
             .slice(0, 5);
     }
 
-    readonly property bool canSend: (text.trim().length > 0 || attachments.length > 0)
+    // The text being composed by the on-screen keyboard (preedit) counts, it is committed on send.
+    readonly property bool canSend: ((field.text + field.preeditText).trim().length > 0 || attachments.length > 0)
     property alias text: field.text
 
     signal sent()
@@ -47,6 +50,7 @@ QQC2.Control {
     function load(thread, draft) {
         stopTyping();
         cancel();
+        voice.cancel();
         threadId = thread;
         restoring = true;
         field.text = draft;
@@ -79,6 +83,14 @@ QQC2.Control {
     }
     function openPoll() {
         pollDialog.open();
+    }
+    // Records a voice message without holding (preview tool).
+    function recordVoice() {
+        voice.startWithoutHolding();
+    }
+    function openSchedule() {
+        scheduleDialog.at = 0;
+        scheduleDialog.open();
     }
     function startReply(msg) {
         editing = null;
@@ -138,13 +150,22 @@ QQC2.Control {
         const match = /(^|\s)@([^\s@]{0,30})$/.exec(before);
         mentionQuery = match ? { start: before.length - match[2].length - 1, query: match[2] } : null;
     }
+    function sendVoice(path) {
+        const quote = replyTo ? { author: replyTo.author, ts: replyTo.ts } : {};
+        Sigmo.sendVoiceNote(threadId, path, quote);
+        replyTo = null;
+        sent();
+    }
     function sendSticker(packId, stickerId) {
         const quote = replyTo ? { author: replyTo.author, ts: replyTo.ts } : {};
         Sigmo.sendSticker(threadId, packId, stickerId, quote);
         replyTo = null;
         sent();
     }
-    function send() {
+    // Sends the message, or with `at` (ms since epoch) schedules it for then.
+    function send(at) {
+        // The keyboard keeps the focus now: take its pending word into the text first.
+        Qt.inputMethod.commit();
         if (!canSend)
             return;
         const body = field.text.trim();
@@ -154,7 +175,10 @@ QQC2.Control {
                 Sigmo.editMessage(threadId, editing.ts, body, ranges);
         } else {
             const quote = replyTo ? { author: replyTo.author, ts: replyTo.ts } : {};
-            Sigmo.sendMessage(threadId, body, quote, attachments, ranges);
+            if (at)
+                Sigmo.scheduleMessage(threadId, at, body, quote, attachments, ranges);
+            else
+                Sigmo.sendMessage(threadId, body, quote, attachments, ranges);
         }
         stopTyping();
         field.text = "";
@@ -179,6 +203,12 @@ QQC2.Control {
         onPicked: (packId, stickerId) => root.sendSticker(packId, stickerId)
     }
 
+    // Long press on send: send later.
+    ScheduleDialog {
+        id: scheduleDialog
+        onChosen: at => root.send(at)
+    }
+
     PollDialog {
         id: pollDialog
         onCreate: (question, options, multiple) => {
@@ -189,6 +219,7 @@ QQC2.Control {
 
     QQC2.Menu {
         id: attachMenu
+        objectName: "attachMenu"
         QQC2.MenuItem {
             icon.name: "mail-attachment"
             text: i18nc("@action:inmenu", "File…")
@@ -274,6 +305,7 @@ QQC2.Control {
             QQC2.ToolButton {
                 implicitWidth: Style.touchTarget
                 implicitHeight: Style.touchTarget
+                focusPolicy: Qt.TabFocus
                 icon.name: "dialog-close"
                 display: QQC2.AbstractButton.IconOnly
                 text: i18nc("@action:button", "Cancel")
@@ -296,6 +328,7 @@ QQC2.Control {
                     icon.name: "mail-attachment"
                     closable: true
                     checkable: false
+                    focusPolicy: Qt.NoFocus
                     onRemoved: {
                         let list = root.attachments.slice();
                         list.splice(index, 1);
@@ -317,6 +350,7 @@ QQC2.Control {
                     required property var modelData
                     Layout.fillWidth: true
                     implicitHeight: Style.touchTarget
+                    focusPolicy: Qt.TabFocus
                     text: modelData.name
                     onClicked: root.pickMention(modelData)
                     contentItem: RowLayout {
@@ -347,9 +381,11 @@ QQC2.Control {
 
             QQC2.ToolButton {
                 Layout.alignment: Qt.AlignBottom
-                visible: root.editing === null
+                visible: root.editing === null && !voice.active
                 implicitWidth: Style.touchTarget
                 implicitHeight: Style.touchTarget
+                objectName: "attachButton"
+                focusPolicy: Qt.TabFocus
                 icon.name: "mail-attachment"
                 display: QQC2.AbstractButton.IconOnly
                 text: i18nc("@action:button", "Attach")
@@ -359,6 +395,7 @@ QQC2.Control {
             }
 
             QQC2.ScrollView {
+                visible: !voice.active
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignVCenter
                 Layout.leftMargin: root.editing ? Kirigami.Units.smallSpacing : 0
@@ -367,6 +404,7 @@ QQC2.Control {
 
                 QQC2.TextArea {
                     id: field
+                    objectName: "composerField"
                     placeholderText: i18nc("@info:placeholder", "Message")
                     wrapMode: TextEdit.Wrap
                     leftPadding: Kirigami.Units.largeSpacing
@@ -413,9 +451,10 @@ QQC2.Control {
 
             QQC2.ToolButton {
                 Layout.alignment: Qt.AlignBottom
-                visible: root.editing === null && field.text.length === 0 && root.attachments.length === 0
+                visible: root.editing === null && field.text.length === 0 && field.preeditText.length === 0 && root.attachments.length === 0 && !voice.active
                 implicitWidth: Style.touchTarget
                 implicitHeight: Style.touchTarget
+                focusPolicy: Qt.TabFocus
                 icon.name: "face-smile"
                 display: QQC2.AbstractButton.IconOnly
                 text: i18nc("@action:button", "Stickers")
@@ -426,13 +465,21 @@ QQC2.Control {
 
             QQC2.AbstractButton {
                 id: sendButton
+                objectName: "sendButton"
+                visible: !voice.visible
                 Layout.alignment: Qt.AlignBottom
                 implicitWidth: Style.touchTarget
                 implicitHeight: Style.touchTarget
                 enabled: root.canSend
+                focusPolicy: Qt.TabFocus
                 text: root.editing ? i18nc("@action:button", "Save") : i18nc("@action:button", "Send")
                 Accessible.name: text
+                Accessible.description: root.editing ? "" : i18nc("@info:tooltip", "Press and hold to send later")
                 onClicked: root.send()
+                onPressAndHold: {
+                    if (!root.editing)
+                        root.openSchedule();
+                }
                 background: Rectangle {
                     radius: width / 2
                     color: !sendButton.enabled ? Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.12)
@@ -448,6 +495,14 @@ QQC2.Control {
                         isMask: true
                     }
                 }
+            }
+
+            VoiceRecordButton {
+                id: voice
+                visible: root.editing === null && (active || !root.canSend)
+                Layout.fillWidth: active
+                Layout.alignment: Qt.AlignBottom
+                onRecorded: path => root.sendVoice(path)
             }
         }
     }

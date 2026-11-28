@@ -552,6 +552,13 @@ impl<'a> Script<'a> {
         self.post(who, chat, dm);
     }
 
+    /// `who` ends their poll.
+    fn end_poll(&mut self, who: &str, chat: Chat, poll: Ref, ts: u64) {
+        let mut dm = self.base(chat, ts);
+        dm.poll_terminate = Some(data_message::PollTerminate { target_sent_timestamp: Some(poll.1) });
+        self.post(who, chat, dm);
+    }
+
     /// A text story of `who` to their contacts.
     fn story(&mut self, who: &str, ts: u64, text: &str, background: u32) {
         let story = StoryMessage {
@@ -880,6 +887,11 @@ fn history(s: &Server) -> Script<'_> {
         x.vote(who, g, power, options);
     }
     x.text("emma", g, at(8, 8, 30), "Ich nehme ein Set mit 2 Modulen");
+    let meet = x.poll("emma", g, at(8, 9, 0), "Sammelbestellung abholen am …", &["Samstag", "Sonntag"], false);
+    for (who, option) in [("me", 0), ("david", 0), ("paul", 1)] {
+        x.vote(who, g, meet, &[option]);
+    }
+    x.end_poll("emma", g, meet, at(8, 12, 0));
     x.text("david", g, at(7, 19, 5), "Für mich eins mit Speicher, falls das geht");
     x.text("ghost", g, at(7, 20, 12), "Ich wäre auch dabei, 1 Set bitte");
     x.text("paul", g, at(7, 21, 0), "Ich auch!");
@@ -972,6 +984,9 @@ pub(crate) async fn fill(core: &Rc<Core>, server: &Rc<Server>) -> Result<()> {
     crate::send::set_draft(core, &json!({"thread": thread("finn"), "text": "Kannst du mir die Adresse vom"}))?;
     // Robert (address book) has no Signal account any more: this message fails once the device is online.
     crate::send::send(core, &json!({"thread": thread("robert"), "body": "Bist du noch dabei?"})).await?;
+    // A message scheduled on this device (Signal keeps them local): Lena's birthday tomorrow morning.
+    crate::scheduled::schedule(core, &json!({"thread": thread("lena"), "at": at(0, 8, 0) as i64 + DAY as i64,
+        "body": "Alles Gute zum Geburtstag! 🎂"}))?;
 
     settle(core).await;
     Ok(())

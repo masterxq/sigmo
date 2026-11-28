@@ -4,6 +4,9 @@
 //   sigmo-ui-preview --out DIR [--sizes 415x920,920x415] [--states chatlist,chat:<thread>,menu] [--dark] [--lang de]
 //   sigmo-ui-preview --unregistered --states welcome,register:phone,link --out DIR
 //   sigmo-ui-preview --check          load all pages offscreen, exit 1 on QML warnings
+//   sigmo-ui-preview --states chatlist,chat:Mia --count --delay 1500
+//                                     object counts per state; with QT_LOGGING_RULES=sigmo.perf.debug=true also the
+//                                     time until each navigation step is on screen
 //   sigmo-ui-preview                  interactive window with live simulation
 #include "SigmoApi.h"
 #include "SigmoModels.h"
@@ -22,6 +25,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlExtensionPlugin>
 #include <QProcess>
+#include <QSet>
 #include <QQuickStyle>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -66,6 +70,21 @@ void reportSmallTargets(QQuickItem *item, const QString &state, int minSize, boo
     }
     for (QQuickItem *child : item->childItems())
         reportSmallTargets(child, state, minSize, insideButton || button);
+}
+
+// Counts the QObjects below root (object children and visual children, each once) and the QQuickItems among them.
+void countObjects(QObject *root, QSet<QObject *> &seen, int &items)
+{
+    if (!root || seen.contains(root))
+        return;
+    seen.insert(root);
+    if (auto *item = qobject_cast<QQuickItem *>(root)) {
+        ++items;
+        for (QQuickItem *child : item->childItems())
+            countObjects(child, seen, items);
+    }
+    for (QObject *child : root->children())
+        countObjects(child, seen, items);
 }
 
 void wait(int ms)
@@ -122,6 +141,7 @@ int main(int argc, char **argv)
     p.addOption({QStringLiteral("check"), QStringLiteral("Load all states once and fail on QML warnings.")});
     p.addOption({QStringLiteral("phonebook"), QStringLiteral("Start with the sample phone book turned on.")});
     p.addOption({QStringLiteral("touch"), QStringLiteral("Report buttons smaller than this many logical pixels."), QStringLiteral("px")});
+    p.addOption({QStringLiteral("count"), QStringLiteral("Print the number of objects in the window after each state.")});
     p.process(app);
 
     if (p.isSet(QStringLiteral("lang"))) {
@@ -245,6 +265,12 @@ int main(int argc, char **argv)
             }
             wait(delay);
             // The overlay with popups and dialogs is a child of the content item as well.
+            if (p.isSet(QStringLiteral("count"))) {
+                QSet<QObject *> seen;
+                int items = 0;
+                countObjects(window, seen, items);
+                qInfo("objects %s: %d items, %lld objects", qPrintable(state), items, static_cast<long long>(seen.size()));
+            }
             if (p.isSet(QStringLiteral("touch")))
                 reportSmallTargets(window->contentItem(), state, p.value(QStringLiteral("touch")).toInt());
             if (!outDir.isEmpty()) {

@@ -44,6 +44,8 @@ public:
         ThreadRole,
         LastAuthorAciRole,
         LastFromSelfRole,
+        // Delivery state of the last message when it is our own (pending, sent, delivered, read, failed), else empty.
+        LastStatusRole,
     };
     Q_ENUM(Roles)
 

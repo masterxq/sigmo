@@ -123,7 +123,7 @@ impl CoreHandle {
         id
     }
 
-    /// Answers a read-only query from the timeline database (`storage`: from the data directory).
+    /// Answers a read-only query from the timeline database (`storage`, `paths`: from the data directory).
     pub fn query(&self, json: &str) -> String {
         let q: Value = match serde_json::from_str(json) {
             Ok(q) => q,
@@ -131,6 +131,9 @@ impl CoreHandle {
         };
         if q["q"] == "storage" {
             return storage_json(&self.data_dir).to_string();
+        }
+        if q["q"] == "paths" {
+            return json!({"data": self.data_dir, "attachments": self.data_dir.join("attachments")}).to_string();
         }
         let reader = match self.reader.lock() {
             Ok(r) => r,
@@ -371,6 +374,7 @@ async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
     core.emit_unread_total();
     tokio::task::spawn_local(crate::send::outbox_worker(core.clone()));
     tokio::task::spawn_local(crate::send::expiry_worker(core.clone()));
+    tokio::task::spawn_local(crate::scheduled::worker(core.clone()));
     while let Some(msg) = rx.recv().await {
         match msg {
             Msg::Command(id, cmd) => {
@@ -442,6 +446,10 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "poll_vote" => send::poll_vote(core, cmd).await,
         "poll_end" => send::poll_end(core, cmd).await,
         "view_once_open" => send::view_once_open(core, cmd).await,
+        "schedule" => crate::scheduled::schedule(core, cmd),
+        "schedule_update" => crate::scheduled::update(core, cmd),
+        "schedule_delete" => crate::scheduled::delete(core, cmd),
+        "schedule_send_now" => crate::scheduled::send_now(core, cmd),
         "sticker_packs" => crate::stickers::packs(core).await,
         "sticker_pack_install" => crate::stickers::install(core, cmd).await,
         "demo" => crate::demo::command(core, cmd).await,
@@ -519,6 +527,8 @@ pub struct Core {
     pub outbox_wake: Notify,
     /// Wakes the disappearing-messages worker (a message with a timer was read or sent).
     pub expiry_wake: Notify,
+    /// Wakes the scheduled-messages worker (the list changed).
+    pub scheduled_wake: Notify,
     /// Token of a pending server challenge (`captcha_required`); the queue waits until it is answered.
     pub proof_required: RefCell<Option<String>>,
     /// Guards against two concurrent outbox flushes.
@@ -557,6 +567,7 @@ impl Core {
             online: Cell::new(false),
             outbox_wake: Notify::new(),
             expiry_wake: Notify::new(),
+            scheduled_wake: Notify::new(),
             proof_required: RefCell::new(None),
             flushing: Cell::new(false),
             typing: RefCell::new(HashMap::new()),
@@ -617,6 +628,15 @@ impl Core {
         let m = self.db.borrow().message_json(id).ok().flatten();
         if let Some(m) = m {
             self.emit.emit(if new { "message_new" } else { "message_updated" }, json!({"message": m}));
+        }
+    }
+
+    /// The status of our message `id` changed: the message, and the chat list entry when it shows that message.
+    pub fn emit_status(&self, id: i64) {
+        self.emit_message(id, false);
+        let thread = self.db.borrow().thread_showing(id).ok().flatten();
+        if let Some(t) = thread {
+            self.emit_thread(&t);
         }
     }
 

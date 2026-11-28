@@ -13,6 +13,7 @@
 #include "platform/ContactDirectory.h"
 #include "platform/Settings.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QSignalSpy>
 #include <QTest>
@@ -241,6 +242,38 @@ private Q_SLOTS:
         api->votePoll(hike, model.index(pollRow).data(MessageModel::AuthorRole).toString(),
                       model.index(pollRow).data(MessageModel::TimestampRole).toLongLong(), {0});
         QTRY_VERIFY(model.index(pollRow).data(MessageModel::PollRole).toMap().value(QStringLiteral("options")).toList().first().toMap().value(QStringLiteral("mine")).toBool());
+    }
+
+    // Scheduled messages: listed per chat, changed, sent at their time; the chat list shows a failed last message.
+    void scheduledMessagesAndLastStatus()
+    {
+        auto *api = SigmoModels::api();
+        const QString lena = threadByTitle(QStringLiteral("Lena"));
+        QCOMPARE(api->scheduledMessages(lena).size(), 1); // the sample one
+        QSignalSpy changed(api, &SigmoApi::scheduledChanged);
+        const qint64 at = QDateTime::currentMSecsSinceEpoch() + 3600'000;
+        api->scheduleMessage(mia, at, QStringLiteral("Später"));
+        QTRY_COMPARE(api->scheduledMessages(mia).size(), 1);
+        QTRY_VERIFY(changed.contains(QVariantList{mia}));
+        const qint64 id = api->scheduledMessages(mia).first().toMap().value(QStringLiteral("id")).toLongLong();
+        api->updateScheduled(id, 0, QStringLiteral("Doch jetzt"));
+        QTRY_COMPARE(api->scheduledMessages(mia).first().toMap().value(QStringLiteral("body")).toString(), QStringLiteral("Doch jetzt"));
+        MessageModel model;
+        model.setThread(mia);
+        api->sendScheduledNow(id);
+        QTRY_VERIFY(api->scheduledMessages(mia).isEmpty());
+        QTRY_COMPARE(model.index(0).data(MessageModel::BodyRole).toString(), QStringLiteral("Doch jetzt"));
+
+        // The demo message to Robert fails once connected.
+        ThreadListModel threads;
+        const QString robert = threadByTitle(QStringLiteral("Robert"));
+        auto status = [&] {
+            for (int i = 0; i < threads.rowCount(); ++i)
+                if (threads.index(i).data(ThreadListModel::ThreadIdRole).toString() == robert)
+                    return threads.index(i).data(ThreadListModel::LastStatusRole).toString();
+            return QString();
+        };
+        QTRY_COMPARE(status(), QStringLiteral("failed"));
     }
 
     void markReadUpdatesUnread()

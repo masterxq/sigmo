@@ -32,6 +32,7 @@ Build-Depends:
  qcoro-qt6-dev,
  qt6-base-dev (>= 6.8),
  qt6-declarative-dev (>= 6.8),
+ qt6-multimedia-dev (>= 6.8),
  qt6-svg-dev (>= 6.8),
  rustc (>= 1.94),
 Standards-Version: 4.7.2

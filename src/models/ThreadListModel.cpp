@@ -99,6 +99,8 @@ QVariant ThreadListModel::data(const QModelIndex &index, int role) const
         return t.value(QStringLiteral("last_author_aci"));
     case LastFromSelfRole:
         return api && !api->aci().isEmpty() && t.value(QStringLiteral("last_author_aci")).toString() == api->aci();
+    case LastStatusRole:
+        return t.value(QStringLiteral("last_status"));
     case UnreadRole:
         return t.value(QStringLiteral("unread"));
     case MutedUntilRole:
@@ -140,7 +142,7 @@ QHash<int, QByteArray> ThreadListModel::roleNames() const
         {LeftRole, "hasLeft"},           {MemberCountRole, "memberCount"},
         {TimeTextRole, "timeText"},   {ColorRole, "avatarColor"},
         {ThreadRole, "thread"},       {LastAuthorAciRole, "lastAuthorAci"},
-        {LastFromSelfRole, "lastFromSelf"},
+        {LastFromSelfRole, "lastFromSelf"}, {LastStatusRole, "lastStatus"},
     };
 }
 

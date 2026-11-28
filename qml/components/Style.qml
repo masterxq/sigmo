@@ -27,6 +27,23 @@ QtObject {
     property Item playingAudio: null
     readonly property var quickReactions: ["❤️", "👍", "👎", "😂", "😮", "😢"]
 
+    // Length of audio as "m:ss".
+    function formatDuration(ms) {
+        const s = Math.max(0, Math.round(ms / 1000));
+        const m = Math.floor(s / 60);
+        return m + ":" + String(s % 60).padStart(2, "0");
+    }
+    // A coming point in time (ms since epoch): "Today, 18:00", "Tomorrow, 08:00", else date and time.
+    function formatDayTime(ms) {
+        const d = new Date(ms);
+        const days = Math.round((new Date(ms).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+        const time = d.toLocaleTimeString(Qt.locale(), Locale.ShortFormat);
+        if (days === 0)
+            return i18nc("point in time today", "Today, %1", time);
+        if (days === 1)
+            return i18nc("point in time tomorrow", "Tomorrow, %1", time);
+        return d.toLocaleString(Qt.locale(), Locale.ShortFormat);
+    }
     function incomingBubble(theme) {
         return Kirigami.ColorUtils.linearInterpolation(theme.backgroundColor, theme.textColor, 0.075);
     }

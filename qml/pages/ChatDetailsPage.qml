@@ -216,7 +216,7 @@ FormCard.FormCardPage {
             description: i18n("Tap to copy. Anyone with the link can ask to join.")
             onClicked: {
                 Sigmo.copyToClipboard(members.inviteLink);
-                applicationWindow().showPassiveNotification(i18n("Invite link copied"));
+                applicationWindow().showConfirmation(i18n("Invite link copied"));
             }
         }
     }

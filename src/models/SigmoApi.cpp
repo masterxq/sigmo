@@ -36,6 +36,14 @@ QJsonArray toArray(const QStringList &list)
     return a;
 }
 
+// The quoted message ({author, ts} from QML) of a message to send, when there is one.
+void insertQuote(QJsonObject &f, const QVariantMap &quote)
+{
+    if (!quote.isEmpty())
+        f.insert(QStringLiteral("quote"), QJsonObject{{QStringLiteral("author"), quote.value(QStringLiteral("author")).toString()},
+                                                      {QStringLiteral("ts"), quote.value(QStringLiteral("ts")).toLongLong()}});
+}
+
 // Commands whose failures their pages show as part of their own state.
 bool showsOwnErrors(const QString &cmd)
 {
@@ -284,14 +292,18 @@ QString SigmoApi::errorText(const QString &cmd, const QString &error) const
         reason = i18nc("@info command failed", "the group link is not active, or an admin removed you from the group");
     else if (code == QLatin1String("poll_ended"))
         reason = i18nc("@info command failed", "the poll has ended");
+    else if (code == QLatin1String("invalid_time"))
+        reason = i18nc("@info command failed", "the time has already passed");
     else if (code == QLatin1String("unknown_command"))
         reason = i18nc("@info command failed", "not available in this version");
     else
         reason = error;
 
     QString action;
-    if (cmd == QLatin1String("send"))
+    if (cmd == QLatin1String("send") || cmd == QLatin1String("schedule_send_now"))
         action = i18nc("@info failed action", "Sending failed");
+    else if (cmd.startsWith(QLatin1String("schedule")))
+        action = i18nc("@info failed action", "Scheduling the message failed");
     else if (cmd == QLatin1String("react"))
         action = i18nc("@info failed action", "Reaction failed");
     else if (cmd == QLatin1String("edit"))
@@ -397,6 +409,8 @@ void SigmoApi::onEvent(const QString &type, const QJsonObject &p)
         }
     } else if (type == QLatin1String("thread_updated")) {
         watchMute(p.value(QStringLiteral("thread")).toObject());
+    } else if (type == QLatin1String("scheduled")) {
+        Q_EMIT scheduledChanged(p.value(QStringLiteral("thread")).toString());
     } else if (type == QLatin1String("options")) {
         QVariantMap o = p.toVariantMap();
         o.remove(QStringLiteral("ev"));
@@ -712,13 +726,56 @@ qint64 SigmoApi::sendMessage(const QString &thread, const QString &body, const Q
     QJsonObject f{{QStringLiteral("thread"), thread},
                   {QStringLiteral("body"), body},
                   {QStringLiteral("local_id"), QUuid::createUuid().toString(QUuid::WithoutBraces)}};
-    if (!quote.isEmpty())
-        f.insert(QStringLiteral("quote"), QJsonObject{{QStringLiteral("author"), quote.value(QStringLiteral("author")).toString()},
-                                                      {QStringLiteral("ts"), quote.value(QStringLiteral("ts")).toLongLong()}});
+    insertQuote(f, quote);
     if (!attachments.isEmpty())
         f.insert(QStringLiteral("attachments"), toArray(attachments));
     if (!mentions.isEmpty())
         f.insert(QStringLiteral("mentions"), QJsonArray::fromVariantList(mentions));
+    return run(QStringLiteral("send"), f);
+}
+
+qint64 SigmoApi::scheduleMessage(const QString &thread, qint64 at, const QString &body, const QVariantMap &quote,
+                                 const QStringList &attachments, const QVariantList &mentions)
+{
+    QJsonObject f{{QStringLiteral("thread"), thread}, {QStringLiteral("at"), at}, {QStringLiteral("body"), body}};
+    insertQuote(f, quote);
+    if (!attachments.isEmpty())
+        f.insert(QStringLiteral("attachments"), toArray(attachments));
+    if (!mentions.isEmpty())
+        f.insert(QStringLiteral("mentions"), QJsonArray::fromVariantList(mentions));
+    return run(QStringLiteral("schedule"), f);
+}
+
+qint64 SigmoApi::updateScheduled(qint64 id, qint64 at, const QString &body, const QVariantList &mentions)
+{
+    QJsonObject f{{QStringLiteral("id"), id}, {QStringLiteral("body"), body}, {QStringLiteral("mentions"), QJsonArray::fromVariantList(mentions)}};
+    if (at > 0)
+        f.insert(QStringLiteral("at"), at);
+    return run(QStringLiteral("schedule_update"), f);
+}
+
+qint64 SigmoApi::deleteScheduled(qint64 id)
+{
+    return run(QStringLiteral("schedule_delete"), {{QStringLiteral("id"), id}});
+}
+
+qint64 SigmoApi::sendScheduledNow(qint64 id)
+{
+    return run(QStringLiteral("schedule_send_now"), {{QStringLiteral("id"), id}});
+}
+
+QVariantList SigmoApi::scheduledMessages(const QString &thread) const
+{
+    return ask(QStringLiteral("scheduled"), {{QStringLiteral("thread"), thread}}).toArray().toVariantList();
+}
+
+qint64 SigmoApi::sendVoiceNote(const QString &thread, const QString &path, const QVariantMap &quote)
+{
+    QJsonObject f{{QStringLiteral("thread"), thread},
+                  {QStringLiteral("body"), QString()},
+                  {QStringLiteral("attachments"), QJsonArray{QJsonObject{{QStringLiteral("path"), path}, {QStringLiteral("voice_note"), true}}}},
+                  {QStringLiteral("local_id"), QUuid::createUuid().toString(QUuid::WithoutBraces)}};
+    insertQuote(f, quote);
     return run(QStringLiteral("send"), f);
 }
 
@@ -727,9 +784,7 @@ qint64 SigmoApi::sendSticker(const QString &thread, const QString &packId, int s
     QJsonObject f{{QStringLiteral("thread"), thread},
                   {QStringLiteral("sticker"), QJsonObject{{QStringLiteral("pack_id"), packId}, {QStringLiteral("sticker_id"), stickerId}}},
                   {QStringLiteral("local_id"), QUuid::createUuid().toString(QUuid::WithoutBraces)}};
-    if (!quote.isEmpty())
-        f.insert(QStringLiteral("quote"), QJsonObject{{QStringLiteral("author"), quote.value(QStringLiteral("author")).toString()},
-                                                      {QStringLiteral("ts"), quote.value(QStringLiteral("ts")).toLongLong()}});
+    insertQuote(f, quote);
     return run(QStringLiteral("send"), f);
 }
 

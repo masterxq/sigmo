@@ -18,6 +18,11 @@ Kirigami.ScrollablePage {
 
     title: addToGroup ? i18nc("@title", "Add members") : step === "members" ? i18nc("@title", "New group") : i18nc("@title", "Name the group")
 
+    // Preview tool: a person picked as member.
+    function previewSelect(aci) {
+        contacts.toggleSelected(aci);
+    }
+
     PendingCommand {
         id: command
         onSucceeded: data => {
@@ -56,27 +61,37 @@ Kirigami.ScrollablePage {
     ]
 
     header: QQC2.Control {
+        objectName: "groupHeader"
         visible: page.step === "members"
         padding: Kirigami.Units.largeSpacing
         contentItem: ColumnLayout {
             Kirigami.SearchField {
                 id: searchField
+                objectName: "groupSearchField"
                 Layout.fillWidth: true
                 placeholderText: i18nc("@info:placeholder", "Search contacts")
             }
-            Flow {
+            // The people picked so far: one row of fixed height that scrolls sideways, newest at the end. It
+            // appears with the first pick and never grows, so the list below only moves once, by a known height.
+            ListView {
+                id: chips
+                objectName: "groupChips"
                 Layout.fillWidth: true
-                visible: contacts.selected.length > 0
+                Layout.preferredHeight: Style.touchTarget
+                visible: count > 0
+                orientation: ListView.Horizontal
                 spacing: Kirigami.Units.smallSpacing
-                Repeater {
-                    model: contacts.selected
-                    delegate: Kirigami.Chip {
-                        required property string modelData
-                        text: Sigmo.displayName(modelData)
-                        checkable: false
-                        closable: true
-                        onRemoved: contacts.toggleSelected(modelData)
-                    }
+                clip: true
+                model: contacts.selected
+                onCountChanged: positionViewAtEnd()
+                delegate: Kirigami.Chip {
+                    required property string modelData
+                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                    text: Sigmo.displayName(modelData)
+                    checkable: false
+                    closable: true
+                    focusPolicy: Qt.NoFocus
+                    onRemoved: contacts.toggleSelected(modelData)
                 }
             }
         }
@@ -89,11 +104,20 @@ Kirigami.ScrollablePage {
     // ---- step 1: members
     ListView {
         id: list
+        objectName: "groupContactList"
         visible: page.step === "members"
+        // No current row until the keyboard moves there: its highlight looks like a picked person.
+        currentIndex: -1
         model: ContactModel {
             id: contacts
             filterText: searchField.text
             excluded: page.existing
+            // A list at its start stays there when the row of picked people appears or goes (the header changes
+            // height); otherwise its first contact would end up half hidden under the header.
+            onSelectedChanged: {
+                if (list.atYBeginning)
+                    Qt.callLater(list.positionViewAtBeginning);
+            }
         }
         delegate: ContactDelegate {
             required property string aci

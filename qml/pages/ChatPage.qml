@@ -46,6 +46,12 @@ Kirigami.Page {
             composer.previewType("@Be");
         else if (what === "stickers")
             composer.openStickers();
+        else if (what === "schedule")
+            composer.openSchedule();
+        else if (what === "scheduled")
+            scheduledBar.clicked();
+        else if (what === "voice")
+            composer.recordVoice();
         else
             composer.openPoll();
         return true;
@@ -188,7 +194,7 @@ Kirigami.Page {
         if (a.state !== "ready" || !a.file) {
             if (a.state !== "loading")
                 Sigmo.downloadAttachment(m.id, a.index);
-            win.showPassiveNotification(i18nc("view-once media is downloading", "Loading…"));
+            win.showConfirmation(i18nc("view-once media is downloading", "Loading…"));
             return;
         }
         if ((a.mime || "").startsWith("image/")) {
@@ -468,6 +474,11 @@ Kirigami.Page {
 
     footer: ColumnLayout {
         spacing: 0
+        ScheduledBar {
+            id: scheduledBar
+            Layout.fillWidth: true
+            threadId: page.threadId
+        }
         Composer {
             id: composer
             Layout.fillWidth: true
@@ -643,7 +654,7 @@ Kirigami.Page {
                 visible: (messageMenu.m.body || "").length > 0 && !messageMenu.m.deleted
                 onTriggered: {
                     Sigmo.copyToClipboard(page.menuMessage.body);
-                    page.win.showPassiveNotification(i18n("Copied"));
+                    page.win.showConfirmation(i18n("Copied"));
                 }
             },
             Kirigami.Action {

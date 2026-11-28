@@ -8,7 +8,8 @@ import org.sigmo.models
 import org.sigmo.ui
 
 // Voice message or audio file in a bubble: play/pause, seekable progress, elapsed/total time, speed.
-// The player exists only while the file is on the device; only one audio plays at a time (Style.playingAudio).
+// The player is created on first use (play, seek, speed) of a file on the device: a media player per voice message
+// would make opening a chat slow. Only one audio plays at a time (Style.playingAudio).
 QQC2.Control {
     id: root
 
@@ -21,6 +22,8 @@ QQC2.Control {
     readonly property bool voiceNote: attachment.voice_note !== undefined ? !!attachment.voice_note
                                       : attachment.mime === "audio/aac" || (attachment.name || "").length === 0
     readonly property var player: loader.item
+    // Set on first use; the player stays while the delegate lives.
+    property bool used: false
     readonly property bool playing: !!player && player.playbackState === MediaPlayer.PlayingState
     // The core reads the length from the file (duration_ms); the player knows it only after loading.
     readonly property real duration: player && player.duration > 0 ? player.duration : (attachment.duration_ms || 0)
@@ -31,18 +34,13 @@ QQC2.Control {
     // Download request for an attachment that is not on the device yet.
     signal downloadRequested()
 
-    function formatMs(ms) {
-        const s = Math.max(0, Math.round(ms / 1000));
-        const m = Math.floor(s / 60);
-        return m + ":" + String(s % 60).padStart(2, "0");
-    }
     function toggle() {
         if (!ready) {
             if (attachment.state !== "loading")
                 downloadRequested();
             return;
         }
-        if (!player)
+        if (!usePlayer())
             return;
         if (playing) {
             player.pause();
@@ -60,11 +58,18 @@ QQC2.Control {
     Accessible.role: Accessible.Button
     Accessible.name: voiceNote ? i18n("Voice message") : (attachment.name || i18n("Audio"))
 
+    // The player, created if needed (null while the file is not on the device).
+    function usePlayer() {
+        if (ready)
+            used = true;
+        return loader.item;
+    }
+
     Component.onDestruction: if (Style.playingAudio === root) Style.playingAudio = null
 
     Loader {
         id: loader
-        active: root.ready
+        active: root.ready && root.used
         sourceComponent: MediaPlayer {
             source: Sigmo.fileUrl(root.attachment.file)
             audioOutput: AudioOutput {}
@@ -124,7 +129,7 @@ QQC2.Control {
                 from: 0
                 to: Math.max(1, root.duration)
                 value: pressed ? value : root.position
-                onMoved: if (root.player) root.player.position = value
+                onMoved: if (root.usePlayer()) root.player.position = value
                 Accessible.name: i18nc("@label:slider", "Playback position")
             }
             RowLayout {
@@ -139,8 +144,8 @@ QQC2.Control {
                         if (!root.ready)
                             return root.voiceNote ? i18n("Voice message, %1", Sigmo.formatSize(root.attachment.size || 0))
                                                   : (root.attachment.name || i18n("Audio")) + " · " + Sigmo.formatSize(root.attachment.size || 0);
-                        const total = root.duration > 0 ? root.formatMs(root.duration) : "–:––";
-                        const time = root.playing || root.position > 0 ? root.formatMs(root.position) + " / " + total : total;
+                        const total = root.duration > 0 ? Style.formatDuration(root.duration) : "–:––";
+                        const time = root.playing || root.position > 0 ? Style.formatDuration(root.position) + " / " + total : total;
                         return root.voiceNote ? time : (root.attachment.name || "") + " · " + time;
                     }
                 }
@@ -153,7 +158,7 @@ QQC2.Control {
             implicitHeight: 44
             Accessible.name: i18nc("@action:button", "Playback speed")
             onClicked: {
-                if (!root.player)
+                if (!root.usePlayer())
                     return;
                 const rates = [1, 1.5, 2];
                 root.player.playbackRate = rates[(rates.indexOf(root.player.playbackRate) + 1) % rates.length];

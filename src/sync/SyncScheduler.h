@@ -24,6 +24,7 @@ class SyncTimer;
 //   before sleep                       disconnect, give pending sends up to 2 s, then release the delay inhibitor
 //   after wakeup from sleep            connect right away and fetch until queue_empty
 //   scheduled wakeup                   block inhibitor, fetch until queue_empty (at most 45 s), release, plan next
+//   scheduled message due              wakeup and fetch at its time (the core sends it on connect)
 //   connection failure                 backoff 5 s .. 15 min with random share; immediate retry on network change
 //   no platform signals                own monotonic timer at the interval; resume detection from outside
 //
@@ -113,6 +114,9 @@ public Q_SLOTS:
     // Connected to CoreBackend::event by the constructor when a core is given.
     void handleCoreEvent(const QString &type, const QJsonObject &payload);
 
+    // Time of the earliest scheduled message (invalid: none); a wakeup and fetch is planned for it. Also taken
+    // from the core event "scheduled".
+    void setDeadline(const QDateTime &at);
     void setMode(Sync::Mode mode);
     // 0 disables scheduled wakeups.
     void setWakeIntervalMinutes(int minutes);
@@ -199,6 +203,7 @@ private:
     bool m_publishedSyncing = false;
     QDateTime m_publishedRetryAt;
 
+    QDateTime m_deadline;
     QDateTime m_plannedAt;
     QDateTime m_nextSync;
     QDateTime m_lastSync;

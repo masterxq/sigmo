@@ -184,6 +184,17 @@ public:
     // mentions: [{start, length, aci}] of the "@Name" texts in body (UTF-16 offsets, as QString/JS indexes).
     Q_INVOKABLE qint64 sendMessage(const QString &thread, const QString &body, const QVariantMap &quote = {},
                                    const QStringList &attachments = {}, const QVariantList &mentions = {});
+    // A message sent later, at `at` (ms since epoch); kept on this device only (scheduledMessages()).
+    Q_INVOKABLE qint64 scheduleMessage(const QString &thread, qint64 at, const QString &body, const QVariantMap &quote = {},
+                                       const QStringList &attachments = {}, const QVariantList &mentions = {});
+    // Another text and (at > 0) time for a scheduled message.
+    Q_INVOKABLE qint64 updateScheduled(qint64 id, qint64 at, const QString &body, const QVariantList &mentions = {});
+    Q_INVOKABLE qint64 deleteScheduled(qint64 id);
+    Q_INVOKABLE qint64 sendScheduledNow(qint64 id);
+    // [{id, thread, at, body, mentions, quote, attachments: [{path, name, mime, voice_note}]}], earliest first.
+    Q_INVOKABLE QVariantList scheduledMessages(const QString &thread) const;
+    // A recorded voice message (VoiceRecorder): the file as the message's only attachment, marked as voice message.
+    Q_INVOKABLE qint64 sendVoiceNote(const QString &thread, const QString &path, const QVariantMap &quote = {});
     // A sticker of an installed pack (stickerPacks()).
     Q_INVOKABLE qint64 sendSticker(const QString &thread, const QString &packId, int stickerId, const QVariantMap &quote = {});
     // Installed sticker packs; the result data holds {packs: [{id, title, author, cover, stickers: [{id, emoji, file}]}]}.
@@ -359,6 +370,8 @@ Q_SIGNALS:
     void errorOccurred(const QString &scope, const QString &message);
     void identityChanged(const QString &aci);
     void typingChanged(const QString &thread);
+    // The scheduled messages of the thread changed (scheduledMessages()).
+    void scheduledChanged(const QString &thread);
 
     // Raw core events for the models.
     void coreEvent(const QString &type, const QJsonObject &payload);

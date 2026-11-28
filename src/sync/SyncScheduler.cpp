@@ -344,6 +344,21 @@ void SyncScheduler::handleCoreEvent(const QString &type, const QJsonObject &payl
         }
     } else if (type == "account_state"_L1) {
         setAccountReady(payload.value("state"_L1).toString() == "registered"_L1);
+    } else if (type == "scheduled"_L1) {
+        const qint64 next = payload.value("next"_L1).toInteger();
+        setDeadline(next > 0 ? QDateTime::fromMSecsSinceEpoch(next) : QDateTime());
+    }
+}
+
+void SyncScheduler::setDeadline(const QDateTime &at)
+{
+    if (at == m_deadline) {
+        return;
+    }
+    m_deadline = at;
+    qCDebug(lcSync) << "next scheduled message" << at;
+    if (m_started && !m_asleep && !m_suspending) {
+        planNext(true);
     }
 }
 
@@ -699,7 +714,9 @@ void SyncScheduler::planNext(bool keepBase)
     // scheduled wakeups nor the own timer, which would wake the phone for nothing.
     const qint64 interval = m_accountReady ? effectiveIntervalMs() : 0;
     const QDateTime now = m_clock->now();
-    if (interval <= 0) {
+    // A scheduled message is due before the next regular fetch: wake for it (the core sends it on connect).
+    const QDateTime deadline = m_accountReady ? m_deadline : QDateTime();
+    if (interval <= 0 && !deadline.isValid()) {
         if (!m_nextSync.isValid() && !m_tickTimer->isActive()) {
             return;
         }
@@ -715,7 +732,10 @@ void SyncScheduler::planNext(bool keepBase)
     if (!keepBase || !m_plannedAt.isValid()) {
         m_plannedAt = now;
     }
-    QDateTime next = m_plannedAt.addMSecs(interval);
+    QDateTime next = interval > 0 ? m_plannedAt.addMSecs(interval) : QDateTime();
+    if (deadline.isValid() && (!next.isValid() || deadline < next)) {
+        next = deadline;
+    }
     if (now.msecsTo(next) < MinLeadMs) {
         next = now.addMSecs(MinLeadMs);
     }

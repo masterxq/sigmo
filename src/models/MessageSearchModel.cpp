@@ -67,6 +67,7 @@ QVariant MessageSearchModel::data(const QModelIndex &index, int role) const
     case LeftRole:
         return false;
     case DraftRole:
+    case LastStatusRole:
         return QString();
     case TypingRole:
         return QStringList();
@@ -83,7 +84,7 @@ QHash<int, QByteArray> MessageSearchModel::roleNames() const
         {AuthorNameRole, "lastAuthor"}, {TimestampRole, "ts"},      {TimeTextRole, "timeText"},
         {SnippetRole, "lastSnippet"}, {UnreadRole, "unread"},       {MutedRole, "muted"},
         {DraftRole, "draft"},         {TypingRole, "typing"},       {BlockedRole, "blocked"},
-        {LeftRole, "hasLeft"},
+        {LeftRole, "hasLeft"},        {LastStatusRole, "lastStatus"},
     };
 }
 

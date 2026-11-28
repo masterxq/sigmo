@@ -2,6 +2,7 @@
 #include "Application.h"
 
 #include <KWindowSystem>
+#include <QElapsedTimer>
 #include <QLoggingCategory>
 #include <QMetaObject>
 #include <QQmlApplicationEngine>
@@ -82,6 +83,8 @@ void Application::openThread(const QString &thread)
 void Application::createEngine()
 {
     qCDebug(lcApp) << "creating QML engine";
+    QElapsedTimer timer;
+    timer.start();
     m_engine = std::make_unique<QQmlApplicationEngine>();
     if (m_ui.prepare) {
         m_ui.prepare(*m_engine);
@@ -93,6 +96,14 @@ void Application::createEngine()
         qCCritical(lcApp) << "main component did not create a window";
         m_engine.reset();
         return;
+    }
+    qCDebug(lcPerf) << "window built in" << timer.elapsed() << "ms";
+    if (lcPerf().isDebugEnabled()) {
+        // Swapped on the render thread; the time is taken there.
+        connect(
+            m_window, &QQuickWindow::frameSwapped, this,
+            [timer] { qCDebug(lcPerf) << "window: first frame after" << timer.elapsed() << "ms"; },
+            static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::SingleShotConnection));
     }
     connect(m_window, &QWindow::visibleChanged, this, &Application::onVisibilityChanged);
     // A component may already be visible after loading (Kirigami windows default to visible); take its state over

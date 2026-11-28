@@ -33,6 +33,16 @@ Kirigami.Page {
         searching = false;
         threads.archived = showArchive;
     }
+    // A closed search starts empty the next time.
+    onSearchingChanged: if (!searching) searchField.text = ""
+
+    // Back (header button; back key or Escape in the search field): first the search, then the archive.
+    function goBack() {
+        if (searching)
+            searching = false;
+        else if (showArchive)
+            showArchive = false;
+    }
 
     readonly property string searchText: searching ? searchField.text.trim() : ""
 
@@ -75,13 +85,14 @@ Kirigami.Page {
             spacing: Kirigami.Units.smallSpacing
 
             QQC2.ToolButton {
+                objectName: "listBackButton"
                 implicitWidth: Style.touchTarget
                 implicitHeight: Style.touchTarget
-                visible: page.showArchive
+                visible: page.showArchive || page.searching
                 icon.name: "go-previous"
                 display: QQC2.AbstractButton.IconOnly
                 text: i18nc("@action:button", "Back")
-                onClicked: page.showArchive = false
+                onClicked: page.goBack()
             }
 
             // Own profile picture leads to the profile.
@@ -109,27 +120,30 @@ Kirigami.Page {
                 elide: Text.ElideRight
             }
 
+            // Its own clear button empties it; back closes it.
             Kirigami.SearchField {
                 id: searchField
+                objectName: "listSearchField"
                 visible: page.searching
                 Layout.fillWidth: true
                 onVisibleChanged: if (visible) forceActiveFocus()
-                Keys.onEscapePressed: page.searching = false
+                Keys.onEscapePressed: page.goBack()
+                // The back key is a Kirigami shortcut that does nothing on the first page; here it closes the search.
+                Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Back
+                Keys.onBackPressed: page.goBack()
             }
 
             QQC2.ToolButton {
+                objectName: "listSearchButton"
+                visible: !page.searching
                 implicitWidth: Style.touchTarget
                 implicitHeight: Style.touchTarget
-                icon.name: page.searching ? "dialog-close" : "search"
+                icon.name: "search"
                 display: QQC2.AbstractButton.IconOnly
-                text: page.searching ? i18nc("@action:button", "Close search") : i18nc("@action:button", "Search")
+                text: i18nc("@action:button", "Search")
                 QQC2.ToolTip.text: text
                 QQC2.ToolTip.visible: hovered
-                onClicked: {
-                    page.searching = !page.searching;
-                    if (!page.searching)
-                        searchField.text = "";
-                }
+                onClicked: page.searching = true
             }
 
             QQC2.ToolButton {

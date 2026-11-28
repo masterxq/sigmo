@@ -478,8 +478,17 @@ fn captcha_challenge_pauses_the_queue() {
             options: vec!["pushChallenge".into()],
         };
         let e = anyhow::Error::new(PErr::MessageSenderError(Box::new(proof)));
+        f.take_events();
+        assert_eq!(f.query(json!({"q": "thread", "thread": f.bob_thread()}))["last_status"], "pending");
         assert!(crate::send::on_send_error(&f.core, &item, &e));
         assert_eq!(f.query(json!({"q": "message", "id": id}))["status"], "failed");
+        // The chat list learns that its newest message failed.
+        assert_eq!(f.query(json!({"q": "thread", "thread": f.bob_thread()}))["last_status"], "failed");
+        assert!(f.take_events().iter().any(|e| e["ev"] == "thread_updated" && e["thread"]["last_status"] == "failed"));
+        // An incoming message after it has no status of ours.
+        let dm = DataMessage { timestamp: Some(crate::timeline::now_ms() as u64 + 5000), body: Some("hm?".into()), ..Default::default() };
+        crate::receive::ingest(&f.core, &f.content(f.bob, crate::timeline::now_ms() as u64 + 5000, dm.into())).await.unwrap();
+        assert_eq!(f.query(json!({"q": "thread", "thread": f.bob_thread()}))["last_status"], "");
     });
 }
 

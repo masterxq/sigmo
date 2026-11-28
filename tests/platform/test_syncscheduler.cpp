@@ -468,6 +468,37 @@ private Q_SLOTS:
         QVERIFY(log.isEmpty());
     }
 
+    // A scheduled message due before the next regular fetch: the wakeup comes at its time, then the regular plan.
+    void scheduledMessageWakesAtItsTime()
+    {
+        settleSparse();
+        QCOMPARE(log, QStringList{});
+        const auto at = [this](qint64 ms) {
+            return QJsonObject{{u"thread"_s, u"c:x"_s}, {u"next"_s, clock->now().addMSecs(ms).toMSecsSinceEpoch()}};
+        };
+        core->emitEvent(u"scheduled"_s, at(5 * Minute));
+        QCOMPARE(log, QStringList{u"wake+5"_s});
+        // A later one does not delay the regular fetch.
+        core->emitEvent(u"scheduled"_s, at(40 * Minute));
+        QCOMPARE(log, (QStringList{u"wake+5"_s, u"wake+15"_s}));
+        core->emitEvent(u"scheduled"_s, at(5 * Minute));
+        goToSleep();
+        clock->sleepFor(5 * Minute);
+        wakeup->fire();
+        QCOMPARE(log, (QStringList{u"block"_s, u"connect:drain"_s}));
+        core->connection(u"online"_s);
+        // The core sent the message on connect and reports the list empty.
+        core->emitEvent(u"scheduled"_s, QJsonObject{{u"thread"_s, u"c:x"_s}, {u"next"_s, 0}});
+        core->emitEvent(u"queue_empty"_s);
+        QCOMPARE(log.mid(2), (QStringList{u"wake+10"_s, u"wake+15"_s, u"unblock"_s}));
+        // Also without regular wakeups.
+        log.clear();
+        sched->setWakeIntervalMinutes(0);
+        QCOMPARE(log, QStringList{u"clear-wake"_s});
+        core->emitEvent(u"scheduled"_s, at(90 * Minute));
+        QCOMPARE(log, (QStringList{u"clear-wake"_s, u"wake+90"_s}));
+    }
+
     void ownTimerWithoutWakeupControl()
     {
         make(false);

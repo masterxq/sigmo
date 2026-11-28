@@ -24,6 +24,8 @@ QQC2.ItemDelegate {
     required property var typing
     required property bool blocked
     required property bool hasLeft
+    // Delivery state of our own last message (empty for others' messages).
+    required property string lastStatus
 
     property bool current: false
     // Search text to mark in the snippet (a message hit in the search).
@@ -96,6 +98,21 @@ QQC2.ItemDelegate {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing
+                readonly property bool showStatus: root.typing.length === 0 && !root.blocked && root.draft.length === 0
+                // Our last message did not go out: a warning instead of the ticks.
+                Kirigami.Icon {
+                    visible: parent.showStatus && root.lastStatus === "failed"
+                    source: "dialog-warning"
+                    color: Kirigami.Theme.negativeTextColor
+                    implicitWidth: Kirigami.Units.iconSizes.small
+                    implicitHeight: implicitWidth
+                    Accessible.name: i18nc("chat list, the last message", "Not sent")
+                }
+                StatusTicks {
+                    visible: parent.showStatus && root.lastStatus.length > 0 && root.lastStatus !== "failed"
+                    status: root.lastStatus
+                    color: root.lastStatus === "read" ? Style.accent : Kirigami.Theme.disabledTextColor
+                }
                 QQC2.Label {
                     id: snippet
                     Layout.fillWidth: true
@@ -113,8 +130,10 @@ QQC2.ItemDelegate {
                         if (root.draft.length > 0)
                             return "<font color=\"" + Kirigami.Theme.negativeTextColor + "\">" + i18nc("chat list, unsent text", "Draft:") + "</font> "
                                    + Style.linkify(root.draft).replace(/<[^>]*>/g, " ");
-                        const body = root.highlight.length > 0 ? Style.highlight(root.lastSnippet.replace(/\n/g, " "), root.highlight, Kirigami.Theme.textColor)
-                                                               : root.lastSnippet.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, " ");
+                        const failed = root.lastStatus === "failed"
+                            ? "<font color=\"" + Kirigami.Theme.negativeTextColor + "\">" + i18nc("chat list, the last message", "Not sent:") + "</font> " : "";
+                        const body = failed + (root.highlight.length > 0 ? Style.highlight(root.lastSnippet.replace(/\n/g, " "), root.highlight, Kirigami.Theme.textColor)
+                                                               : root.lastSnippet.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, " "));
                         if (root.kind === "group" && root.lastAuthor.length > 0)
                             return "<b>" + root.lastAuthor.replace(/</g, "&lt;") + ":</b> " + body;
                         return body;

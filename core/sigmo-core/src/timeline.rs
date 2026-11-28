@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS threads (
     join_requested INTEGER NOT NULL DEFAULT 0,
     removed INTEGER NOT NULL DEFAULT 0,
     last_ranges TEXT NOT NULL DEFAULT '[]',
-    last_kind TEXT NOT NULL DEFAULT ''
+    last_kind TEXT NOT NULL DEFAULT '',
+    last_id INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -111,6 +112,14 @@ CREATE TABLE IF NOT EXISTS contacts (
     about TEXT NOT NULL DEFAULT '',
     about_emoji TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS scheduled (
+    id INTEGER PRIMARY KEY,
+    thread TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    message TEXT NOT NULL DEFAULT '{}',
+    created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS scheduled_at ON scheduled (at);
 CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -225,6 +234,14 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     if !has_column("threads", "removed")? {
         conn.execute_batch("ALTER TABLE threads ADD COLUMN removed INTEGER NOT NULL DEFAULT 0")?;
+    }
+    if !has_column("threads", "last_id")? {
+        // The message behind the snippet (as `refresh_thread` picks it), for the status shown in the chat list.
+        conn.execute_batch(
+            "ALTER TABLE threads ADD COLUMN last_id INTEGER NOT NULL DEFAULT 0;
+             UPDATE threads SET last_id = COALESCE((SELECT m.id FROM messages m WHERE m.thread = threads.id
+                 AND m.deleted = 0 AND m.kind NOT IN ('system', 'story') ORDER BY m.ts DESC, m.id DESC LIMIT 1), 0);",
+        )?;
     }
     let storage_exists: bool = conn.prepare("SELECT 1 FROM sqlite_master WHERE name = 'storage_records'")?.exists([])?;
     conn.execute_batch(STORAGE_SCHEMA)?;
@@ -430,7 +447,7 @@ impl Timeline {
     /// User options (`opt.*`) stay.
     pub fn clear_account_data(&mut self) -> Result<()> {
         self.conn.execute_batch(
-            "DELETE FROM outbox; DELETE FROM reactions; DELETE FROM edits; DELETE FROM receipts; DELETE FROM poll_votes;
+            "DELETE FROM outbox; DELETE FROM scheduled; DELETE FROM reactions; DELETE FROM edits; DELETE FROM receipts; DELETE FROM poll_votes;
              DELETE FROM messages; DELETE FROM threads; DELETE FROM contacts; DELETE FROM kv WHERE k NOT LIKE 'opt.%';
              DELETE FROM storage_records; DELETE FROM storage_pending;",
         )?;
@@ -514,16 +531,17 @@ impl Timeline {
     pub fn refresh_thread(&self, id: &str) -> Result<()> {
         // Time and snippet come from the same message: system entries (safety number changed, group updates) and
         // stories do not move a chat up, unless the chat has nothing else (a group just joined, only a story).
-        let newest = |filter: &str| -> Result<Option<(i64, String, String, String, String, String, String)>> {
+        type Newest = (i64, String, String, String, String, String, String, i64);
+        let newest = |filter: &str| -> Result<Option<Newest>> {
             Ok(self
                 .conn
                 .query_row(
                     &format!(
-                        "SELECT ts, body, author, attachments, kind, ranges, extra FROM messages
+                        "SELECT ts, body, author, attachments, kind, ranges, extra, id FROM messages
                          WHERE thread = ?1 AND deleted = 0 {filter} ORDER BY ts DESC, id DESC LIMIT 1"
                     ),
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
                 )
                 .optional()?)
         };
@@ -531,23 +549,23 @@ impl Timeline {
             Some(m) => Some(m),
             None => newest("AND kind = 'story'")?,
         };
-        let (ts, snippet, author, ranges, kind) = match last {
-            Some((ts, body, author, atts, kind, ranges, extra)) => {
+        let (ts, snippet, author, ranges, kind, last_id) = match last {
+            Some((ts, body, author, atts, kind, ranges, extra, last_id)) => {
                 let extra: Value = serde_json::from_str(&extra).unwrap_or(Value::Null);
                 let snippet = snippet_of(&body, &atts, &extra);
                 let ranges = snippet_mentions(&snippet, &ranges);
-                (ts, snippet, author, ranges, content_kind(&kind, &atts, &extra))
+                (ts, snippet, author, ranges, content_kind(&kind, &atts, &extra), last_id)
             }
-            None => (newest("")?.map_or(0, |m| m.0), String::new(), String::new(), "[]".to_owned(), ""),
+            None => (newest("")?.map_or(0, |m| m.0), String::new(), String::new(), "[]".to_owned(), "", 0),
         };
         self.conn.execute(
             "UPDATE threads SET
                 last_ts = ?2,
-                last_snippet = ?3, last_author = ?4, last_ranges = ?5, last_kind = ?6,
+                last_snippet = ?3, last_author = ?4, last_ranges = ?5, last_kind = ?6, last_id = ?7,
                 unread = (SELECT COUNT(*) FROM messages
                           WHERE thread = ?1 AND outgoing = 0 AND is_read = 0 AND deleted = 0 AND kind = 'text')
              WHERE id = ?1",
-            params![id, ts, snippet, author, ranges, kind],
+            params![id, ts, snippet, author, ranges, kind, last_id],
         )?;
         Ok(())
     }
@@ -587,6 +605,9 @@ impl Timeline {
         self.conn.execute("DELETE FROM messages WHERE thread = ?1", [id])?;
         // Sync messages to our other devices are queued under the note to self and stay.
         self.conn.execute("DELETE FROM outbox WHERE thread = ?1 AND kind NOT IN ('sync', 'sync_request')", [id])?;
+        for s in self.scheduled_ids(Some(id))? {
+            self.scheduled_remove(s)?;
+        }
         Ok(())
     }
 
@@ -757,6 +778,11 @@ impl Timeline {
         self.conn
             .execute("UPDATE messages SET status = ?2 WHERE id = ?1", params![id, status])?;
         Ok(())
+    }
+
+    /// The thread whose chat list entry shows message `id` (its `last_status` follows the message's status).
+    pub fn thread_showing(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT id FROM threads WHERE last_id = ?1", [id], |r| r.get(0)).optional()?)
     }
 
     pub fn set_attachments(&self, id: i64, attachments: &[Value]) -> Result<()> {
@@ -1196,6 +1222,79 @@ impl Timeline {
         Ok(Some(id))
     }
 
+    // ----------------------------------------------------------------------------------- scheduled messages
+
+    /// Directory of the files of scheduled message `id` (copies taken when it was scheduled).
+    pub fn scheduled_dir(&self, id: i64) -> std::path::PathBuf {
+        self.attachments_dir.join("scheduled").join(id.to_string())
+    }
+
+    /// Adds a scheduled message (`message`: the fields of `send`). Returns its id.
+    pub fn scheduled_add(&self, thread: &str, at: i64, message: &Value) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO scheduled (thread, at, message, created) VALUES (?1, ?2, ?3, ?4)",
+            params![thread, at, message.to_string(), now_ms()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// (thread, time, message) of a scheduled message.
+    pub fn scheduled_get(&self, id: i64) -> Result<Option<(String, i64, Value)>> {
+        Ok(self
+            .conn
+            .query_row("SELECT thread, at, message FROM scheduled WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))
+            })
+            .optional()?
+            .map(|(t, at, m)| (t, at, serde_json::from_str(&m).unwrap_or_default())))
+    }
+
+    pub fn scheduled_set(&self, id: i64, at: i64, message: &Value) -> Result<()> {
+        self.conn.execute(
+            "UPDATE scheduled SET at = ?2, message = ?3 WHERE id = ?1",
+            params![id, at, message.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Removes a scheduled message and its files. Returns its thread.
+    pub fn scheduled_remove(&self, id: i64) -> Result<Option<String>> {
+        let thread: Option<String> =
+            self.conn.query_row("SELECT thread FROM scheduled WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        self.conn.execute("DELETE FROM scheduled WHERE id = ?1", [id])?;
+        let _ = std::fs::remove_dir_all(self.scheduled_dir(id));
+        Ok(thread)
+    }
+
+    /// Ids of the scheduled messages (of one thread), earliest first.
+    pub fn scheduled_ids(&self, thread: Option<&str>) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM scheduled WHERE ?1 IS NULL OR thread = ?1 ORDER BY at, id")?;
+        let ids = stmt.query_map([thread], |r| r.get(0))?.collect::<Result<Vec<i64>, _>>()?;
+        Ok(ids)
+    }
+
+    /// Removes a scheduled message that was sent; its files belong to the sent message now.
+    pub fn scheduled_detach(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM scheduled WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Takes the scheduled messages due until `until` out of the list (their files stay; the message that is
+    /// sent from it owns them). Returns (id, thread, message), earliest first.
+    pub fn scheduled_take_due(&self, until: i64) -> Result<Vec<(i64, String, Value)>> {
+        let mut stmt = self.conn.prepare("SELECT id, thread, message FROM scheduled WHERE at <= ?1 ORDER BY at, id")?;
+        let due = stmt
+            .query_map([until], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?
+            .collect::<Result<Vec<(i64, String, String)>, _>>()?;
+        self.conn.execute("DELETE FROM scheduled WHERE at <= ?1", [until])?;
+        Ok(due.into_iter().map(|(id, t, m)| (id, t, serde_json::from_str(&m).unwrap_or_default())).collect())
+    }
+
+    /// Time of the earliest scheduled message.
+    pub fn scheduled_next(&self) -> Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT MIN(at) FROM scheduled", [], |r| r.get(0))?)
+    }
+
     // ----------------------------------------------------------------------------------------------- outbox
 
     pub fn outbox_push(&self, kind: &str, thread: &str, payload: &Value, message_id: Option<i64>) -> Result<i64> {
@@ -1394,7 +1493,8 @@ fn pick_name(name: String, profile: String, number: String, username: String) ->
 }
 
 const THREAD_COLS: &str = "id, kind, title, avatar, last_ts, last_snippet, last_author, unread, muted_until, archived,
-    draft, blocked, left_group, member_count, expire_timer, join_requested, last_ranges, last_kind";
+    draft, blocked, left_group, member_count, expire_timer, join_requested, last_ranges, last_kind,
+    COALESCE((SELECT CASE WHEN m.outgoing THEN m.status ELSE '' END FROM messages m WHERE m.id = threads.last_id), '')";
 
 fn thread_from_row(r: &Row) -> rusqlite::Result<Value> {
     Ok(json!({
@@ -1417,6 +1517,7 @@ fn thread_from_row(r: &Row) -> rusqlite::Result<Value> {
         "requested": r.get::<_, bool>(15)?,
         "last_mentions": serde_json::from_str::<Value>(&r.get::<_, String>(16)?).unwrap_or_else(|_| json!([])),
         "last_kind": r.get::<_, String>(17)?,
+        "last_status": r.get::<_, String>(18)?,
     }))
 }
 
@@ -1832,6 +1933,40 @@ fn identity_json(conn: &Connection, aci: &str) -> Result<Value> {
 }
 
 /// Dispatches a read-only query.
+/// Scheduled messages (of one thread), earliest first, for the interface.
+fn scheduled_json(conn: &Connection, thread: Option<&str>) -> Result<Value> {
+    let mut stmt = conn.prepare("SELECT id, thread, at, message FROM scheduled WHERE ?1 IS NULL OR thread = ?1 ORDER BY at, id")?;
+    let rows = stmt
+        .query_map([thread], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let list = rows
+        .into_iter()
+        .map(|(id, thread, at, m)| {
+            let m: Value = serde_json::from_str(&m).unwrap_or_default();
+            let attachments: Vec<Value> = crate::send::outgoing_files(&m["attachments"])
+                .into_iter()
+                .map(|f| {
+                    let path = Path::new(&f.path);
+                    json!({
+                        "path": f.path,
+                        "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        "mime": mime_guess::from_path(path).first_or_octet_stream().to_string(),
+                        "voice_note": f.voice_note,
+                    })
+                })
+                .collect();
+            json!({
+                "id": id, "thread": thread, "at": at,
+                "body": m["body"].as_str().unwrap_or_default(),
+                "mentions": m["mentions"].as_array().cloned().unwrap_or_default(),
+                "quote": m["quote"],
+                "attachments": attachments,
+            })
+        })
+        .collect();
+    Ok(Value::Array(list))
+}
+
 pub fn query(conn: &Connection, q: &Value) -> Result<Value> {
     let s = |k: &str| q[k].as_str().unwrap_or_default();
     match s("q") {
@@ -1853,6 +1988,7 @@ pub fn query(conn: &Connection, q: &Value) -> Result<Value> {
         "identity" => identity_json(conn, s("aci")),
         "unread_total" => Ok(json!(unread_total(conn, now_ms())?)),
         "options" => Ok(crate::options::options_json(conn)),
+        "scheduled" => scheduled_json(conn, q["thread"].as_str()),
         other => anyhow::bail!("unknown query: {other}"),
     }
 }

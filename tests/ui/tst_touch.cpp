@@ -18,6 +18,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QStandardPaths>
+#include <QStyleHints>
 #include <QTest>
 
 Q_IMPORT_QML_PLUGIN(org_sigmo_uiPlugin)
@@ -115,6 +116,9 @@ private Q_SLOTS:
         QCoreApplication::setApplicationName(QStringLiteral("tst_touch"));
         QStandardPaths::setTestModeEnabled(true);
         KLocalizedString::setApplicationDomain("sigmo");
+        // As on the phone (KDE platform theme); the offscreen platform has hover effects off, so a tap would never
+        // leave a control hovered.
+        QGuiApplication::styleHints()->setUseHoverEffects(true);
         session = new DemoSession({}, this);
         session->setUpModels();
         touch = QTest::createTouchDevice();
@@ -326,6 +330,143 @@ private Q_SLOTS:
         QVERIFY(opened("threadSheet"));
         QVERIFY(SigmoModels::api()->activeThread().isEmpty());
         closePopup("threadSheet");
+    }
+
+    // Search in the chat list: back empties and closes it.
+    void backClosesListSearch()
+    {
+        auto *button = qobject_cast<QQuickItem *>(find("listSearchButton"));
+        QVERIFY(button);
+        tap(button);
+        auto *field = qobject_cast<QQuickItem *>(find("listSearchField"));
+        QVERIFY(field && field->isVisible());
+        QTRY_VERIFY(field->hasActiveFocus());
+        for (const char c : {'M', 'i'})
+            QTest::keyClick(window, c);
+        QCOMPARE(field->property("text").toString(), QStringLiteral("Mi"));
+        auto *back = qobject_cast<QQuickItem *>(find("listBackButton"));
+        QVERIFY(back && back->isVisible());
+        tap(back);
+        QVERIFY(!field->isVisible());
+        QVERIFY(!back->isVisible());
+        QCOMPARE(field->property("text").toString(), QString());
+        // Opened again, the search starts empty; the back key closes it too.
+        tap(button);
+        QTRY_VERIFY(field->hasActiveFocus());
+        QCOMPARE(field->property("text").toString(), QString());
+        QTest::keyClick(window, Qt::Key_Back);
+        QVERIFY(!field->isVisible());
+    }
+
+    // Sending with one tap: the send button does not take the focus from the text field (on the phone that closed
+    // the keyboard on press, the layout jumped and the release missed the button). The keyboard stays open.
+    void sendKeepsFocusInField()
+    {
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, session->threadByTitle(QStringLiteral("Mia"))));
+        QTest::qWait(800);
+        auto *chat = window->property("chatPage").value<QObject *>();
+        QVERIFY(chat);
+        auto *field = chat->findChild<QQuickItem *>(QStringLiteral("composerField"));
+        auto *send = chat->findChild<QQuickItem *>(QStringLiteral("sendButton"));
+        QVERIFY(field && send);
+        tap(field);
+        QTRY_VERIFY(field->hasActiveFocus());
+        for (const char c : {'H', 'i'})
+            QTest::keyClick(window, c);
+        QCOMPARE(field->property("text").toString(), QStringLiteral("Hi"));
+        tap(send);
+        QCOMPARE(field->property("text").toString(), QString());
+        QVERIFY2(field->hasActiveFocus(), "the text field keeps the focus after sending");
+    }
+
+    // A tap leaves no tooltip behind (touch kept the button "hovered", its tooltip covered the menu) and no focus
+    // frame on the button once the menu is closed.
+    void tapShowsNoTooltip()
+    {
+        auto *chat = window->property("chatPage").value<QObject *>();
+        QVERIFY(chat);
+        auto *attach = chat->findChild<QQuickItem *>(QStringLiteral("attachButton"));
+        QVERIFY(attach);
+        auto *menu = chat->findChild<QObject *>(QStringLiteral("attachMenu"));
+        QVERIFY(menu);
+        tap(attach);
+        QVERIFY(menu->property("opened").toBool());
+        QVERIFY(!attach->property("hovered").toBool());
+        QTest::qWait(1500);
+        for (auto *tip : window->findChildren<QObject *>()) {
+            if (tip->inherits("QQuickToolTip"))
+                QVERIFY2(!tip->property("visible").toBool(), qPrintable(tip->property("text").toString()));
+        }
+        QMetaObject::invokeMethod(menu, "close");
+        QTest::qWait(300);
+        QVERIFY(!attach->property("visualFocus").toBool());
+        QVERIFY(!attach->hasActiveFocus());
+        // A mouse still hovers (tooltips on the desktop).
+        QTest::mouseMove(window, centerOf(attach));
+        QTRY_VERIFY(attach->property("hovered").toBool());
+        QTest::mouseMove(window, QPoint(window->width() / 2, 10));
+    }
+
+    // New group: the picked people (chips under the search field) do not cover the start of the list, also with the
+    // keyboard open (window shorter) while picking from search results.
+    void groupChipsKeepListVisible()
+    {
+        QMetaObject::invokeMethod(window, "openLayer", Q_ARG(QVariant, QStringLiteral("pages/NewGroupPage.qml")),
+                                  Q_ARG(QVariant, QVariantMap()));
+        QTest::qWait(800);
+        QQuickItem *page = topLayer();
+        QVERIFY(page);
+        auto *header = page->findChild<QQuickItem *>(QStringLiteral("groupHeader"));
+        auto *list = page->findChild<QQuickItem *>(QStringLiteral("groupContactList"));
+        auto *search = page->findChild<QQuickItem *>(QStringLiteral("groupSearchField"));
+        QVERIFY(header && list && search);
+        const auto row = [list](int i) {
+            QQuickItem *item = nullptr;
+            QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i));
+            return item;
+        };
+        const auto headerBottom = [header] { return header->mapToScene(QPointF(0, header->height())).y(); };
+        tap(search);
+        window->resize(415, 520);
+        QTest::qWait(300);
+        for (const char c : {'M', 'i'})
+            QTest::keyClick(window, c);
+        QTest::qWait(300);
+        QVERIFY(row(0));
+        tap(row(0));
+        search->setProperty("text", QString());
+        window->resize(415, 920);
+        QTest::qWait(500);
+        QVERIFY(row(0));
+        QVERIFY2(row(0)->mapToScene(QPointF(0, 0)).y() >= headerBottom(), "the first contact is below the chips");
+        // More people: the chip row keeps its height.
+        const qreal height = header->height();
+        tap(row(2));
+        tap(row(3));
+        QCOMPARE(header->height(), height);
+        QVERIFY(row(0)->mapToScene(QPointF(0, 0)).y() >= headerBottom());
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
+    // "Copied" and the like: gone soon, and not over the message field.
+    void confirmationAboveComposer()
+    {
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, session->threadByTitle(QStringLiteral("Mia"))));
+        QTest::qWait(800);
+        auto *chat = window->property("chatPage").value<QObject *>();
+        QVERIFY(chat);
+        auto *field = chat->findChild<QQuickItem *>(QStringLiteral("composerField"));
+        QVERIFY(field);
+        QMetaObject::invokeMethod(window, "showConfirmation", Q_ARG(QVariant, QStringLiteral("Copied")));
+        QObject *tip = find("confirmation");
+        QVERIFY(tip);
+        QTRY_VERIFY(tip->property("visible").toBool());
+        const qreal bottom = tip->property("y").toReal() + tip->property("height").toReal();
+        QVERIFY2(bottom <= field->mapToScene(QPointF(0, 0)).y(), "the confirmation is above the message field");
+        QTRY_VERIFY_WITH_TIMEOUT(!tip->property("visible").toBool(), 3000);
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
     }
 };
 

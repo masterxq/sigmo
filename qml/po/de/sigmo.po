@@ -3735,3 +3735,198 @@ msgstr[1] "%1 ungelesene Nachrichten"
 #, kde-format
 msgid "No unread messages"
 msgstr "Keine ungelesenen Nachrichten"
+
+#: ../src/models/VoiceRecorder.cpp
+#, kde-format
+msgid "The recording cannot be stored."
+msgstr "Die Aufnahme kann nicht gespeichert werden."
+
+#: ../src/models/VoiceRecorder.cpp
+#, kde-format
+msgid "No microphone found."
+msgstr "Kein Mikrofon gefunden."
+
+#: ../src/models/VoiceRecorder.cpp
+#, kde-format
+msgid "Recording failed: %1"
+msgstr "Aufnahme fehlgeschlagen: %1"
+
+#: components/VoiceRecordButton.qml
+#, kde-format
+msgid "The voice message was too short."
+msgstr "Die Sprachnachricht war zu kurz."
+
+#: components/VoiceRecordButton.qml
+#, kde-format
+msgctxt "@action:button"
+msgid "Delete recording"
+msgstr "Aufnahme löschen"
+
+#: components/VoiceRecordButton.qml
+#, kde-format
+msgctxt "@info while recording a voice message"
+msgid "‹ Slide to cancel"
+msgstr "‹ Zum Abbrechen wischen"
+
+#: components/VoiceRecordButton.qml
+#, kde-format
+msgctxt "@action:button"
+msgid "Voice message"
+msgstr "Sprachnachricht"
+
+#: components/VoiceRecordButton.qml
+#, kde-format
+msgctxt "@info:tooltip"
+msgid "Hold to record, release to send. Tap to record without holding."
+msgstr "Halten zum Aufnehmen, loslassen zum Senden. Antippen nimmt ohne Halten auf."
+
+#: components/VoiceRecordButton.qml
+#, kde-format
+msgctxt "@action:button"
+msgid "Send voice message"
+msgstr "Sprachnachricht senden"
+
+msgctxt "@title:dialog"
+msgid "Schedule message"
+msgstr "Nachricht planen"
+
+msgctxt "schedule suggestion"
+msgid "Later today"
+msgstr "Später heute"
+
+msgctxt "schedule suggestion"
+msgid "This evening"
+msgstr "Heute Abend"
+
+msgctxt "schedule suggestion"
+msgid "Tomorrow morning"
+msgstr "Morgen früh"
+
+msgctxt "@action:button"
+msgid "Schedule"
+msgstr "Planen"
+
+msgctxt "@title schedule at a chosen time"
+msgid "Choose a time"
+msgstr "Zeit wählen"
+
+msgctxt "@label:listbox"
+msgid "Day"
+msgstr "Tag"
+
+msgctxt "schedule day"
+msgid "Today"
+msgstr "Heute"
+
+msgctxt "schedule day"
+msgid "Tomorrow"
+msgstr "Morgen"
+
+msgctxt "@label:spinbox"
+msgid "Hour"
+msgstr "Stunde"
+
+msgctxt "@label:spinbox"
+msgid "Minute"
+msgstr "Minute"
+
+msgctxt "@info"
+msgid "This time has already passed."
+msgstr "Diese Zeit ist schon vorbei."
+
+#, kde-format
+msgid "%1 scheduled message"
+msgid_plural "%1 scheduled messages"
+msgstr[0] "%1 geplante Nachricht"
+msgstr[1] "%1 geplante Nachrichten"
+
+#, kde-format
+msgctxt "scheduled messages: count, next time"
+msgid "%1 · next: %2"
+msgstr "%1 · nächste: %2"
+
+msgctxt "@title:dialog"
+msgid "Scheduled messages"
+msgstr "Geplante Nachrichten"
+
+msgctxt "@action:inmenu"
+msgid "Send now"
+msgstr "Jetzt senden"
+
+msgctxt "@action:inmenu"
+msgid "Change time"
+msgstr "Zeit ändern"
+
+msgctxt "@action:inmenu"
+msgid "Edit text"
+msgstr "Text bearbeiten"
+
+msgctxt "@action:inmenu"
+msgid "Delete"
+msgstr "Löschen"
+
+msgctxt "@title:dialog"
+msgid "Change time"
+msgstr "Zeit ändern"
+
+msgctxt "@title:dialog"
+msgid "Edit scheduled message"
+msgstr "Geplante Nachricht bearbeiten"
+
+#, kde-format
+msgctxt "point in time today"
+msgid "Today, %1"
+msgstr "Heute, %1"
+
+#, kde-format
+msgctxt "point in time tomorrow"
+msgid "Tomorrow, %1"
+msgstr "Morgen, %1"
+
+msgctxt "@info:tooltip"
+msgid "Press and hold to send later"
+msgstr "Gedrückt halten, um später zu senden"
+
+msgctxt "poll header"
+msgid "📊 Poll · final results"
+msgstr "📊 Umfrage · Endergebnis"
+
+msgctxt "poll option"
+msgid "Your vote"
+msgstr "Deine Stimme"
+
+msgctxt "@action:button"
+msgid "View results"
+msgstr "Ergebnisse anzeigen"
+
+msgctxt "@action:button"
+msgid "View votes"
+msgstr "Stimmen anzeigen"
+
+msgctxt "@title:dialog"
+msgid "Poll results"
+msgstr "Umfrageergebnis"
+
+msgctxt "@title:dialog"
+msgid "Votes"
+msgstr "Stimmen"
+
+msgctxt "poll voter is the user"
+msgid "You"
+msgstr "Du"
+
+msgctxt "chat list, the last message"
+msgid "Not sent"
+msgstr "Nicht gesendet"
+
+msgctxt "chat list, the last message"
+msgid "Not sent:"
+msgstr "Nicht gesendet:"
+
+msgctxt "@info command failed"
+msgid "the time has already passed"
+msgstr "die Zeit ist schon vorbei"
+
+msgctxt "@info failed action"
+msgid "Scheduling the message failed"
+msgstr "Planen der Nachricht fehlgeschlagen"

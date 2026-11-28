@@ -21,6 +21,7 @@ pub mod options;
 pub mod presage_ext;
 pub mod profile;
 pub mod receive;
+pub mod scheduled;
 pub mod send;
 pub mod service;
 pub mod stickers;

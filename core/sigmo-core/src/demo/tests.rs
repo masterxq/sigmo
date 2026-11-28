@@ -289,6 +289,12 @@ fn stickers_polls_and_mentions_in_the_demo() {
     assert!(messages.iter().any(|m| m["mentions"].as_array().unwrap().len() == 2));
     assert!(messages.iter().any(|m| m["styles"][0]["style"] == "spoiler"));
     assert_eq!(hike["unread"], 5);
+    // An ended poll keeps its results.
+    let solar = d.thread_of("Balkonkraftwerk Sammelbestellung");
+    let ended = d.q(json!({"q": "messages", "thread": solar["id"], "limit": 500}));
+    let ended = ended.as_array().unwrap().iter().find(|m| m["poll"]["ended"] == true).cloned().unwrap();
+    assert_eq!((ended["poll"]["voters"].as_i64(), ended["poll"]["options"][0]["votes"].as_i64()), (Some(3), Some(2)), "{ended}");
+    assert_eq!(ended["poll"]["options"][0]["mine"], true);
     let mia_messages = d.q(json!({"q": "messages", "thread": mia["id"], "limit": 500}));
     let mia_messages = mia_messages.as_array().unwrap();
     assert!(mia_messages.iter().any(|m| m["kind"] == "story"));
@@ -435,4 +441,91 @@ fn chat_state_changed_on_the_phone_arrives() {
     let r = d.cmd(json!({"cmd": "thread_mute", "thread": family, "until": -1}));
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(d.thread_of("Familie")["muted_until"], -1);
+}
+
+#[test]
+fn scheduled_messages_go_out_at_their_time() {
+    let d = Demo::start(json!({}));
+    let mia = d.thread_of("Mia Hoffmann");
+    // The sample account has one scheduled message (in another chat).
+    let start = d.wait("scheduled at start", |e| e["ev"] == "scheduled");
+    let sample = d.q(json!({"q": "scheduled"}));
+    assert_eq!((sample.as_array().unwrap().len(), &start["next"]), (1, &sample[0]["at"]));
+    assert_eq!(d.thread_of("Lena Fischer")["id"], sample[0]["thread"]);
+    let sample_id = sample[0]["id"].clone();
+    assert_eq!(d.cmd(json!({"cmd": "schedule_delete", "id": sample_id}))["ok"], true);
+    let now = crate::timeline::now_ms();
+    let past = d.cmd(json!({"cmd": "schedule", "thread": mia["id"], "at": now - 1, "body": "zu spät"}));
+    assert_eq!(past["error"], "invalid_time");
+    assert_eq!(d.cmd(json!({"cmd": "schedule", "thread": mia["id"], "at": now + 60_000, "body": " "}))["error"], "empty message");
+
+    // A picture taken from a temporary file: the schedule keeps its own copy.
+    let tmp = tempfile::tempdir().unwrap();
+    let photo = tmp.path().join("foto.jpg");
+    std::fs::write(&photo, b"jpeg").unwrap();
+    let r = d.cmd(json!({"cmd": "schedule", "thread": mia["id"], "at": now + 60_000, "body": "Guten Morgen",
+                         "attachments": [photo.to_string_lossy()]}));
+    assert_eq!(r["ok"], true, "{r}");
+    let id = r["data"]["id"].clone();
+    std::fs::remove_file(&photo).unwrap();
+    let ev = d.wait("scheduled", |e| e["ev"] == "scheduled" && e["thread"] == mia["id"]);
+    assert_eq!(ev["next"], now + 60_000);
+    let list = d.q(json!({"q": "scheduled", "thread": mia["id"]}));
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!((list[0]["body"].as_str(), list[0]["attachments"][0]["name"].as_str()), (Some("Guten Morgen"), Some("foto.jpg")));
+    assert_eq!(list[0]["attachments"][0]["mime"], "image/jpeg");
+    assert!(d.q(json!({"q": "scheduled", "thread": d.thread_of("Jonas Weber")["id"]})).as_array().unwrap().is_empty());
+    // Not a message yet: the chat list and the history do not show it.
+    assert_ne!(d.thread_of("Mia Hoffmann")["last_snippet"], "Guten Morgen");
+
+    // Another text and an earlier time; it comes due while offline and waits in the queue.
+    let r = d.cmd(json!({"cmd": "schedule_update", "id": id, "at": crate::timeline::now_ms() + 300, "body": "Guten Morgen, Mia!"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let new = d.wait("released", |e| e["ev"] == "message_new" && e["message"]["body"] == "Guten Morgen, Mia!");
+    assert_eq!(new["message"]["status"], "pending");
+    assert_eq!(new["message"]["attachments"][0]["name"], "foto.jpg");
+    assert!(std::path::Path::new(new["message"]["attachments"][0]["file"].as_str().unwrap()).exists());
+    assert!(d.q(json!({"q": "scheduled"})).as_array().unwrap().is_empty());
+    d.wait("list empty", |e| e["ev"] == "scheduled" && e["thread"] == mia["id"] && e["next"] == 0);
+    assert_eq!(d.thread_of("Mia Hoffmann")["last_status"], "pending");
+    d.connect();
+    let message_id = new["message"]["id"].clone();
+    d.wait("sent", |e| e["ev"] == "message_updated" && e["message"]["id"] == message_id && e["message"]["status"] == "sent");
+
+    // Deleted ones never go out; "send now" does not wait.
+    let later = d.cmd(json!({"cmd": "schedule", "thread": mia["id"], "at": crate::timeline::now_ms() + 3_600_000, "body": "Nie"}));
+    assert_eq!(d.cmd(json!({"cmd": "schedule_delete", "id": later["data"]["id"]}))["ok"], true);
+    assert_eq!(d.cmd(json!({"cmd": "schedule_delete", "id": later["data"]["id"]}))["error"], "not_found");
+    let soon = d.cmd(json!({"cmd": "schedule", "thread": mia["id"], "at": crate::timeline::now_ms() + 3_600_000, "body": "Jetzt"}));
+    let now_sent = d.cmd(json!({"cmd": "schedule_send_now", "id": soon["data"]["id"]}));
+    assert_eq!(now_sent["ok"], true, "{now_sent}");
+    let messages = d.q(json!({"q": "messages", "thread": mia["id"]}));
+    assert!(!messages.as_array().unwrap().iter().any(|m| m["body"] == "Nie"));
+    assert!(d.q(json!({"q": "scheduled"})).as_array().unwrap().is_empty());
+
+    // The failing demo message shows in the chat list.
+    d.wait("failed", |e| e["ev"] == "thread_updated" && e["thread"]["title"] == "Robert Kühn" && e["thread"]["last_status"] == "failed");
+}
+
+#[test]
+fn scheduled_messages_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = crate::timeline::now_ms() + 3_600_000;
+    {
+        let events = Events::default();
+        let core = start_demo(dir.path(), "{}", Box::new(events.clone())).unwrap();
+        let d = Demo { _dir: tempfile::tempdir().unwrap(), core, events };
+        let mia = d.thread_of("Mia Hoffmann");
+        assert_eq!(d.cmd(json!({"cmd": "schedule", "thread": mia["id"], "at": at, "body": "Später"}))["ok"], true);
+        let all = d.q(json!({"q": "scheduled"}));
+        let sample = all.as_array().unwrap().iter().find(|s| s["body"] != "Später").unwrap()["id"].clone();
+        assert_eq!(d.cmd(json!({"cmd": "schedule_delete", "id": sample}))["ok"], true);
+        assert!(d.core.shutdown());
+    }
+    let events = Events::default();
+    let core = start_demo(dir.path(), "{}", Box::new(events.clone())).unwrap();
+    let d = Demo { _dir: tempfile::tempdir().unwrap(), core, events };
+    assert_eq!(d.q(json!({"q": "scheduled"}))[0]["body"], "Später");
+    // The platform learns the time at start, to plan a wakeup.
+    assert_eq!(d.wait("scheduled at start", |e| e["ev"] == "scheduled" && e["next"] != 0)["next"], at);
 }

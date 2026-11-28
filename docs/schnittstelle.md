@@ -79,6 +79,10 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `connect` | `mode` `persistent`/`drain` | `connection`; bei `drain` nach `queue_empty` selbst trennen (siehe Verbindung) |
 | `disconnect` | | `connection {state:"offline"}`; hat inzwischen ein neuerer `connect` die Verbindung übernommen, bleibt sie bestehen (`data {generation_changed:true}`) |
 | `send` | `thread`, `body`, `mentions` `[{start, length, aci}]` (optional, siehe Erwähnungen), `quote` `{author, ts}` (optional), `attachments` `[path` oder `{path, voice_note}]` (`voice_note:true` = Sprachnachricht), `sticker` `{pack_id, sticker_id}` (optional, statt Text und Dateien; siehe Sticker), `local_id` | `message_new` sofort (Status `pending`), später `message_updated`; `result.data {message_id, ts}`; leert den Entwurf des Threads |
+| `schedule` | `thread`, `at` (ms, in der Zukunft), sonst wie `send` (`body`, `mentions`, `quote`, `attachments`; keine Sticker) | geplante Nachricht (siehe Geplante Nachrichten): `data {id}`, Ereignis `scheduled`; Fehler `invalid_time` (Zeit vorbei), `empty message`, `unknown group` |
+| `schedule_update` | `id`, `at` (optional), `body` + `mentions` (optional; ein neuer Text ersetzt die Erwähnungen) | `data {id}`, `scheduled`; Fehler `not_found`, `invalid_time` |
+| `schedule_delete` | `id` | löscht sie samt Dateikopien: `data {id}`, `scheduled`; Fehler `not_found` |
+| `schedule_send_now` | `id` | sendet sofort wie `send` (ohne den Entwurf zu leeren): `data {message_id, ts}`, `scheduled` |
 | `react` | `thread`, `target_author`, `target_ts`, `emoji`, `remove` | `message_updated`; `data {message_id}` |
 | `edit` | `thread`, `target_ts`, `body`, `mentions` (optional, wie bei `send`) | `message_updated` (nur eigene, Signal-Grenze 24 h, sonst `edit_window_expired`); `data {message_id}` |
 | `poll_create` | `thread`, `question`, `options` `[text]` (mindestens 2), `multiple` (bool) | Umfrage als eigene Nachricht: `message_new` (`pending`), `data {message_id, ts}` |
@@ -120,7 +124,8 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 `rate_limited`, `rejected`, `invalid_phone`, `no_identity`, `not_supported`, `edit_window_expired`,
 `no_registration_session`, `wrong_code`, `registration_lock`, `session_expired`, `poll_ended`, `unknown group: …`,
 `invalid group: …`, `invalid thread id: …`, `message not found`, `empty message`, `missing seconds`,
-`invalid seconds: …`, `provisioning_expired`, `linking_failed: …`, `cancelled`, `invalid_link`, `link_inactive`. Andere Fehler sind freier Text.
+`invalid seconds: …`, `provisioning_expired`, `linking_failed: …`, `cancelled`, `invalid_link`, `link_inactive`,
+`invalid_time`. Andere Fehler sind freier Text.
 Fehler von `sigmo_core_start` siehe Brücke.
 
 ## Demo-Modus
@@ -158,8 +163,9 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
   Einzelchat mit Bild und Nummer (Clara Wagner); drei Geräte. Dazu: Erwähnungen, fette und verdeckte Textstellen
   und eine Umfrage (mit Stimmen) in der Wandergruppe, eine eigene offene Umfrage im Balkon-Chat, eine Story, eine
   Antwort auf eine Story und ein Foto zur einmaligen Ansicht von Mia, eine Kontaktkarte von Jonas, ein Gruppenanruf
-  in „Familie“; ein installiertes Stickerpaket (Mias Sticker) und ein nicht installiertes (Bens Sticker in der
-  Wandergruppe, `sticker_pack_install` holt es).
+  in „Familie“, eine beendete Umfrage mit Stimmen in „Balkonkraftwerk Sammelbestellung“; ein installiertes
+  Stickerpaket (Mias Sticker) und ein nicht installiertes (Bens Sticker in der Wandergruppe, `sticker_pack_install`
+  holt es); eine geplante Nachricht an Lena (morgen 08:00 UTC).
 - Einladungslinks zu Gruppen, in denen das Demo-Konto nicht ist: Emma schickt den Link zu „Lauftreff Nord“
   (offen, Beitritt sofort), Finn den zu „Repair-Café Helfer“ (mit Freigabe; der Admin stimmt einer Anfrage etwa
   4 s später zu, die Antwort kommt bei Verbindung).
@@ -203,6 +209,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `error` | `scope` (`account`, `send`), `message` - `send` nur für endgültig gescheiterte Aktionen des Nutzers (Nachricht, Reaktion, Bearbeiten, Löschen, Timer), nicht für Quittungen und Sync-Nachrichten |
 | `options` | `read_receipts`, `typing_indicators`, `link_previews`, `auto_download_max_bytes` - nach `set_options` oder Sync vom Hauptgerät |
 | `captcha_required` | `scope` (`send`), `token`, `options` (z. B. `["recaptcha","pushChallenge"]`) - der Server nimmt erst nach einer Prüfung wieder Nachrichten an (siehe unten) |
+| `scheduled` | `thread` (dessen geplante Nachrichten sich änderten; leer beim Start), `next` (Zeit der frühesten geplanten Nachricht aller Chats, 0 = keine) - kommt beim Start, nach jeder Änderung und wenn eine fällig wurde (siehe Geplante Nachrichten) |
 
 ### Felder von `registration`
 
@@ -370,10 +377,12 @@ Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs 
 | `options` | | `{read_receipts, typing_indicators, link_previews, auto_download_max_bytes}` |
 | `sync_state` | | `{contacts, groups, blocked, config, queue}` je `{state, count?, error?, at}` (`state:"none"` = nie gelaufen), dazu `history:"unsupported"` |
 | `storage` | | `{db_bytes, attachments_bytes, avatars_bytes}` - Platzbedarf im Datenordner (beide Datenbanken samt WAL, Anhänge, Profilbilder) |
+| `paths` | | `{data, attachments}` - Datenordner und Anhangsordner; Dateien unter `attachments` löscht der Kern mit ihrer Nachricht (die Oberfläche legt Sprachaufnahmen unter `attachments/voice/` ab) |
 | `contacts` | `filter` (optional) | `[{aci, name, number, username, avatar, blocked, about, about_emoji}]`, nach `name` sortiert (`name` wie `thread.title`; Kontakte ohne Namen, Nummer und Benutzernamen fehlen; `about`/`about_emoji`: Info aus dem Profil, leer wenn unbekannt) |
 | `profile` | | `{given_name, family_name, about, avatar, number, username}` |
 | `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [{aci, name}], requesting [{aci, name}], invite_link, i_am_admin}` oder `null`; `requesting`: Beitrittsanfragen über den Einladungslink, die auf einen Admin warten |
 | `identity` | `aci` | `{safety_number, verified}` |
+| `scheduled` | `thread` (optional, ohne = alle) | `[{id, thread, at, body, mentions, quote, attachments: [{path, name, mime, voice_note}]}]`, früheste zuerst; `body`/`mentions` in der Form von `send` (sichtbarer Text mit "@Name"), `quote` `{author, ts}` oder `null` |
 
 `search`: findet `text` (vorn/hinten getrimmt) als Teilzeichenkette, ohne Rücksicht auf Groß-/Kleinschreibung
 (Unicode, also auch `Ä`/`ä`). Durchsucht werden der aktuelle Text (nach Bearbeitungen) sowie Bildunterschriften und
@@ -391,7 +400,8 @@ thread = {
   "last_ts": 0, "last_snippet": "…", "last_author": "…", "last_author_aci": "<aci>|''", "unread": 0,
   "muted_until": 0, "archived": false, "draft": "", "typing": [], "blocked": false,
   "left": false, "member_count": 0, "expire_timer": 0, "requested": false,
-  "last_mentions": [{"start": 0, "length": 1, "aci": "<aci>"}], "last_kind": "|sticker|view_once|poll|story|story_reply|contact"
+  "last_mentions": [{"start": 0, "length": 1, "aci": "<aci>"}], "last_kind": "|sticker|view_once|poll|story|story_reply|contact",
+  "last_status": "|pending|sent|delivered|read|failed"
 }
 message = {
   "id": 1, "thread": "c:…", "author": "<aci>", "author_name": "…", "outgoing": true,
@@ -422,6 +432,8 @@ message = {
   Einmal-Ansicht der MIME-Typ, sonst der Dateiname des ersten Anhangs oder sein MIME-Typ. Erwähnungen stehen wie im
   Text als U+FFFC, `last_mentions` sind ihre Bereiche im Ausschnitt; `last_kind` sagt, was die Nachricht außer Text
   ist (leer für Text und Dateien). Die Oberfläche setzt Namen ein und beschreibt Sticker, Umfragen usw.
+- `thread.last_status`: Zustellstatus dieser Nachricht, wenn sie eine eigene ist (sonst leer); ändert er sich
+  (gesendet, zugestellt, gelesen, fehlgeschlagen), kommt `thread_updated`.
 - `thread.last_author`: Anzeigename des Autors dieser Nachricht, leer bei eigenen Nachrichten; `last_author_aci` ist
   die ACI (bei eigenen Nachrichten die eigene).
 - `thread.title`: Chatname; für Kontakte Name aus dem Adressbuch des Hauptgeräts, sonst Profilname, Nummer,
@@ -453,7 +465,8 @@ in Erwähnungen nicht (der Index enthält U+FFFC).
 
 - Umfrage: eine Nachricht mit `poll` (die Frage ist auch `body`). Stimmen kommen als eigene Nachrichten; je Person
   zählt die Stimme mit dem höchsten Zähler (`voteCount`), bei Einfachauswahl höchstens eine Antwort. Nach dem
-  Ende (nur durch den Autor, Systemnachricht `poll_ended:<frage>`) zählen keine Stimmen mehr.
+  Ende (nur durch den Autor, Systemnachricht `poll_ended:<frage>`) zählen keine Stimmen mehr; die bis dahin
+  gezählten bleiben das Ergebnis (`poll.ended:true` mit Stimmen).
 - Einmal-Ansicht: `view_once {viewed, mime}`; die Datei wird wie sonst geladen, die Oberfläche zeigt sie nicht im
   Chat, sondern einmal auf Wunsch und meldet `view_once_open`; danach (oder nach dem Öffnen auf einem anderen
   eigenen Gerät) sind die Dateien gelöscht (`attachments:[]`, `viewed:true`). Eigene Einmal-Ansicht-Nachrichten
@@ -464,6 +477,20 @@ in Erwähnungen nicht (der Index enthält U+FFFC).
   kein Chat. Ist ein Einzelchat danach leer und ohne eigenen Zustand (Entwurf, stumm, archiviert, Timer, blockiert,
   gelöscht), verschwindet er mit `thread_removed` (auch beim Start für solche, die frühere Storys hinterließen). Antworten und Reaktionen auf Storys sind Nachrichten mit `story_reply`.
 - Kontaktkarte: `contacts` (Name, Organisation, Nummern, E-Mail).
+
+### Geplante Nachrichten
+
+Wie bei Signal ("Nachricht planen") nur auf diesem Gerät: Signal überträgt geplante Nachrichten nicht an die anderen
+Geräte des Kontos. `schedule` speichert die Felder von `send` mit der Zeit `at` in `sigmo.db` und kopiert die Anhänge
+(0600) nach `attachments/scheduled/<id>/` (die Originale dürfen danach verschwinden, z. B. eine temporäre Aufnahme).
+Bis zur Zeit ist sie keine Nachricht: kein `message_new`, nicht in `messages`, Chatliste und Suche, nur in der
+Abfrage `scheduled`. Zur Zeit wird sie zu einer gewöhnlichen eigenen Nachricht (`message_new`, `pending`,
+Zeitstempel = Sendezeit, Timer des Chats von dann) und geht über die Warteschlange: ohne Verbindung bleibt sie
+`pending` und geht mit der nächsten Verbindung. Der Kern gibt fällige Nachrichten frei, solange er läuft, und bei
+jedem `connect` (seine Zeitgeber stehen im Schlaf still); eine verpasste Zeit (Gerät aus) holt der Start nach. Damit
+das Telefon zur Zeit aufwacht, plant die Plattform mit `scheduled.next` ein Wecken (SyncScheduler, siehe
+Architektur). Kann eine fällige Nachricht nicht mehr gesendet werden (Gruppe weg, Datei fehlt), kommt
+`error {scope:"send"}`. Gelöschte Chats, `logout` und `schedule_delete` entfernen sie samt Kopien.
 
 ### Sticker
 

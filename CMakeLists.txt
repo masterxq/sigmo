@@ -26,7 +26,7 @@ include(FeatureSummary)
 
 option(BUILD_TESTING "Build tests" ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Quick Qml QuickControls2 DBus Network Svg Concurrent)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Quick Qml QuickControls2 DBus Network Svg Concurrent Multimedia)
 if(BUILD_TESTING)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
 endif()
@@ -40,7 +40,8 @@ if(COMMAND qt_policy)
     # Extra qmldir files for QML subdirectories (components/, pages/).
     qt_policy(SET QTP0004 NEW)
 endif()
-# Runtime-only QML modules (not linked): org.kde.prison for QR codes, QtMultimedia for voice messages.
+# Runtime-only QML modules (not linked): org.kde.prison for QR codes, QtMultimedia for playing voice messages
+# (recording links Qt6::Multimedia, see src/models).
 
 # Common interface every C++ part links against (CoreBackend, shared helpers).
 add_library(sigmo_common INTERFACE)

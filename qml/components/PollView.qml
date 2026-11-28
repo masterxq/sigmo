@@ -7,7 +7,8 @@ import org.sigmo.models
 import org.sigmo.ui
 
 // A poll inside a message bubble: question, options with their votes, our choice. Tapping an option votes (single
-// choice: tapping the chosen one again withdraws the vote); the author can end an open poll.
+// choice: tapping the chosen one again withdraws the vote); the author can end an open poll. Who voted for what
+// shows a list (also after the end: the final results).
 ColumnLayout {
     id: root
 
@@ -40,7 +41,7 @@ ColumnLayout {
 
     QQC2.Label {
         Layout.fillWidth: true
-        text: root.poll.ended ? i18nc("poll header", "📊 Poll · ended")
+        text: root.poll.ended ? i18nc("poll header", "📊 Poll · final results")
             : root.poll.multiple ? i18nc("poll header", "📊 Poll · choose one or more")
             : i18nc("poll header", "📊 Poll · choose one")
         font.pointSize: Style.smallPt
@@ -85,14 +86,16 @@ ColumnLayout {
                         color: root.textColor
                     }
                     QQC2.Label {
+                        visible: root.poll.ended && !!option.modelData.mine
+                        text: "✓"
+                        font.pointSize: Style.smallPt
+                        color: root.textColor
+                        Accessible.name: i18nc("poll option", "Your vote")
+                    }
+                    QQC2.Label {
                         text: option.modelData.votes || 0
                         font.pointSize: Style.smallPt
                         color: root.subtleColor
-                        QQC2.ToolTip.text: (option.modelData.voters || []).map(a => Sigmo.displayName(a)).join(", ")
-                        QQC2.ToolTip.visible: hoverArea.hovered && QQC2.ToolTip.text.length > 0
-                        HoverHandler {
-                            id: hoverArea
-                        }
                     }
                 }
                 Rectangle {
@@ -120,6 +123,20 @@ ColumnLayout {
             color: root.subtleColor
         }
         QQC2.Button {
+            visible: (root.poll.voters || 0) > 0
+            flat: true
+            focusPolicy: Qt.TabFocus
+            text: root.poll.ended ? i18nc("@action:button", "View results") : i18nc("@action:button", "View votes")
+            onClicked: votesDialog.open()
+            contentItem: QQC2.Label {
+                text: parent.text
+                font.weight: Font.DemiBold
+                color: root.textColor
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+        QQC2.Button {
             visible: root.outgoing && !root.poll.ended && root.canVote
             flat: true
             text: i18nc("@action:button", "End poll")
@@ -130,6 +147,71 @@ ColumnLayout {
                 color: root.textColor
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
+            }
+        }
+    }
+
+    // Who voted for what.
+    Kirigami.Dialog {
+        id: votesDialog
+        title: root.poll.ended ? i18nc("@title:dialog", "Poll results") : i18nc("@title:dialog", "Votes")
+        preferredWidth: Kirigami.Units.gridUnit * 20
+        padding: Kirigami.Units.largeSpacing
+        standardButtons: Kirigami.Dialog.Close
+
+        ColumnLayout {
+            spacing: Kirigami.Units.largeSpacing
+            QQC2.Label {
+                Layout.fillWidth: true
+                text: root.poll.question || ""
+                wrapMode: Text.Wrap
+                font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: root.options
+                delegate: ColumnLayout {
+                    id: result
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    RowLayout {
+                        Layout.fillWidth: true
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            text: result.modelData.text
+                            wrapMode: Text.Wrap
+                            font.weight: Font.DemiBold
+                        }
+                        QQC2.Label {
+                            text: i18np("%1 vote", "%1 votes", result.modelData.votes || 0)
+                            color: Kirigami.Theme.disabledTextColor
+                        }
+                    }
+                    Repeater {
+                        model: result.modelData.voters || []
+                        delegate: RowLayout {
+                            id: voter
+                            required property string modelData
+                            Layout.fillWidth: true
+                            spacing: Kirigami.Units.largeSpacing
+                            ThreadAvatar {
+                                Layout.preferredWidth: Math.round(Kirigami.Units.gridUnit * 1.6)
+                                Layout.preferredHeight: Layout.preferredWidth
+                                key: "c:" + voter.modelData
+                                path: Sigmo.contactAvatar(voter.modelData, "")
+                                name: Sigmo.displayName(voter.modelData)
+                            }
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                text: voter.modelData === Sigmo.aci ? i18nc("poll voter is the user", "You") : Sigmo.displayName(voter.modelData)
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                    Kirigami.Separator {
+                        Layout.fillWidth: true
+                    }
+                }
             }
         }
     }

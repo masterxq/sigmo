@@ -160,12 +160,24 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
 |---|---|---|
 | Konto | Hauptgerät (SMS, Anruf in derselben Sitzung nach SMS-Versuch, Captcha), Zweitgerät per QR-Code, Geräteliste, Abmelden; keine Signal-PIN (siehe unten) | presage Registration/Linking, eigener Ablauf für Sitzungswiederverwendung |
 | Profil | Name, Info, Bild setzen und ändern, Benutzername | presage `update_profile`, AccountManager |
-| Chats | Text mit Erwähnungen und Textstilen, Antworten (Zitat), Reaktionen, Bearbeiten, Löschen für mich/alle (auch durch Gruppenadmins), Umfragen (anlegen, abstimmen, beenden), Einmal-Ansicht (einmal öffnen), Storys als Eintrag im Chat (24 h, nur lesen), Kontaktkarten, Hinweise für Zahlungen, Geschenke, angeheftete Nachrichten, Gruppenanrufe und neuere Protokollversionen, Lesebestätigungen, Tippanzeige, verschwindende Nachrichten, Entwürfe, Suche, Stummschalten, Archiv; Stummschalten, Archiv, Blockieren und Löschen für mich mit den eigenen Geräten abgeglichen | DataMessage, EditMessage, ReceiptMessage, TypingMessage, Storage Service, SyncMessage (DeleteForMe, MessageRequestResponse) |
-| Anhänge | Bilder, Dateien, Sprachnachrichten, Sticker anzeigen und aus installierten Paketen senden, Pakete installieren | AttachmentPointer, CDN |
+| Chats | Text mit Erwähnungen und Textstilen, Antworten (Zitat), Reaktionen, Bearbeiten, Löschen für mich/alle (auch durch Gruppenadmins), Umfragen (anlegen, abstimmen, beenden), Einmal-Ansicht (einmal öffnen), Storys als Eintrag im Chat (24 h, nur lesen), Kontaktkarten, Hinweise für Zahlungen, Geschenke, angeheftete Nachrichten, Gruppenanrufe und neuere Protokollversionen, Lesebestätigungen, Tippanzeige, verschwindende Nachrichten, Entwürfe, geplante Nachrichten (nur auf diesem Gerät, Versand auch aus dem Schlaf), Suche, Stummschalten, Archiv; Stummschalten, Archiv, Blockieren und Löschen für mich mit den eigenen Geräten abgeglichen | DataMessage, EditMessage, ReceiptMessage, TypingMessage, Storage Service, SyncMessage (DeleteForMe, MessageRequestResponse) |
+| Anhänge | Bilder, Dateien, Sprachnachrichten (abspielen, aufnehmen), Sticker anzeigen und aus installierten Paketen senden, Pakete installieren | AttachmentPointer, CDN |
 | Gruppen | Erstellen, Namen/Bild/Beschreibung ändern, Mitglieder einladen/entfernen, Rollen, Verlassen, aus dem Verlauf löschen; per Einladungslink beitreten oder anfragen (Links aus Nachrichten, Browser, `sgnl://`), Anfragen als Admin beantworten; Einladungslink anzeigen und kopieren (verwalten noch nicht) | libsignal-service GroupsManager (presage hat dafür keine API) |
 | Kontakte | neue Chats per Nummer (CDSI) oder Benutzername, optional Telefonbuch (KPeople) | presage `discover_contacts_by_phone_number`, `lookup_username` |
 | Sicherheit | Sicherheitsnummer prüfen, Identitätswechsel anzeigen, Blockieren | libsignal IdentityKeyStore |
 | Anrufe | Platzhalter: Knöpfe und Anrufliste vorhanden, eingehende Anrufe als Hinweis | später RingRTC |
+
+## Sprachnachrichten aufnehmen
+
+Wie bei Signal steht im Eingabefeld ohne Text und Anhang ein Mikrofon an der Stelle des Sendeknopfs: halten nimmt
+auf, loslassen sendet, nach links wischen verwirft, nach oben wischen nimmt ohne Halten weiter auf; antippen (oder
+Leertaste) nimmt ebenfalls ohne Halten auf, die Leiste bietet dann Löschen und Senden. Unter 1 s wird nichts gesendet.
+`VoiceRecorder` (`src/models`) nimmt über Qt Multimedia (FFmpeg-Backend, Mikrofon über PipeWire/PulseAudio) auf und
+kodiert wie Signal-Android (`AudioCodec.java`): AAC-LC im ADTS-Strom, 44,1 kHz, mono, MIME `audio/aac`; 48 kbit/s
+statt Signals 32 kbit/s, weil der AAC-Encoder von FFmpeg schwächer ist als der des Telefons. Signal-Desktop nimmt MP3
+auf, spielt aber AAC wie alle Clients. Die Datei liegt unter `attachments/voice/` im Datenordner (0600, Ordner aus der
+Abfrage `paths`), der Kern sendet sie mit `voice_note:true` und löscht sie mit der Nachricht. Ohne Mikrofon (Tests)
+liefert `SIGMO_VOICE_SOURCE=tone` einen erzeugten Ton durch denselben Encoder, ohne Audiogeräte anzufassen.
 
 ## Signal-PIN und Registrierungssperre
 
@@ -198,6 +210,7 @@ Signale greift ein eigener, seltener Takt.
 | vor dem Schlaf (logind `PrepareForSleep(true)`) | ausstehende Sendungen kurz abschließen (Delay-Inhibitor, höchstens 2 s), Verbindung schließen |
 | nach dem Aufwachen (`PrepareForSleep(false)`) | sofort verbinden, Warteschlange bis `QueueEmpty` abholen, ausstehende Nachrichten senden |
 | geplantes Wecken (PowerDevil `scheduleWakeup`) | Block-Inhibitor nehmen, abrufen bis `QueueEmpty` (höchstens 45 s), Benachrichtigungen zeigen, Inhibitor lösen, nächstes Wecken planen |
+| geplante Nachricht fällig | Wecken zur Zeit der frühesten geplanten Nachricht (Ereignis `scheduled` des Kerns), auch wenn sie vor dem nächsten Takt liegt oder der Takt aus ist; der Kern sendet sie beim `connect` des Abrufs |
 | Fehler beim Verbinden | Backoff mit Zufallsanteil 5 s bis 15 min; bei Netzänderung sofort neu |
 | keine Plattformsignale | Netz: Prüfung alle 10 min (steigend bis 30 min); Schlaf: Sprung der Uhr erkennen (Monotonic gegen Boottime) |
 
@@ -225,6 +238,15 @@ Quellen der Signale:
 - Ungelesen-Anzeige: StatusNotifierItem (Status `NeedsAttention` bei Ungelesenem, sonst `Passive`) und Launcher-Badge
   (`com.canonical.Unity.LauncherEntry`, Zähler).
 - Adressbuch: optional über KPeople (plasma-phonebook), nur lesend, nur nach Zustimmung in den Einstellungen.
+- Touch-Bedienung: Qt Quick lässt nach einem Tipp das Element unter dem Finger `hovered`; Tooltips (`ToolTip.visible:
+  hovered`), Hover-Tönungen und Kirigamis Hinweise (laufen nicht ab, solange "hovered") blieben stehen. `TouchHover`
+  (src/models, installiert von `SigmoModels::initialize`) schickt dem Fenster nach jedem Touch-Ende ein `Leave`, wie
+  beim Verlassen mit der Maus; mit Maus/Touchpad bleibt Hover unverändert. Knöpfe des Nachrichtenfelds nehmen den Fokus
+  nur per Tastatur (`Qt.TabFocus`), damit ein Tipp die Bildschirmtastatur nicht schließt (Senden mit einem Tipp, die
+  Tastatur bleibt offen); vor dem Senden übernimmt `Qt.inputMethod.commit()` das angefangene Wort der Tastatur.
+  Kurze Bestätigungen ("Kopiert") zeigt `Main.showConfirmation` zwei Sekunden über dem Nachrichtenfeld, nicht als
+  Kirigami-Hinweis am unteren Rand. Nachstellen am PC: Tests in `tests/ui/tst_touch.cpp` mit
+  `QT_QUICK_CONTROLS_MOBILE=1` und Touch-Ereignissen.
 
 ## Plattformlücken (Stand 26.11.2026, für das OS-Projekt)
 

@@ -49,6 +49,8 @@ pub struct ReceiveTask {
 pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let drain = cmd["mode"].as_str() == Some("drain");
     let net = core.net()?;
+    // Scheduled messages that came due while the system slept go out with this connection.
+    crate::scheduled::release_due(core);
     if core.receiving.borrow().is_some() {
         core.receive_drain.set(drain);
         if drain && core.online.get() {
@@ -349,7 +351,7 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
             let ts: Vec<i64> = rm.timestamp.iter().map(|t| *t as i64).collect();
             let changed = core.db.borrow().apply_receipt(&sender, &ts, status, ts_server)?;
             for id in changed {
-                core.emit_message(id, false);
+                core.emit_status(id);
             }
         }
         ContentBody::TypingMessage(tm) => {

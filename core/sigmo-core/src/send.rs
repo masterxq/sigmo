@@ -168,13 +168,32 @@ fn body_ranges(ranges: &Value) -> Vec<BodyRange> {
 
 pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     core.require_registered()?;
-    let (thread, tref) = thread_arg(cmd)?;
-    let (body, ranges) = mentions_to_wire(s(cmd, "body"), &cmd["mentions"])?;
-    let mut files = outgoing_files(&cmd["attachments"]);
     let sticker = match cmd["sticker"].is_object() {
         true => Some(crate::stickers::outgoing(core, &cmd["sticker"]).await?),
         false => None,
     };
+    queue_message(core, cmd, sticker, true)
+}
+
+/// Checks the fields of `send` (thread, body, mentions, attachments) without sending anything. Returns the thread.
+pub(crate) fn check_message(core: &Core, cmd: &Value) -> Result<String> {
+    let (thread, tref) = thread_arg(cmd)?;
+    let (body, _) = mentions_to_wire(s(cmd, "body"), &cmd["mentions"])?;
+    if body.trim().is_empty() && outgoing_files(&cmd["attachments"]).is_empty() {
+        bail!("empty message");
+    }
+    if matches!(tref, ThreadRef::Group(_)) && !core.db.borrow().thread_exists(&thread)? {
+        bail!("unknown group");
+    }
+    Ok(thread)
+}
+
+/// A message of `send` (fields as there, the sticker resolved) into the timeline and the queue. `end_draft`: the
+/// user sent it from the input field, which ends the draft (a scheduled message going out does not).
+pub(crate) fn queue_message(core: &Rc<Core>, cmd: &Value, sticker: Option<crate::stickers::Outgoing>, end_draft: bool) -> Result<Value> {
+    let (thread, tref) = thread_arg(cmd)?;
+    let (body, ranges) = mentions_to_wire(s(cmd, "body"), &cmd["mentions"])?;
+    let mut files = outgoing_files(&cmd["attachments"]);
     if let Some(st) = &sticker {
         // A sticker is a message of its own: its picture travels as the sticker's attachment.
         files = vec![OutgoingFile { path: st.file.clone(), voice_note: false }];
@@ -234,8 +253,10 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
             ..Default::default()
         })?
         .ok_or_else(|| anyhow!("duplicate timestamp"))?;
-        // Sending ends the draft, as in other Signal clients.
-        db.set_thread_field(&thread, ThreadField::Draft, String::new().into())?;
+        if end_draft {
+            // Sending ends the draft, as in other Signal clients.
+            db.set_thread_field(&thread, ThreadField::Draft, String::new().into())?;
+        }
         id
     };
     let payload = json!({
@@ -757,7 +778,7 @@ fn carries_message(item: &OutboxItem) -> bool {
 
 fn mark_status(core: &Core, id: i64, status: &str) {
     let _ = core.db.borrow().set_status(id, status);
-    core.emit_message(id, false);
+    core.emit_status(id);
 }
 
 #[derive(Debug, PartialEq)]

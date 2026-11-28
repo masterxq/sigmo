@@ -5,10 +5,13 @@
 #include "GroupMemberModel.h"
 #include "MessageModel.h"
 #include "MessageSearchModel.h"
+#include "NavigationTiming.h"
 #include "PhoneBookImageProvider.h"
 #include "PhoneBookModel.h"
 #include "SigmoApi.h"
 #include "ThreadListModel.h"
+#include "TouchHover.h"
+#include "VoiceRecorder.h"
 
 #include <QQmlEngine>
 
@@ -34,6 +37,9 @@ SigmoApi *initialize(CoreBackend *core, ContactDirectory *contacts)
         qmlRegisterType<ContactModel>(uri, 1, 0, "ContactModel");
         qmlRegisterType<GroupMemberModel>(uri, 1, 0, "GroupMemberModel");
         qmlRegisterType<PhoneBookModel>(uri, 1, 0, "PhoneBookModel");
+        qmlRegisterType<NavigationTiming>(uri, 1, 0, "NavigationTiming");
+        qmlRegisterType<VoiceRecorder>(uri, 1, 0, "VoiceRecorder");
+        TouchHover::install();
     }
     return instance;
 }

@@ -27,6 +27,8 @@ qt_add_qml_module(sigmo_qml
         components/PendingCommand.qml
         components/PollDialog.qml
         components/PollView.qml
+        components/ScheduleDialog.qml
+        components/ScheduledBar.qml
         components/SettingComboBox.qml
         components/SettingSwitch.qml
         components/StatusTicks.qml
@@ -37,6 +39,7 @@ qt_add_qml_module(sigmo_qml
         components/ThreadDelegate.qml
         components/TypingDots.qml
         components/UnreadBadge.qml
+        components/VoiceRecordButton.qml
         js/Emoji.js
         pages/ChatDetailsPage.qml
         pages/ChatListPage.qml

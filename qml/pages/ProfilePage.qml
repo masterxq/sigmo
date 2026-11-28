@@ -23,7 +23,7 @@ FormCard.FormCardPage {
 
     PendingCommand {
         id: saveCommand
-        onSucceeded: applicationWindow().showPassiveNotification(i18n("Profile saved"))
+        onSucceeded: applicationWindow().showConfirmation(i18n("Profile saved"))
     }
     PendingCommand {
         id: pictureCommand

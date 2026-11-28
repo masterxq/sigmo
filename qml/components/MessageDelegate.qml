@@ -711,7 +711,7 @@ Item {
                                             TapHandler {
                                                 onLongPressed: {
                                                     Sigmo.copyToClipboard(parent.modelData);
-                                                    applicationWindow().showPassiveNotification(i18n("Copied"));
+                                                    applicationWindow().showConfirmation(i18n("Copied"));
                                                 }
                                             }
                                         }

@@ -33,6 +33,7 @@ public:
         TypingRole,
         BlockedRole,
         LeftRole,
+        LastStatusRole,
     };
     Q_ENUM(Roles)
 

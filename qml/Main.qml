@@ -63,6 +63,7 @@ Kirigami.ApplicationWindow {
             if (root.twoColumns || !root.chatPage)
                 return;
             if (root.pageStack.currentIndex === 0) {
+                navTiming.begin("back to list");
                 Sigmo.activeThread = "";
                 closeAfterBack.restart();
             } else {
@@ -75,6 +76,12 @@ Kirigami.ApplicationWindow {
         id: closeAfterBack
         interval: Kirigami.Units.longDuration * 2
         onTriggered: if (!root.twoColumns && root.chatPage && root.pageStack.currentIndex === 0) root.closeThread()
+    }
+
+    // Time from a navigation step to its first frame on screen, logged with sigmo.perf at level debug.
+    NavigationTiming {
+        id: navTiming
+        window: root
     }
 
     onActiveChanged: Sigmo.windowActive = active && visible
@@ -271,16 +278,21 @@ Kirigami.ApplicationWindow {
     function openThread(thread) {
         if (!Sigmo.registered || !thread)
             return;
+        navTiming.begin(pageStack.depth < 2 || pageStack.get(1) !== chatPage ? "open chat" : "switch chat");
         pageStack.layers.clear();
         Sigmo.activeThread = thread;
         if (pageStack.depth < 2 || pageStack.get(1) !== chatPage) {
             while (pageStack.depth > 1)
                 pageStack.pop();
-            chatPage = pushPage("pages/ChatPage.qml", { threadId: thread });
+            chatPage = createPage("pages/ChatPage.qml", { threadId: thread });
+            navTiming.step("created");
+            if (chatPage)
+                pageStack.push(chatPage);
         } else {
             chatPage.threadId = thread;
             pageStack.currentIndex = 1;
         }
+        navTiming.step("shown");
         const autoCollapse = Sigmo.settings && Sigmo.settings.autoCollapseWindow !== undefined ? Sigmo.settings.autoCollapseWindow : true;
         if (twoColumns && listMode === "full" && autoCollapse)
             listMode = uiSettings.collapseTo;
@@ -353,7 +365,9 @@ Kirigami.ApplicationWindow {
 
     // Full-window pages (settings, profile, new chat, ...).
     function openLayer(file, props) {
+        navTiming.begin("open " + file.replace(/^.*\//, "").replace(/\.qml$/, ""));
         const page = createPage(file, props);
+        navTiming.step("created");
         if (!page)
             return null;
         ownedLayers = ownedLayers.concat([page]);
@@ -373,6 +387,26 @@ Kirigami.ApplicationWindow {
         uiSettings.recentEmojis = list.slice(0, 24);
     }
 
+    // Brief confirmation of what the user just did ("Copied"): two seconds, above the message field of a shown chat.
+    // Kirigami's passive notifications (errors, hints) sit at the bottom of the window, over that field, for seconds.
+    function showConfirmation(text) {
+        const chatShown = chatPage && chatPage.footer && pageStack.layers.depth <= 1
+            && (twoColumns || pageStack.currentItem === chatPage);
+        const overlay = confirmation.parent;
+        const bottom = chatShown ? chatPage.footer.mapToItem(overlay, 0, 0).y : overlay.height;
+        confirmation.text = text;
+        confirmation.y = Math.round(bottom - confirmation.implicitHeight - Kirigami.Units.gridUnit);
+        confirmation.open();
+    }
+    QQC2.ToolTip {
+        id: confirmation
+        objectName: "confirmation"
+        parent: QQC2.Overlay.overlay
+        delay: 0
+        timeout: 2000
+        x: Math.round((parent.width - width) / 2)
+    }
+
     // ---- Preview hooks for the screenshot tool (tests/ui), which sets previewHooks on a window over MockCore. Off
     // in the app: some states run real commands (registration, linking).
     property bool previewHooks: false
@@ -382,6 +416,7 @@ Kirigami.ApplicationWindow {
         if (chatPage)
             chatPage.closePopups();
         captchaDialog.close();
+        confirmation.close();
         // Hints of an earlier state (an incoming call, say) would show in the next ones.
         for (let i = 0; i < 10; ++i)
             hidePassiveNotification();
@@ -393,7 +428,7 @@ Kirigami.ApplicationWindow {
                 chatListPage.showArchive = state === "archive";
                 chatListPage.previewSearch(state === "listsearch" ? arg : "");
             }
-            if (pageStack.depth > 1 && state !== "chat" && state !== "menu" && state !== "details" && state !== "person" && state !== "incoming-call" && state !== "reactions" && state !== "search")
+            if (pageStack.depth > 1 && state !== "chat" && state !== "menu" && state !== "details" && state !== "person" && state !== "incoming-call" && state !== "reactions" && state !== "search" && state !== "copied")
                 closeThread();
         }
         switch (state) {
@@ -454,9 +489,13 @@ Kirigami.ApplicationWindow {
             openGroupLink(link[0]);
             return true;
         }
-        case "newgroup":
-            openLayer("pages/NewGroupPage.qml");
+        case "newgroup": {
+            // arg (optional): a chat with a person, picked as member
+            const page = openLayer("pages/NewGroupPage.qml");
+            if (page && arg.startsWith("c:"))
+                page.previewSelect(arg.substring(2));
             return true;
+        }
         case "devices":
             openLayer("pages/LinkedDevicesPage.qml");
             return true;
@@ -470,11 +509,18 @@ Kirigami.ApplicationWindow {
         case "mention":
         case "stickers":
         case "poll":
+        case "schedule":
+        case "scheduled":
+        case "voice":
             openThread(arg);
             return chatPage ? chatPage.previewComposer(state) : false;
         case "search":
             openThread(arg);
             return chatPage ? chatPage.previewSearch("Treffpunkt") : false;
+        case "copied":
+            openThread(arg);
+            showConfirmation(i18n("Copied"));
+            return true;
         case "captcha":
             openCaptchaDialog();
             return true;
