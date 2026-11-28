@@ -65,6 +65,15 @@ Kirigami.Dialog {
         minute.value = start.getMinutes() - start.getMinutes() % 5;
     }
 
+    // The arrows of the time are tapped several times in a row: finger-sized, not Breeze's desktop size.
+    component TimeSpinBox: QQC2.SpinBox {
+        implicitHeight: Style.touchTarget
+        up.indicator.implicitWidth: Style.touchTarget
+        down.indicator.implicitWidth: Style.touchTarget
+        wrap: true
+        textFromValue: v => String(v).padStart(2, "0")
+    }
+
     customFooterActions: [
         Kirigami.Action {
             text: i18nc("@action:button", "Schedule")
@@ -120,25 +129,23 @@ Kirigami.Dialog {
         }
         RowLayout {
             Layout.fillWidth: true
-            QQC2.SpinBox {
+            TimeSpinBox {
                 id: hour
+                objectName: "scheduleHour"
                 Accessible.name: i18nc("@label:spinbox", "Hour")
                 from: 0
                 to: 23
-                wrap: true
-                textFromValue: v => String(v).padStart(2, "0")
             }
             QQC2.Label {
                 text: ":"
             }
-            QQC2.SpinBox {
+            TimeSpinBox {
                 id: minute
+                objectName: "scheduleMinute"
                 Accessible.name: i18nc("@label:spinbox", "Minute")
                 from: 0
                 to: 55
                 stepSize: 5
-                wrap: true
-                textFromValue: v => String(v).padStart(2, "0")
             }
         }
         QQC2.Label {

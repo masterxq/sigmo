@@ -490,6 +490,39 @@ private Q_SLOTS:
         QTest::qWait(300);
     }
 
+    // Long press on send opens "send later"; lifting the finger (outside the dialog) does not close it again, the
+    // suggestions and the time buttons are finger-sized.
+    void longPressSendSchedules()
+    {
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, session->threadByTitle(QStringLiteral("Mia"))));
+        QTest::qWait(800);
+        auto *chat = window->property("chatPage").value<QObject *>();
+        QVERIFY(chat);
+        auto *field = chat->findChild<QQuickItem *>(QStringLiteral("composerField"));
+        auto *send = chat->findChild<QQuickItem *>(QStringLiteral("sendButton"));
+        auto *dialog = chat->findChild<QObject *>(QStringLiteral("scheduleDialog"));
+        QVERIFY(field && send && dialog);
+        tap(field);
+        for (const char c : {'L', 'a'})
+            QTest::keyClick(window, c);
+        longPress(send);
+        QVERIFY2(dialog->property("opened").toBool(), "the dialog stays open after the long press");
+        QCOMPARE(field->property("text").toString(), QStringLiteral("La"));
+        for (const char *name : {"scheduleHour", "scheduleMinute"}) {
+            auto *spin = dialog->findChild<QQuickItem *>(QString::fromLatin1(name));
+            QVERIFY(spin);
+            for (const char *button : {"up", "down"}) {
+                auto *indicator = spin->property(button).value<QObject *>()->property("indicator").value<QQuickItem *>();
+                QVERIFY(indicator);
+                QVERIFY2(indicator->width() >= 40 && indicator->height() >= 40,
+                         qPrintable(QStringLiteral("%1 %2: %3x%4").arg(QLatin1String(name), QLatin1String(button)).arg(indicator->width()).arg(indicator->height())));
+            }
+        }
+        QMetaObject::invokeMethod(dialog, "close");
+        QTest::qWait(300);
+        field->setProperty("text", QString());
+    }
+
     // "Copied" and the like: gone soon, and not over the message field.
     void confirmationAboveComposer()
     {

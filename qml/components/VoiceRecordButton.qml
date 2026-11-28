@@ -161,8 +161,14 @@ RowLayout {
             property point origin
             property double pressedAt: 0
 
+            // The finger in window coordinates: recording hides the text field, on a phone the keyboard closes and
+            // the button moves under the resting finger, which must not count as sliding.
+            function scenePoint(mouse) {
+                return mapToItem(null, mouse.x, mouse.y);
+            }
+
             onPressed: mouse => {
-                origin = Qt.point(mouse.x, mouse.y);
+                origin = scenePoint(mouse);
                 pressedAt = Date.now();
                 recorder.start();
                 holding = recorder.active;
@@ -170,8 +176,9 @@ RowLayout {
             onPositionChanged: mouse => {
                 if (!holding)
                     return;
-                const dx = mouse.x - origin.x;
-                const dy = mouse.y - origin.y;
+                const p = scenePoint(mouse);
+                const dx = p.x - origin.x;
+                const dy = p.y - origin.y;
                 root.slide = Math.min(0, dx);
                 if (dx < -root.cancelDistance) {
                     holding = false;

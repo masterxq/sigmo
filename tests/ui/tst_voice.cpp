@@ -201,6 +201,28 @@ private Q_SLOTS:
         QCOMPARE(messages().size(), before);
         QCOMPARE(recordings(), files);
     }
+
+    // On the phone the keyboard closes when recording hides the text field: the window grows and the button moves
+    // away under the resting finger. That is no slide (no lock, no cancel); releasing sends.
+    void holdSurvivesLayoutShift()
+    {
+        const int before = messages().size();
+        window->resize(415, 520);
+        QTest::qWait(300);
+        const QPoint pt = centerOf(item("voiceButton"));
+        QTest::touchEvent(window, touch).press(0, pt, window);
+        QTRY_VERIFY(item("voiceDuration")->isVisible());
+        window->resize(415, 920);
+        QTest::qWait(300);
+        QVERIFY(centerOf(item("voiceButton")).y() > pt.y() + 100);
+        QTest::touchEvent(window, touch).move(0, pt + QPoint(1, 0), window);
+        QTest::qWait(1200);
+        QVERIFY(item("voiceDuration")->isVisible());
+        QVERIFY(!item("voiceSendButton")->isVisible());
+        QTest::touchEvent(window, touch).release(0, pt + QPoint(1, 0), window);
+        QTRY_COMPARE(messages().size(), before + 1);
+        QTRY_VERIFY(item("voiceButton")->isVisible());
+    }
 };
 
 QTEST_MAIN(TestVoice)
