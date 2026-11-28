@@ -1205,7 +1205,7 @@ impl<S: Store> Manager<S, Registered> {
 
         ensure_data_message_timestamp(&mut content_body, timestamp);
 
-        sender
+        let sent = sender
             .send_message(
                 &recipient,
                 unidentified_access.as_ref(),
@@ -1214,7 +1214,9 @@ impl<S: Store> Manager<S, Registered> {
                 include_pni_signature,
                 online_only,
             )
-            .await?;
+            .await;
+        log_send_result(timestamp, &sent);
+        sent?;
 
         // save the message
         let content = Content {
@@ -1359,6 +1361,13 @@ impl<S: Store> Manager<S, Registered> {
         self.restore_thread_timer(&thread, &mut content_body).await;
         self.fetch_link_previews(&mut content_body).await;
         ensure_data_message_timestamp(&mut content_body, timestamp);
+        // Sigmo: like the official clients, a group message carries the sender's profile key (members learn or
+        // refresh it from every message, as in a 1:1 chat).
+        if let ContentBody::DataMessage(message) = &mut content_body {
+            message
+                .profile_key
+                .get_or_insert(self.state.data.profile_key().get_bytes().to_vec());
+        }
 
         let mut sender = self.new_message_sender().await?;
 
@@ -1396,6 +1405,9 @@ impl<S: Store> Manager<S, Registered> {
         let results = sender
             .send_message_to_group(recipients, content_body.clone(), timestamp, online_only)
             .await;
+        for result in &results {
+            log_send_result(timestamp, result);
+        }
 
         // TODO: Handle the NotFound error in the future by removing all sessions to this UUID and marking it as unregistered, not sending any messages to this contact anymore.
         results
@@ -1913,6 +1925,24 @@ impl<S: Store> Manager<S, Registered> {
             )
             .await?;
         Ok(())
+    }
+}
+
+/// Sigmo: logs which devices of a recipient a message went to and whether sealed sender was used, so missing
+/// deliveries can be traced to a device. No content is logged; the service id is pseudonymized by the client's log.
+fn log_send_result(timestamp: u64, result: &libsignal_service::sender::SendMessageResult) {
+    match result {
+        Ok(sent) => {
+            let devices: Vec<String> = sent.devices.iter().map(|d| d.to_string()).collect();
+            info!(
+                recipient = %sent.recipient.service_id_string(),
+                devices = %devices.join(","),
+                unidentified = sent.unidentified,
+                timestamp,
+                "sent to recipient"
+            );
+        }
+        Err(error) => info!(%error, timestamp, "sending to recipient failed"),
     }
 }
 

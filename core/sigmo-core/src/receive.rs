@@ -235,12 +235,39 @@ fn thread_of(core: &Core, content: &Content) -> Option<String> {
     }
 }
 
+/// Short description of a content for the log: its kind and, for receipts, the type and the timestamps they
+/// acknowledge (no content).
+fn content_kind(body: &ContentBody) -> String {
+    match body {
+        ContentBody::NullMessage(_) => "null".into(),
+        ContentBody::DataMessage(dm) => {
+            let group = if dm.group_v2.is_some() { " group" } else { "" };
+            format!("data{group} ts={}", dm.timestamp.unwrap_or_default())
+        }
+        ContentBody::SynchronizeMessage(_) => "sync".into(),
+        ContentBody::CallMessage(_) => "call".into(),
+        ContentBody::ReceiptMessage(rm) => format!("receipt {:?} ts={:?}", rm.r#type(), rm.timestamp),
+        ContentBody::TypingMessage(_) => "typing".into(),
+        ContentBody::DecryptionErrorMessage(dem) => format!("retry request ts={}", dem.timestamp.unwrap_or_default()),
+        ContentBody::StoryMessage(_) => "story".into(),
+        ContentBody::EditMessage(_) => "edit".into(),
+    }
+}
+
 /// Maps one decrypted content to timeline changes and events.
 pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
     let meta = &content.metadata;
     let sender = uuid_of(&meta.sender);
     let self_aci = core.db.borrow().self_aci().to_owned();
     let ts_server = meta.server_timestamp.timestamp_millis();
+    debug!(
+        sender = %sender,
+        device = %meta.sender_device,
+        sealed = meta.unidentified_sender,
+        kind = %content_kind(&content.body),
+        ts = meta.client_timestamp.timestamp_millis(),
+        "incoming"
+    );
     match &content.body {
         ContentBody::DataMessage(dm) => {
             let Some(thread) = thread_of(core, content) else { return Ok(()) };
@@ -396,7 +423,16 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
             let ts = meta.client_timestamp.timestamp_millis();
             story(core, &thread, &sender, sm, false, ts, ts_server)?;
         }
-        ContentBody::DecryptionErrorMessage(_) => trace!("decryption error message not handled"),
+        ContentBody::DecryptionErrorMessage(dem) => {
+            // A device of the sender could not decrypt a message from us and asks for it again. Resending is not
+            // implemented, so that device misses the message.
+            warn!(
+                sender = %sender,
+                device = %meta.sender_device,
+                failed_ts = dem.timestamp.unwrap_or_default(),
+                "retry request from a device not handled"
+            );
+        }
     }
     Ok(())
 }
@@ -988,4 +1024,20 @@ fn notify(core: &Core, thread: &str, id: i64, author: &str, msg: &NewMessage) {
             "avatar": t["avatar"],
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use presage::libsignal_service::proto::{DecryptionErrorMessage, ReceiptMessage};
+
+    #[test]
+    fn content_kind_names_receipts_and_retry_requests() {
+        let receipt = ReceiptMessage { r#type: Some(receipt_message::Type::Delivery as i32), timestamp: vec![5, 7] };
+        assert_eq!(content_kind(&ContentBody::ReceiptMessage(receipt)), "receipt Delivery ts=[5, 7]");
+        let retry = DecryptionErrorMessage { timestamp: Some(9), ..Default::default() };
+        assert_eq!(content_kind(&ContentBody::DecryptionErrorMessage(retry)), "retry request ts=9");
+        let data = DataMessage { timestamp: Some(3), ..Default::default() };
+        assert_eq!(content_kind(&ContentBody::DataMessage(data)), "data ts=3");
+    }
 }
