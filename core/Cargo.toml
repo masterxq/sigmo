@@ -24,6 +24,15 @@ serde_json = "1"
 tokio = { version = "1.48", features = ["rt", "sync", "time", "macros"] }
 tracing = "0.1"
 
+# Full DWARF for every dependency costs many gigabytes per target directory and is not needed for tests:
+# backtraces keep file and line for our own crates. Incremental artifacts are skipped, sccache cannot cache them anyway.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
 # unoptimized ML-KEM can stack-overflow when decrypting PQXDH prekey messages
 [profile.dev.package.libcrux-ml-kem]
 opt-level = 3
