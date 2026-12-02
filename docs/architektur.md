@@ -162,7 +162,12 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
   Datensätze auf Protobuf-Ebene (unbekannte Felder und Datensätze bleiben Byte für Byte erhalten; prost würde sie
   verwerfen, daher eigene Entschlüsselung in `storage/crypto.rs` nach dem Schema von libsignal-service) und
   behandelt gleichzeitiges Schreiben anderer Geräte über die Version (409: lesen, neu schreiben). Neue Datensätze
-  legt Sigmo nicht an (das Hauptgerät tut es; doppelte Einträge wären die Folge).
+  legt Sigmo nicht an (das Hauptgerät tut es; doppelte Einträge wären die Folge). Lücke: Ist Sigmo selbst das
+  Hauptgerät, legt deshalb niemand Einträge an; Chat-Zustand, Gruppen und Profilschlüssel erreichen gekoppelte
+  Geräte dann nicht über den Storage Service.
+- Als Hauptgerät beantwortet Sigmo die Sync-Anfragen gekoppelter Geräte selbst (Kontakte aus `contacts`,
+  Blockliste, Einstellungen); die Schlüssel (Account Entropy Pool) beantwortet presage. Neue Geräte koppelt das
+  Hauptgerät mit `link_device` (Adresse aus dem QR-Code).
 - Ein neu gekoppeltes Gerät benachrichtigt erst, wenn der Storage Service gelesen ist, damit stumme Chats von
   Anfang an still sind.
 - Der Demo-Dienst hat einen eigenen Storage Service mit denselben Regeln (Version, Konsistenz von Manifest und
@@ -172,7 +177,7 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
 
 | Bereich | Inhalt | Grundlage |
 |---|---|---|
-| Konto | Hauptgerät (SMS, Anruf in derselben Sitzung nach SMS-Versuch, Captcha), Zweitgerät per QR-Code, Geräteliste, Abmelden; keine Signal-PIN (siehe unten) | presage Registration/Linking, eigener Ablauf für Sitzungswiederverwendung |
+| Konto | Hauptgerät (SMS oder Anruf wählbar, Anruf erst nach einem SMS-Versuch der Sitzung, Festnetz: SMS abgelehnt, sofort Anruf; Captcha), Zweitgerät per QR-Code, als Hauptgerät Geräte koppeln (`link_device`, noch ohne Oberfläche), Geräteliste, Abmelden; keine Signal-PIN (siehe unten) | presage Registration/Linking, eigener Ablauf für Sitzungswiederverwendung |
 | Profil | Name, Info, Bild setzen und ändern, Benutzername | presage `update_profile`, AccountManager |
 | Chats | Text mit Erwähnungen und Textstilen, Antworten (Zitat), Reaktionen, Bearbeiten, Löschen für mich/alle (auch durch Gruppenadmins), Umfragen (anlegen, abstimmen, beenden), Einmal-Ansicht (einmal öffnen), Storys als Eintrag im Chat (24 h, nur lesen), Kontaktkarten, Hinweise für Zahlungen, Geschenke, angeheftete Nachrichten, Gruppenanrufe und neuere Protokollversionen, Lesebestätigungen, Tippanzeige, verschwindende Nachrichten, Entwürfe, geplante Nachrichten (nur auf diesem Gerät, Versand auch aus dem Schlaf), Suche, Stummschalten, Archiv; Stummschalten, Archiv, Blockieren und Löschen für mich mit den eigenen Geräten abgeglichen | DataMessage, EditMessage, ReceiptMessage, TypingMessage, Storage Service, SyncMessage (DeleteForMe, MessageRequestResponse) |
 | Anhänge | Bilder, Dateien, Sprachnachrichten (abspielen, aufnehmen), Sticker anzeigen und aus installierten Paketen senden, Pakete installieren | AttachmentPointer, CDN |
