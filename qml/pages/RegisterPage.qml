@@ -15,7 +15,10 @@ Kirigami.ScrollablePage {
     property string step: "phone"
     property string phone
     property string code
-    // How the code comes: sms | voice | none (the number cannot receive SMS, a call has to be requested)
+    // The code was asked for by a call instead of an SMS
+    property bool byCall: false
+    // How the code comes: sms | voice | sms_first (a call was asked for, the server sends an SMS first) |
+    // none (the number cannot receive SMS, a call has to be requested)
     property string codeVia: "sms"
     property bool busy: false
     property double now: Date.now()
@@ -39,7 +42,8 @@ Kirigami.ScrollablePage {
             switch (Sigmo.registrationStep) {
             case "captcha_required": page.step = "captcha"; break;
             case "code_sent":
-                page.codeVia = Sigmo.registrationInfo.transport === "voice" ? "voice" : "sms";
+                page.codeVia = Sigmo.registrationInfo.transport === "voice" ? "voice"
+                             : Sigmo.registrationInfo.voice_refused ? "sms_first" : "sms";
                 page.step = "code";
                 break;
             case "voice_available":
@@ -55,16 +59,17 @@ Kirigami.ScrollablePage {
         }
     }
 
-    function submitPhone() {
+    function submitPhone(call) {
         phone = Sigmo.toE164(countryBox.currentValue, numberField.text);
+        byCall = call;
         busy = true;
         Sigmo.resetRegistration();
-        Sigmo.registerPrimary(phone, Sigmo.captchaToken, "sms");
+        Sigmo.registerPrimary(phone, Sigmo.captchaToken, call ? "voice" : "sms");
     }
     function submitCaptcha() {
         Sigmo.handleCaptchaUrl(captchaField.text);
         busy = true;
-        Sigmo.registerPrimary(phone, Sigmo.captchaToken, "sms");
+        Sigmo.registerPrimary(phone, Sigmo.captchaToken, byCall ? "voice" : "sms");
     }
     function submitCode() {
         code = codeField.text.replace(/\D/g, "");
@@ -78,11 +83,11 @@ Kirigami.ScrollablePage {
             return true;
         if (arg === "captcha") {
             Sigmo.captchaToken = "";
-            submitPhone();
+            submitPhone(false);
             return true;
         }
         Sigmo.captchaToken = "signal-hcaptcha.preview-token";
-        submitPhone();
+        submitPhone(arg === "call");
         return true;
     }
 
@@ -125,7 +130,7 @@ Kirigami.ScrollablePage {
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: i18n("Signal sends a verification code to this number.")
+                text: i18n("Signal sends a verification code to this number, by SMS or by a call that reads it to you.")
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -151,16 +156,25 @@ Kirigami.ScrollablePage {
                     implicitHeight: Style.touchTarget
                     placeholderText: i18nc("@info:placeholder", "Phone number")
                     inputMethodHints: Qt.ImhDialableCharactersOnly
-                    onAccepted: if (text.length > 3) page.submitPhone()
+                    onAccepted: if (text.length > 3) page.submitPhone(false)
                 }
             }
             QQC2.Button {
                 Layout.fillWidth: true
                 implicitHeight: Style.touchTarget
                 highlighted: true
+                icon.name: "mail-message"
                 enabled: numberField.text.replace(/\D/g, "").length > 3 && !page.busy
-                text: i18nc("@action:button", "Continue")
-                onClicked: page.submitPhone()
+                text: i18nc("@action:button", "Code by SMS")
+                onClicked: page.submitPhone(false)
+            }
+            QQC2.Button {
+                Layout.fillWidth: true
+                implicitHeight: Style.touchTarget
+                icon.name: "call-start"
+                enabled: numberField.text.replace(/\D/g, "").length > 3 && !page.busy
+                text: i18nc("@action:button", "Code by call")
+                onClicked: page.submitPhone(true)
             }
         }
 
@@ -228,6 +242,8 @@ Kirigami.ScrollablePage {
                 wrapMode: Text.Wrap
                 text: page.codeVia === "none"
                       ? i18n("%1 cannot receive SMS. Request a call instead: a voice reads the code to you.", Sigmo.formatPhone(page.phone))
+                      : page.codeVia === "sms_first"
+                      ? i18n("Signal sends the first code by SMS to %1. You can request a call once the countdown has run out.", Sigmo.formatPhone(page.phone))
                       : page.codeVia === "voice"
                         ? i18n("We are calling %1. A voice reads the code to you.", Sigmo.formatPhone(page.phone))
                         : i18n("We sent a code by SMS to %1.", Sigmo.formatPhone(page.phone))
@@ -258,11 +274,13 @@ Kirigami.ScrollablePage {
                 implicitHeight: Style.touchTarget
                 icon.name: "call-start"
                 enabled: Sigmo.voiceAvailableAt > 0 && page.voiceIn === 0 && !page.busy
-                highlighted: page.codeVia === "none"
-                flat: page.codeVia !== "none"
+                readonly property bool wanted: page.codeVia === "none" || page.codeVia === "sms_first"
+                readonly property string countdown: Math.floor(page.voiceIn / 60) + ":" + String(page.voiceIn % 60).padStart(2, "0")
+                highlighted: wanted
+                flat: !wanted
                 text: page.voiceIn > 0
-                      ? i18n("Call me instead (%1)", Math.floor(page.voiceIn / 60) + ":" + String(page.voiceIn % 60).padStart(2, "0"))
-                      : page.codeVia === "none" ? i18n("Call me") : i18n("Call me instead")
+                      ? (wanted ? i18n("Call me (%1)", countdown) : i18n("Call me instead (%1)", countdown))
+                      : wanted ? i18n("Call me") : i18n("Call me instead")
                 onClicked: {
                     page.busy = true;
                     Sigmo.registerPrimary(page.phone, Sigmo.captchaToken, "voice");

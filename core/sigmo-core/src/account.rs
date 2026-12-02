@@ -40,6 +40,8 @@ pub struct RegistrationSession {
     session_id: String,
     password: String,
     ws: SignalWebSocket<websocket::Unidentified>,
+    /// A code was requested by SMS in this session (sent or refused); the server offers a call only after that.
+    sms_tried: bool,
 }
 
 fn set_state(core: &Core, state: &str) {
@@ -274,7 +276,7 @@ async fn session_for(core: &Core, phone: &PhoneNumber) -> Result<(RegistrationSe
     let meta = ws.create_verification_session(&phone.to_string(), None, None, None).await?;
     let password = Alphanumeric.sample_string(&mut rand::rng(), 24);
     Ok((
-        RegistrationSession { phone: phone.clone(), session_id: meta.id.clone(), password, ws },
+        RegistrationSession { phone: phone.clone(), session_id: meta.id.clone(), password, ws, sms_tried: false },
         Some(meta),
     ))
 }
@@ -291,18 +293,26 @@ pub async fn register_primary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         c.strip_suffix('/').unwrap_or(c).to_owned()
     });
     set_state(core, "registering");
-    let result = match &core.demo {
-        Some(demo) => match demo.request_code(&phone.to_string(), captcha.as_deref()) {
-            None => Err(RegError::Captcha),
-            Some(_) if !voice && crate::demo::refuses_sms(&phone.to_string()) => Err(RegError::SmsUnavailable(0)),
-            Some(meta) => Ok(meta),
-        },
-        None => request_in_session(core, &phone, captcha.as_deref(), voice).await,
+    let sms_tried = match &core.demo {
+        Some(demo) => demo.sms_tried(&phone.to_string()),
+        None => core.registration.borrow().as_ref().is_some_and(|s| s.phone == phone && s.sms_tried),
     };
+    let mut result = request(core, &phone, captcha.as_deref(), voice).await;
+    // The server offers a call only after an SMS was tried in the session. A call asked for first is refused; then
+    // the SMS goes out and the call is offered once the server allows it.
+    let voice_refused =
+        voice && !sms_tried && matches!(result, Err(RegError::VoiceLater(_) | RegError::Failed(..)));
+    if voice_refused {
+        info!("a call is not possible before an SMS, requesting an SMS");
+        result = request(core, &phone, None, false).await;
+    }
     match result {
         Ok(meta) => {
             let mut info = session_info(&meta);
-            info["transport"] = json!(if voice { "voice" } else { "sms" });
+            info["transport"] = json!(if voice && !voice_refused { "voice" } else { "sms" });
+            if voice_refused {
+                info["voice_refused"] = json!(true);
+            }
             let v = emit_step(core, "code_sent", info);
             if let Some(n) = meta.next_call {
                 emit_step(core, "voice_available", json!({"in_seconds": n}));
@@ -324,6 +334,25 @@ pub async fn register_primary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
             emit_step(core, "failed", json!({"message": "verification session expired"}));
             Err(anyhow!("session_expired"))
         }
+    }
+}
+
+/// Requests a code by SMS or call, from the demo or the server.
+async fn request(
+    core: &Core,
+    phone: &PhoneNumber,
+    captcha: Option<&str>,
+    voice: bool,
+) -> std::result::Result<RegistrationSessionMetadataResponse, RegError> {
+    use crate::demo::DemoCode;
+    match &core.demo {
+        Some(demo) => match demo.request_code(&phone.to_string(), captcha, voice) {
+            DemoCode::Captcha => Err(RegError::Captcha),
+            DemoCode::SmsRefused => Err(RegError::SmsUnavailable(0)),
+            DemoCode::CallNotYet(n) => Err(RegError::VoiceLater(n)),
+            DemoCode::Sent(meta) => Ok(meta),
+        },
+        None => request_in_session(core, phone, captcha, voice).await,
     }
 }
 
@@ -387,23 +416,25 @@ async fn request_code(
         }
     }
     let transport = if voice { VerificationTransport::Voice } else { VerificationTransport::Sms };
-    s.ws.request_verification_code(&s.session_id, USER_AGENT, transport)
-        .await
-        .map_err(|e| match e {
-            ServiceError::InvalidTransportMode(m) | ServiceError::RegistrationSessionConflict(m) if voice => {
-                match m.next_call {
-                    Some(n) => RegError::VoiceLater(n),
-                    None if m.captcha_required() => RegError::Captcha,
-                    None => RegError::Failed("voice call not available".into(), session_info(&m)),
-                }
+    let result = s.ws.request_verification_code(&s.session_id, USER_AGENT, transport).await;
+    if !voice && matches!(result, Ok(_) | Err(ServiceError::InvalidTransportMode(_))) {
+        s.sms_tried = true;
+    }
+    result.map_err(|e| match e {
+        ServiceError::InvalidTransportMode(m) | ServiceError::RegistrationSessionConflict(m) if voice => {
+            match m.next_call {
+                Some(n) => RegError::VoiceLater(n),
+                None if m.captcha_required() => RegError::Captcha,
+                None => RegError::Failed("voice call not available".into(), session_info(&m)),
             }
-            // The number cannot receive SMS (a landline, for example); the server then offers a call right away.
-            ServiceError::InvalidTransportMode(m) => match m.next_call {
-                Some(n) => RegError::SmsUnavailable(n),
-                None => RegError::Failed("sms_unavailable".into(), session_info(&m)),
-            },
-            other => map_service_error(other),
-        })
+        }
+        // The number cannot receive SMS (a landline, for example); the server then offers a call right away.
+        ServiceError::InvalidTransportMode(m) => match m.next_call {
+            Some(n) => RegError::SmsUnavailable(n),
+            None => RegError::Failed("sms_unavailable".into(), session_info(&m)),
+        },
+        other => map_service_error(other),
+    })
 }
 
 fn map_service_error(e: ServiceError) -> RegError {

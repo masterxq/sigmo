@@ -246,6 +246,28 @@ fn registration_of_a_landline_offers_a_call() {
 }
 
 #[test]
+fn a_call_asked_for_first_sends_an_sms_before() {
+    let d = Demo::start(json!({"state": "unregistered"}));
+    let mobile = "+4915112345678";
+    let step = d.cmd(json!({"cmd": "register_primary", "phone": mobile, "transport": "voice", "captcha": "signalcaptcha://x"}));
+    assert_eq!(step["data"]["step"], "code_sent", "{step}");
+    assert_eq!((step["data"]["transport"].as_str(), step["data"]["voice_refused"].as_bool()), (Some("sms"), Some(true)));
+    let step = d.cmd(json!({"cmd": "register_primary", "phone": mobile, "transport": "voice"}));
+    assert_eq!((step["data"]["step"].as_str(), step["data"]["transport"].as_str()), (Some("code_sent"), Some("voice")));
+    assert_eq!(step["data"].get("voice_refused"), None);
+}
+
+#[test]
+fn a_landline_asked_for_a_call_first_is_offered_one() {
+    let d = Demo::start(json!({"state": "unregistered"}));
+    let landline = "+4946112345678";
+    let step = d.cmd(json!({"cmd": "register_primary", "phone": landline, "transport": "voice", "captcha": "signalcaptcha://x"}));
+    assert_eq!(step["data"], json!({"step": "voice_available", "in_seconds": 0, "sms_unavailable": true}));
+    let step = d.cmd(json!({"cmd": "register_primary", "phone": landline, "transport": "voice"}));
+    assert_eq!(step["data"]["transport"], "voice", "{step}");
+}
+
+#[test]
 fn linking_can_be_cancelled() {
     let d = Demo::start(json!({"state": "unregistered", "link_delay_ms": 60000}));
     let id = d.core.command(&json!({"cmd": "link_secondary"}).to_string());

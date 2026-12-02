@@ -124,8 +124,8 @@ pub struct Server {
     devices: RefCell<Vec<Device>>,
     /// Token of the challenge the server demands before it accepts messages (`demo {action:"send_captcha"}`).
     challenge: RefCell<Option<String>>,
-    /// Passed captcha of a registration in progress, and its number.
-    registration: RefCell<Option<(String, bool)>>,
+    /// Registration in progress.
+    registration: RefCell<Option<DemoRegistration>>,
     /// The open receive connection, and what waits for the next one.
     inbox: RefCell<Option<mpsc::UnboundedSender<Received>>>,
     queued: RefCell<VecDeque<Received>>,
@@ -143,6 +143,22 @@ const THIS_DEVICE: u32 = 3;
 
 fn device(id: u8) -> DeviceId {
     DeviceId::try_from(id).expect("valid device id")
+}
+
+/// A registration in progress: its number, whether the captcha passed, whether an SMS was tried.
+struct DemoRegistration {
+    phone: String,
+    passed: bool,
+    sms_tried: bool,
+}
+
+/// Answer of the demo server to a code request.
+pub enum DemoCode {
+    Captcha,
+    SmsRefused,
+    /// A call is possible only after an SMS was tried; the number is the server's `next_call`.
+    CallNotYet(i32),
+    Sent(RegistrationSessionMetadataResponse),
 }
 
 /// Registration: German landlines (+49 not followed by 1) cannot receive SMS, like on the real server.
@@ -728,26 +744,41 @@ impl Server {
 
     // ---------------------------------------------------------------------------------------------- registration
 
-    /// `register_primary`: without a captcha the server asks for one (`None`); then a code is "sent".
-    pub fn request_code(&self, phone: &str, captcha: Option<&str>) -> Option<RegistrationSessionMetadataResponse> {
+    /// `register_primary`: without a captcha the server asks for one; then a code is "sent". Like the real server,
+    /// landlines refuse SMS, and a call is refused until an SMS was tried.
+    pub fn request_code(&self, phone: &str, captcha: Option<&str>, voice: bool) -> DemoCode {
         let mut reg = self.registration.borrow_mut();
-        let passed = captcha.is_some() || reg.as_ref().is_some_and(|(p, ok)| p == phone && *ok);
-        *reg = Some((phone.to_owned(), passed));
-        passed.then(|| RegistrationSessionMetadataResponse {
-            id: "demo".into(),
-            next_sms: Some(60),
-            next_call: Some(60),
-            next_verification_attempt: Some(0),
-            allowed_to_request_code: true,
-            requested_information: Vec::new(),
-            verified: false,
-        })
+        let same = reg.as_ref().filter(|r| r.phone == phone);
+        let passed = captcha.is_some() || same.is_some_and(|r| r.passed);
+        let sms_tried = same.is_some_and(|r| r.sms_tried);
+        let landline = refuses_sms(phone);
+        let code = match (passed, voice) {
+            (false, _) => DemoCode::Captcha,
+            (true, false) if landline => DemoCode::SmsRefused,
+            (true, true) if !sms_tried => DemoCode::CallNotYet(60),
+            (true, _) => DemoCode::Sent(RegistrationSessionMetadataResponse {
+                id: "demo".into(),
+                next_sms: Some(60),
+                next_call: Some(60),
+                next_verification_attempt: Some(0),
+                allowed_to_request_code: true,
+                requested_information: Vec::new(),
+                verified: false,
+            }),
+        };
+        *reg = Some(DemoRegistration { phone: phone.to_owned(), passed, sms_tried: sms_tried || (passed && !voice) });
+        code
+    }
+
+    /// Whether a code was requested by SMS in the registration of `phone` (refused or not).
+    pub fn sms_tried(&self, phone: &str) -> bool {
+        self.registration.borrow().as_ref().is_some_and(|r| r.phone == phone && r.sms_tried)
     }
 
     /// `confirm_code`: six digits pass, a code starting with 9 hits a registration lock.
     pub fn confirm_code(&self, code: &str) -> Result<(), &'static str> {
         let reg = self.registration.borrow();
-        let Some((phone, true)) = reg.as_ref() else { return Err("no_registration_session") };
+        let Some(DemoRegistration { phone, passed: true, .. }) = reg.as_ref() else { return Err("no_registration_session") };
         if code.len() != 6 {
             return Err("wrong_code");
         }

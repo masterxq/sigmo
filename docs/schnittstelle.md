@@ -71,7 +71,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 |---|---|---|
 | `link_secondary` | `device_name` | `provisioning_url {url}` (als QR anzeigen), dann `account_state`; `result` erst nach dem Koppeln oder mit Fehler `provisioning_expired` (Code serverseitig abgelaufen; erneut `link_secondary` für einen neuen Code), `linking_failed: …`, `cancelled`. Ein neuer `link_secondary` beendet einen laufenden (der antwortet `cancelled`, ohne den Zustand zu ändern). Danach fordert der Kern Kontakte, Blockliste und Einstellungen beim Hauptgerät an und liest den Storage Service (siehe Sync) |
 | `cancel_linking` | | beendet ein laufendes Koppeln (`account_state` `unregistered`); `data {cancelled}` (false: lief keins) |
-| `register_primary` | `phone` (E.164), `captcha` (optional), `transport` `sms`/`voice` | `registration {step, ...}`; Sitzung bleibt erhalten, `voice` danach in derselben Sitzung |
+| `register_primary` | `phone` (E.164), `captcha` (optional), `transport` `sms`/`voice` | `registration {step, ...}`; Sitzung bleibt erhalten, `voice` danach in derselben Sitzung. Der Server ruft erst an, nachdem in der Sitzung eine SMS versucht wurde: `voice` als erste Anforderung schickt dann stattdessen die SMS (`code_sent` mit `voice_refused`) |
 | `confirm_code` | `code` | `account_state`; bei Registrierungssperre `registration {step:"failed", message:"registration_lock"}` und Fehler `registration_lock` (Wiederherstellen per Signal-PIN gibt es nicht, siehe Architektur) |
 | `logout` | | Konto lokal entfernen |
 | `devices` | | `result.data.devices [{id, name, created, last_seen, this_device}]` |
@@ -151,7 +151,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
   echt Kontakte, Blockliste und Einstellungen an und bekommt sie.
 - Registrieren: `register_primary` ohne `captcha` -> `captcha_required`, mit beliebigem `captcha` -> `code_sent`
   (und `voice_available`), für deutsche Festnetznummern (`+49`, nicht `+491`) statt SMS gleich
-  `voice_available {in_seconds:0, sms_unavailable:true}`; `confirm_code`: 6 Ziffern gelten, beginnt der Code mit `9`, kommt die
+  `voice_available {in_seconds:0, sms_unavailable:true}`; ein Anruf vor dem ersten SMS-Versuch wird wie beim Server abgelehnt; `confirm_code`: 6 Ziffern gelten, beginnt der Code mit `9`, kommt die
   Registrierungssperre (`failed`, Fehler `registration_lock`), sonst `wrong_code`.
 - `contact_lookup`: bekannte Nummern und Benutzernamen (`finn.42`) finden ihre Person, eine Nummer mit `404`
   niemanden (`not_found`), jede andere Nummer die Beispielperson „Paula Richter“.
@@ -216,7 +216,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 
 | step | Felder |
 |---|---|
-| `code_sent` | `transport` (`sms`/`voice`), `next_sms`, `next_call`, `next_verification_attempt` (Sekunden oder null) |
+| `code_sent` | `transport` (`sms`/`voice`), `next_sms`, `next_call`, `next_verification_attempt` (Sekunden oder null); `voice_refused: true`, wenn ein Anruf verlangt war und der Server zuerst die SMS geschickt hat |
 | `voice_available` | `in_seconds`; kommt direkt nach `code_sent`, sobald der Server `nextCall` liefert. Mit `sms_unavailable: true` statt `code_sent`, wenn der Server für die Nummer keine SMS zulässt (Festnetz); dann nur `transport: "voice"` |
 | `captcha_required` | - (Captcha von `https://signalcaptchas.org/registration/generate.html`, dann `register_primary` mit `captcha`) |
 | `failed` | `message` (`rate_limited`, `wrong code`, `verification session expired`, `registration_lock` (mit `time_remaining`; Wiederherstellen per PIN ist nicht umgesetzt) oder Servertext), ggf. `retry_after` (Sekunden), `next_sms`, `next_call` |

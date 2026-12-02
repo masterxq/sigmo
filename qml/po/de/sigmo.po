@@ -2278,8 +2278,30 @@ msgstr "Deine Telefonnummer"
 
 #: pages/RegisterPage.qml:119
 #, kde-format
-msgid "Signal sends a verification code to this number."
-msgstr "Signal sendet einen Bestätigungscode an diese Nummer."
+msgid "Signal sends a verification code to this number, by SMS or by a call that reads it to you."
+msgstr "Signal schickt einen Bestätigungscode an diese Nummer, per SMS oder per Anruf, der ihn dir vorliest."
+
+#: pages/RegisterPage.qml
+#, kde-format
+msgctxt "@action:button"
+msgid "Code by SMS"
+msgstr "Code per SMS"
+
+#: pages/RegisterPage.qml
+#, kde-format
+msgctxt "@action:button"
+msgid "Code by call"
+msgstr "Code per Anruf"
+
+#: pages/RegisterPage.qml
+#, kde-format
+msgid "Signal sends the first code by SMS to %1. You can request a call once the countdown has run out."
+msgstr "Signal schickt den ersten Code per SMS an %1. Einen Anruf kannst du anfordern, sobald der Countdown abgelaufen ist."
+
+#: pages/RegisterPage.qml
+#, kde-format
+msgid "Call me (%1)"
+msgstr "Anrufen (%1)"
 
 #: pages/RegisterPage.qml:143
 #, kde-format
