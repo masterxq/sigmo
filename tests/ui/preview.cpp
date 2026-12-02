@@ -3,6 +3,7 @@
 //
 //   sigmo-ui-preview --out DIR [--sizes 415x920,920x415] [--states chatlist,chat:<thread>,menu] [--dark] [--lang de]
 //   sigmo-ui-preview --unregistered --states welcome,register:phone,link --out DIR
+//   sigmo-ui-preview --states unlinked,chat:Mia,menu:Mia --out DIR   (the phone unlinks the demo device first)
 //   sigmo-ui-preview --check          load all pages offscreen, exit 1 on QML warnings
 //   sigmo-ui-preview --states chatlist,chat:Mia --count --delay 1500
 //                                     object counts per state; with QT_LOGGING_RULES=sigmo.perf.debug=true also the
@@ -201,7 +202,10 @@ int main(int argc, char **argv)
                           QStringLiteral("newchat:end"), QStringLiteral("dberror"), QStringLiteral("keyerror"), QStringLiteral("search:Wander"),
                           QStringLiteral("details:Lena"), QStringLiteral("person:Wander"), QStringLiteral("listsearch:a"),
                           QStringLiteral("joingroup:Emma"), QStringLiteral("joingroup:Finn"), QStringLiteral("mention:Wander"),
-                          QStringLiteral("stickers:Mia"), QStringLiteral("poll:Wander")};
+                          QStringLiteral("stickers:Mia"), QStringLiteral("poll:Wander"),
+                          // last: the phone unlinks the device, its chats stay readable
+                          QStringLiteral("unlinked"), QStringLiteral("chat:Mia"), QStringLiteral("menu:Mia"),
+                          QStringLiteral("details:Wander"), QStringLiteral("relink"), QStringLiteral("relink:register")};
         sizes = {QStringLiteral("415x920"), QStringLiteral("1280x800")};
     }
     const QString outDir = p.value(QStringLiteral("out"));
@@ -244,6 +248,12 @@ int main(int argc, char **argv)
                 arg = threadByTitle(arg);
             if (name == QLatin1String("captcha"))
                 session.sendCaptcha();
+            // The phone unlinks this device; every later state shows the read-only chats.
+            if (name == QLatin1String("unlinked")) {
+                session.unlink();
+                for (int i = 0; i < 50 && SigmoModels::api()->accountState() != QLatin1String("unlinked"); ++i)
+                    wait(100);
+            }
             // The start page states; every other state runs with a started core.
             if (name == QLatin1String("dberror"))
                 SigmoModels::api()->setCoreState(QStringLiteral("databaseFailed"), QStringLiteral("wrong_key: file is not a database"));

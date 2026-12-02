@@ -40,7 +40,11 @@ class SigmoApi : public QObject
     Q_PROPERTY(QString coreErrorDetail READ coreErrorDetail NOTIFY coreStateChanged)
     // Account
     Q_PROPERTY(QString accountState READ accountState NOTIFY accountChanged)
+    // registered: the service accepts this device, it can send and receive. hasAccount: the data of an account is
+    // here, also while the service no longer accepts the device (unlinked) and while it is set up again; its chats
+    // can be read then, nothing can be sent.
     Q_PROPERTY(bool registered READ registered NOTIFY accountChanged)
+    Q_PROPERTY(bool hasAccount READ hasAccount NOTIFY accountChanged)
     Q_PROPERTY(QString phoneNumber READ phoneNumber NOTIFY accountChanged)
     Q_PROPERTY(QString aci READ aci NOTIFY accountChanged)
     Q_PROPERTY(bool primaryDevice READ primaryDevice NOTIFY accountChanged)
@@ -113,6 +117,7 @@ public:
 
     QString accountState() const { return m_accountState; }
     bool registered() const { return m_accountState == QLatin1String("registered"); }
+    bool hasAccount() const { return !m_aci.isEmpty() && m_accountState != QLatin1String("unregistered"); }
     QString phoneNumber() const { return m_number; }
     QString aci() const { return m_aci; }
     bool primaryDevice() const { return m_primary; }

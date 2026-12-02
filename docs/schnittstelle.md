@@ -251,6 +251,10 @@ Endet eine Verbindung mit Fehler oder lehnt der Storage Service die Anmeldung ab
 - `account_state {state:"unlinked"}` mit Nummer, ACI und `primary` des alten Kontos; der Zustand bleibt über
   Neustarts erhalten. Der Kern verbindet nicht mehr (`connect` und andere Befehle mit Netz: `not_registered`), die
   Plattform versucht es auch nicht (nur `registered` verbindet).
+- Lesen bleibt: alle Abfragen antworten wie vorher (Chats, Nachrichten, Kontakte, Profil). Rein lokale Befehle
+  wirken weiter, ohne etwas an Server oder Geräte zu schicken: `mark_read`, `delete` mit `scope:"me"`,
+  `thread_delete`, `thread_archive`, `thread_mute`, `set_draft`, `view_once_open`. Während `link_secondary` oder
+  `register_primary` läuft (`linking`/`registering`), behält `account` Nummer und ACI des alten Kontos.
 - Die Daten bleiben: `link_secondary` oder `register_primary` richten das Gerät neu ein; ist es dasselbe Konto (ACI),
   bleiben die Chats, sonst werden sie gelöscht. Ein abgebrochener Kopplungsversuch kehrt zu `unlinked` zurück.
   `logout` entfernt die Daten.

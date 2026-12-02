@@ -58,10 +58,8 @@ void ContactDirectory::onCoreEvent(const QString &type, const QJsonObject &paylo
             QTimer::singleShot(500, this, &ContactDirectory::reload);
         }
     } else if (type == "account_state"_L1) {
-        setOwnNumber(payload.value(u"number").toString());
-        if (payload.value(u"state").toString() == "registered"_L1) {
-            reload();
-        }
+        // Also while the device is unlinked (its chats stay readable) and after the account was removed.
+        reload();
     }
 }
 

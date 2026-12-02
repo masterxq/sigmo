@@ -52,25 +52,6 @@ Kirigami.Page {
 
         Item { implicitHeight: Kirigami.Units.gridUnit }
 
-        // The service stopped accepting this device: it was unlinked on the phone, or the number was registered
-        // on another device. The chats stay here until the user sets up the same account again or removes them.
-        Kirigami.InlineMessage {
-            Layout.fillWidth: true
-            visible: Sigmo.accountState === "unlinked"
-            type: Kirigami.MessageType.Warning
-            text: Sigmo.primaryDevice
-                  ? i18n("Signal no longer accepts this device for %1, probably because the number was registered on another device. Register the number here again or link Sigmo to the other device. Your chats on this device are kept for that.", Sigmo.formatPhone(Sigmo.phoneNumber))
-                  : i18n("This device was unlinked from your Signal account (%1). Link it to your phone again to go on. Your chats on this device are kept for that.", Sigmo.formatPhone(Sigmo.phoneNumber))
-            actions: [
-                Kirigami.Action {
-                    text: i18nc("@action:button", "Remove chats")
-                    icon.name: "edit-delete"
-                    enabled: !removeCommand.busy
-                    onTriggered: removeDialog.open()
-                }
-            ]
-        }
-
         QQC2.Button {
             Layout.fillWidth: true
             implicitHeight: Style.touchTarget
@@ -116,26 +97,5 @@ Kirigami.Page {
             color: Kirigami.Theme.disabledTextColor
             text: i18n("Sigmo is an independent app and not affiliated with Signal Messenger LLC.")
         }
-    }
-
-    PendingCommand {
-        id: removeCommand
-    }
-
-    Kirigami.PromptDialog {
-        id: removeDialog
-        title: i18nc("@title:dialog", "Remove chats?")
-        subtitle: i18n("Messages, contacts and keys of the old account are removed from this device. Your chats stay on your other devices.")
-        standardButtons: Kirigami.Dialog.Cancel
-        customFooterActions: [
-            Kirigami.Action {
-                text: i18nc("@action:button", "Remove")
-                icon.name: "edit-delete"
-                onTriggered: {
-                    removeDialog.close();
-                    removeCommand.run(Sigmo.logout());
-                }
-            }
-        ]
     }
 }

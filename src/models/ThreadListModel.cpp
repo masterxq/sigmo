@@ -179,7 +179,7 @@ void ThreadListModel::reload()
     beginResetModel();
     m_rows.clear();
     m_otherIds.clear();
-    if (auto *api = SigmoApi::instance(); api && api->core() && api->registered()) {
+    if (auto *api = SigmoApi::instance(); api && api->core() && api->hasAccount()) {
         const auto list = api->core()->query({{QStringLiteral("q"), QStringLiteral("threads")}, {QStringLiteral("archived"), m_archived}}).toArray();
         const auto other = api->core()->query({{QStringLiteral("q"), QStringLiteral("threads")}, {QStringLiteral("archived"), !m_archived}}).toArray();
         for (const auto &v : list) {

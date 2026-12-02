@@ -157,7 +157,7 @@ FormCard.FormCardPage {
             visible: page.groupAdmin
             icon.name: "list-remove-user"
             icon.color: Kirigami.Theme.negativeTextColor
-            enabled: !command.busy
+            enabled: !command.busy && Sigmo.registered
             text: page.membership.pending ? i18nc("@action", "Revoke invitation") : i18nc("@action", "Remove from group")
             onClicked: removeDialog.open()
         }
@@ -197,6 +197,7 @@ FormCard.FormCardPage {
         FormCard.FormButtonDelegate {
             visible: page.groupAdmin
             icon.name: "list-add-user"
+            enabled: Sigmo.registered
             text: i18nc("@action", "Add members")
             onClicked: applicationWindow().openLayer("pages/NewGroupPage.qml", { addToGroup: page.threadId, existing: members.memberAcis })
         }
@@ -205,7 +206,7 @@ FormCard.FormCardPage {
             visible: page.groupAdmin
             icon.name: "document-edit"
             text: i18nc("@action", "Edit name and description")
-            enabled: !command.busy
+            enabled: !command.busy && Sigmo.registered
             onClicked: editDialog.open()
         }
         FormCard.FormDelegateSeparator { visible: page.groupAdmin && members.inviteLink.length > 0 }
@@ -244,7 +245,7 @@ FormCard.FormCardPage {
         visible: page.hasThread && !page.isSelf
         FormCard.FormButtonDelegate {
             icon.name: "chronometer"
-            enabled: !command.busy && !page.thread.left && !page.blocked
+            enabled: !command.busy && Sigmo.registered && !page.thread.left && !page.blocked
             text: i18nc("@action", "Timer")
             description: page.expireTimer > 0 ? i18n("New messages disappear %1 after they were seen.", Sigmo.formatExpiry(page.expireTimer))
                                               : i18nc("disappearing messages", "Off")
@@ -268,7 +269,7 @@ FormCard.FormCardPage {
             visible: !page.isSelf
             icon.name: "im-ban-user"
             icon.color: Kirigami.Theme.negativeTextColor
-            enabled: !command.busy
+            enabled: !command.busy && Sigmo.registered
             text: page.blocked ? i18nc("@action", "Unblock") : page.isGroup ? i18nc("@action", "Block group") : i18nc("@action", "Block contact")
             onClicked: page.blocked ? command.run(Sigmo.setBlocked(page.threadId, false)) : blockDialog.open()
         }
@@ -276,7 +277,7 @@ FormCard.FormCardPage {
             visible: page.isGroup && !page.thread.left
             icon.name: "system-log-out"
             icon.color: Kirigami.Theme.negativeTextColor
-            enabled: !leaveCommand.busy
+            enabled: !leaveCommand.busy && Sigmo.registered
             text: i18nc("@action", "Leave group")
             onClicked: leaveDialog.open()
         }

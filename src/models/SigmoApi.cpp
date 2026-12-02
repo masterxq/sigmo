@@ -141,7 +141,7 @@ void SigmoApi::refresh()
     if (!m_core)
         return;
     applyAccount(ask(QStringLiteral("account")).toObject());
-    if (!registered())
+    if (!hasAccount())
         return;
     applyProfile(ask(QStringLiteral("profile")).toObject());
     const QJsonValue opts = ask(QStringLiteral("options"));

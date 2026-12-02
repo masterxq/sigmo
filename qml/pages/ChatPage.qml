@@ -16,7 +16,8 @@ Kirigami.Page {
     readonly property bool isGroup: threadId.startsWith("g:")
     readonly property bool isSelf: thread.kind === "self"
     readonly property string displayTitle: thread.title || ""
-    readonly property bool canWrite: !thread.blocked && !thread.left
+    // Nothing can be sent from an unlinked device (its chats stay readable), a blocked chat or a group we left.
+    readonly property bool canWrite: Sigmo.registered && !thread.blocked && !thread.left
     // Message the menu is open for (model row data).
     property var menuMessage: null
     // View-once media opened in another application: seen once the chat is left.
@@ -433,7 +434,7 @@ Kirigami.Page {
                       || (page.searchIndex >= 0 && page.searchIndex < page.searchHits.length && page.searchHits[page.searchIndex].id === messageId)
             highlightText: page.searchQuery
             onOpenMenu: item => page.openMenu(index)
-            onReply: composer.startReply(messages.get(index))
+            onReply: if (page.canWrite) composer.startReply(messages.get(index))
             onAuthorClicked: page.win.openPerson(author, page.threadId)
             onQuoteClicked: (author, ts) => page.jumpTo(author, ts)
             onImageClicked: path => page.win.openLayer("pages/ImageViewerPage.qml", { source: path })
@@ -552,12 +553,21 @@ Kirigami.Page {
                     Layout.margins: Kirigami.Units.largeSpacing
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: page.thread.requested ? i18n("You asked to join this group. You can read and write here once an admin approves your request.")
+                    text: !Sigmo.registered ? i18n("This device is no longer linked to your Signal account. You can read this chat, but not send messages.")
+                          : page.thread.requested ? i18n("You asked to join this group. You can read and write here once an admin approves your request.")
                           : page.thread.left ? i18n("You are no longer a member of this group.")
                           : i18n("You blocked this chat. You will not receive messages until you unblock it.")
                 }
                 QQC2.Button {
-                    visible: !!page.thread.requested
+                    visible: !Sigmo.registered
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.bottomMargin: Kirigami.Units.largeSpacing
+                    icon.name: Sigmo.primaryDevice ? "contact-new" : "phone"
+                    text: Sigmo.primaryDevice ? i18nc("@action:button", "Register again") : i18nc("@action:button", "Link again")
+                    onClicked: page.win.setUpAgain(Sigmo.primaryDevice ? "register" : "link")
+                }
+                QQC2.Button {
+                    visible: Sigmo.registered && !!page.thread.requested
                     Layout.alignment: Qt.AlignHCenter
                     Layout.bottomMargin: Kirigami.Units.largeSpacing
                     enabled: !cancelRequest.busy
@@ -572,7 +582,7 @@ Kirigami.Page {
                     }
                 }
                 QQC2.Button {
-                    visible: !!page.thread.blocked
+                    visible: Sigmo.registered && !!page.thread.blocked
                     Layout.alignment: Qt.AlignHCenter
                     Layout.bottomMargin: Kirigami.Units.largeSpacing
                     text: i18nc("@action:button", "Unblock")
@@ -638,54 +648,61 @@ Kirigami.Page {
         objectName: "messageMenu"
         readonly property var m: page.menuMessage || ({})
         sourceComponent: ActionSheet {
+            // Reactions, only where we can write (an ActionSheet header counts hidden items, so this one has no height).
             header: [
-                RowLayout {
+                ColumnLayout {
+                    visible: page.canWrite
                     width: parent ? parent.width : 0
+                    height: page.canWrite ? implicitHeight : 0
                     spacing: 0
-                    Repeater {
-                        model: Style.quickReactions
-                        delegate: QQC2.AbstractButton {
-                            id: quick
-                            required property string modelData
-                            readonly property bool mine: (messageMenu.m.reactions || []).some(r => r.mine && r.emoji === modelData)
-                            Layout.fillWidth: true
-                            implicitHeight: Math.round(Kirigami.Units.gridUnit * 3.2)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        Repeater {
+                            model: Style.quickReactions
+                            delegate: QQC2.AbstractButton {
+                                id: quick
+                                required property string modelData
+                                readonly property bool mine: (messageMenu.m.reactions || []).some(r => r.mine && r.emoji === modelData)
+                                Layout.fillWidth: true
+                                implicitHeight: Math.round(Kirigami.Units.gridUnit * 3.2)
+                                onClicked: {
+                                    messageMenu.close();
+                                    page.reactWith(modelData);
+                                }
+                                background: Rectangle {
+                                    anchors.centerIn: parent
+                                    width: Math.min(parent.width, parent.height) - Kirigami.Units.smallSpacing
+                                    height: width
+                                    radius: width / 2
+                                    color: quick.mine ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Style.accent, 0.25)
+                                         : quick.pressed ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.1)
+                                         : "transparent"
+                                }
+                                contentItem: QQC2.Label {
+                                    text: quick.modelData
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.7
+                                }
+                            }
+                        }
+                        QQC2.ToolButton {
+                            implicitWidth: Math.round(Kirigami.Units.gridUnit * 3)
+                            implicitHeight: implicitWidth
+                            icon.name: "list-add"
+                            display: QQC2.AbstractButton.IconOnly
+                            text: i18nc("@action:button", "More reactions")
                             onClicked: {
                                 messageMenu.close();
-                                page.reactWith(modelData);
-                            }
-                            background: Rectangle {
-                                anchors.centerIn: parent
-                                width: Math.min(parent.width, parent.height) - Kirigami.Units.smallSpacing
-                                height: width
-                                radius: width / 2
-                                color: quick.mine ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Style.accent, 0.25)
-                                     : quick.pressed ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.1)
-                                     : "transparent"
-                            }
-                            contentItem: QQC2.Label {
-                                text: quick.modelData
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.7
+                                emojiPicker.open();
                             }
                         }
                     }
-                    QQC2.ToolButton {
-                        implicitWidth: Math.round(Kirigami.Units.gridUnit * 3)
-                        implicitHeight: implicitWidth
-                        icon.name: "list-add"
-                        display: QQC2.AbstractButton.IconOnly
-                        text: i18nc("@action:button", "More reactions")
-                        onClicked: {
-                            messageMenu.close();
-                            emojiPicker.open();
-                        }
+                    Kirigami.Separator {
+                        Layout.fillWidth: true
+                        Layout.topMargin: Math.round(Kirigami.Units.gridUnit * 0.2)
                     }
-                },
-                Kirigami.Separator {
-                    y: Math.round(Kirigami.Units.gridUnit * 3.4)
-                    width: parent ? parent.width : 0
                 }
             ]
 
@@ -718,7 +735,7 @@ Kirigami.Page {
                 Kirigami.Action {
                     icon.name: "list-add"
                     text: i18nc("@action", "Add sticker pack")
-                    visible: !messageMenu.m.outgoing && (messageMenu.m.attachments || []).some(a => a.sticker && a.pack_id)
+                    visible: Sigmo.registered && !messageMenu.m.outgoing && (messageMenu.m.attachments || []).some(a => a.sticker && a.pack_id)
                     onTriggered: {
                         const a = page.menuMessage.attachments.find(x => x.sticker && x.pack_id);
                         stickerInstall.run(Sigmo.installStickerPack(page.menuMessage.id, a.index));
@@ -733,7 +750,7 @@ Kirigami.Page {
                     icon.name: "edit-delete"
                     icon.color: Kirigami.Theme.negativeTextColor
                     text: i18nc("@action", "Delete for everyone")
-                    visible: !!messageMenu.m.outgoing && !messageMenu.m.deleted && Sigmo.now() - (messageMenu.m.ts || 0) < Style.changeWindowMs
+                    visible: Sigmo.registered && !!messageMenu.m.outgoing && !messageMenu.m.deleted && Sigmo.now() - (messageMenu.m.ts || 0) < Style.changeWindowMs
                     onTriggered: deleteEveryoneDialog.open()
                 },
                 Kirigami.Action {

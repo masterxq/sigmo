@@ -175,8 +175,11 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
 - Entkoppelt das Telefon dieses Gerät (oder wird die Nummer anderswo neu registriert), schließt Signal die Verbindung
   und lehnt die Zugangsdaten ab. Der Kern prüft nach jedem Verbindungsabbruch mit Fehler, ob der Dienst das Gerät
   noch annimmt, und wechselt sonst in den Zustand `unlinked`: keine Verbindungsversuche mehr, Tray und eine
-  Benachrichtigung sagen es, das Fenster zeigt die Einrichtung mit einem Hinweis. Die Chats bleiben, bis das Gerät
-  neu gekoppelt oder registriert ist (dasselbe Konto behält sie) oder der Nutzer sie entfernt.
+  Benachrichtigung sagen es. Wie bei Signal Desktop bleiben Chatliste und Verläufe lesbar (`Sigmo.hasAccount`, auch
+  während des erneuten Einrichtens), Senden und andere Aktionen mit Netz sind gesperrt (`Sigmo.registered`); ein
+  Hinweis über der Chatliste bietet neu koppeln (bzw. als Hauptgerät neu registrieren) und "Chats entfernen" an, im
+  Chat steht er an der Stelle des Eingabefelds. Koppeln und Registrieren laufen als Ebene über den Chats und
+  schließen sich, sobald das Gerät wieder registriert ist; dasselbe Konto behält seine Chats.
 - Der Demo-Dienst hat einen eigenen Storage Service mit denselben Regeln (Version, Konsistenz von Manifest und
   Einträgen) und spielt das Telefon (`demo {action:"phone_state"}`).
 

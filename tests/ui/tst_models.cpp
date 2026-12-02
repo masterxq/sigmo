@@ -507,6 +507,25 @@ private Q_SLOTS:
         QVERIFY(!api->phoneBookActive());
         QCOMPARE(api->thread(kaiThread).value(QStringLiteral("title")).toString(), QStringLiteral("+49 151 00000114"));
     }
+
+    // Last: the phone unlinks this device. As in Signal Desktop its chats, messages and names stay readable.
+    void unlinkedKeepsChatsReadable()
+    {
+        auto *api = SigmoModels::api();
+        ThreadListModel threads;
+        const int count = threads.rowCount();
+        QVERIFY(count > 3);
+        session->unlink();
+        QTRY_COMPARE(api->accountState(), QStringLiteral("unlinked"));
+        QVERIFY(!api->registered());
+        QVERIFY(api->hasAccount());
+        QCOMPARE(threads.rowCount(), count);
+        MessageModel messages;
+        messages.setThread(mia);
+        QVERIFY(messages.rowCount() > 0);
+        QCOMPARE(api->thread(mia).value(QStringLiteral("title")).toString().section(QLatin1Char(' '), 0, 0), QStringLiteral("Mia"));
+        QVERIFY(!api->contacts()->contacts().isEmpty());
+    }
 };
 
 QTEST_MAIN(TestModels)

@@ -49,7 +49,7 @@ Kirigami.ApplicationWindow {
     // in the chat header), so every page header is as tall as the chat list's own one.
     pageStack.globalToolBar.preferredHeight: Style.headerHeight
                                              + (pageStack.globalToolBar.safeArea ? pageStack.globalToolBar.safeArea.margins.top : 0)
-    readonly property bool twoColumns: wide && Sigmo.registered
+    readonly property bool twoColumns: wide && Sigmo.hasAccount
     pageStack.globalToolBar.showNavigationButtons: twoColumns ? Kirigami.ApplicationHeaderStyle.NoNavigationButtons
                                                               : Kirigami.ApplicationHeaderStyle.ShowBackButton
     pageStack.columnView.columnResizeMode: twoColumns ? Kirigami.ColumnView.FixedColumns : Kirigami.ColumnView.SingleColumn
@@ -58,7 +58,7 @@ Kirigami.ApplicationWindow {
     // No swipe forward to a chat that was left.
     pageStack.interactive: !twoColumns && !spareChatPage
 
-    onWideChanged: if (!wide && Sigmo.registered && pageStack.depth > 1 && !spareChatPage) pageStack.currentIndex = pageStack.depth - 1
+    onWideChanged: if (!wide && Sigmo.hasAccount && pageStack.depth > 1 && !spareChatPage) pageStack.currentIndex = pageStack.depth - 1
     // Two columns would show the hidden page.
     onTwoColumnsChanged: {
         if (twoColumns && spareChatPage) {
@@ -132,19 +132,25 @@ Kirigami.ApplicationWindow {
     onActiveChanged: Sigmo.windowActive = active && visible
     onVisibleChanged: Sigmo.windowActive = active && visible
 
-    // What the stack shows at its root: "start" (core not running), "chats" or "onboarding".
+    // What the stack shows at its root: "start" (core not running), "chats" or "onboarding". The chats stay while the
+    // device is unlinked and while it is set up again (read only, see ChatListPage).
     property string shownRoot
     function wantedRoot() {
         if (Sigmo.coreState !== "running")
             return "start";
-        return Sigmo.registered ? "chats" : "onboarding";
+        return Sigmo.hasAccount ? "chats" : "onboarding";
     }
+    // Linking or registering an unlinked device again happens in a layer over the chats; it closes once that worked.
+    property bool shownRegistered: false
 
     Connections {
         target: Sigmo
         // Compare against what the stack shows, not against a property bound to the account: such a binding may
         // already be updated when this handler runs, and the change would be missed.
         function onAccountChanged() {
+            if (Sigmo.registered && !root.shownRegistered && root.shownRoot === "chats")
+                root.pageStack.layers.clear();
+            root.shownRegistered = Sigmo.registered;
             root.updateRoot();
         }
         function onCoreStateChanged() {
@@ -180,6 +186,7 @@ Kirigami.ApplicationWindow {
         }
     }
     Component.onCompleted: {
+        shownRegistered = Sigmo.registered;
         resetStack();
         if (Sigmo.sendCaptchaToken.length > 0)
             openCaptchaDialog();
@@ -329,6 +336,9 @@ Kirigami.ApplicationWindow {
         case "chats":
             chatListPage = pushPage("pages/ChatListPage.qml");
             prebuildChat.restart();
+            // Linking again still runs (the window was closed meanwhile): its QR code comes back.
+            if (Sigmo.accountState === "linking")
+                setUpAgain("link", { started: true });
             break;
         default:
             pushPage("pages/WelcomePage.qml");
@@ -374,7 +384,7 @@ Kirigami.ApplicationWindow {
     }
 
     function openThread(thread) {
-        if (!Sigmo.registered || !thread)
+        if (!Sigmo.hasAccount || !thread)
             return;
         navTiming.begin(pageStack.depth < 2 || pageStack.get(1) !== chatPage ? "open chat" : "switch chat");
         pageStack.layers.clear();
@@ -424,6 +434,34 @@ Kirigami.ApplicationWindow {
         chatPage = null;
         listMode = "full";
         prebuildChat.restart();
+    }
+
+    // An unlinked device: link it again ("link") or register its number again ("register"). The same account keeps its
+    // chats; the page closes when the device is registered.
+    function setUpAgain(how, props) {
+        return openLayer(how === "register" ? "pages/RegisterPage.qml" : "pages/LinkDevicePage.qml", props);
+    }
+
+    // Removes the chats of an unlinked device (the account data), after asking.
+    function confirmRemoveAccount() {
+        removeAccountDialog.open();
+    }
+
+    Kirigami.PromptDialog {
+        id: removeAccountDialog
+        title: i18nc("@title:dialog", "Remove chats?")
+        subtitle: i18n("Messages, contacts and keys of the old account are removed from this device. Your chats stay on your other devices.")
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                text: i18nc("@action:button", "Remove")
+                icon.name: "edit-delete"
+                onTriggered: {
+                    removeAccountDialog.close();
+                    Sigmo.logout();
+                }
+            }
+        ]
     }
 
     // Asks before the history of a chat is deleted on this device; closes the chat if it is open.
@@ -533,9 +571,9 @@ Kirigami.ApplicationWindow {
         for (let i = 0; i < 10; ++i)
             hidePassiveNotification();
         pageStack.layers.clear();
-        if (!Sigmo.registered)
+        if (!Sigmo.hasAccount)
             resetStack();
-        if (Sigmo.registered) {
+        if (Sigmo.hasAccount) {
             if (chatListPage) {
                 chatListPage.showArchive = state === "archive";
                 chatListPage.previewSearch(state === "listsearch" ? arg : "");
@@ -547,6 +585,13 @@ Kirigami.ApplicationWindow {
         case "chatlist":
             listMode = "full";
             return true;
+        case "unlinked":
+            // The chat list of a device the phone unlinked (preview.cpp asks the demo service for that first).
+            listMode = "full";
+            return Sigmo.accountState === "unlinked";
+        case "relink":
+            // Linking an unlinked device again, over its chats.
+            return setUpAgain(arg === "register" ? "register" : "link") !== null;
         case "back":
             // As the back button of a chat: back to the list, the page stays for the next chat.
             pageStack.goBack();

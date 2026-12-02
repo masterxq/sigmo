@@ -636,14 +636,32 @@ fn unlinked_device_stops_and_links_again_with_its_chats() {
     assert_eq!(d.cmd(json!({"cmd": "connect", "mode": "persistent"}))["error"], "not_registered");
     assert_eq!(d.q(json!({"q": "account"}))["state"], "unlinked");
 
-    // The state survives a restart; the chats are still there.
+    // The state survives a restart; the chats are still there and can be read.
     let d = d.restart(options);
-    assert_eq!(d.q(json!({"q": "account"}))["state"], "unlinked");
-    assert_eq!(d.q(json!({"q": "messages", "thread": mia})).as_array().unwrap().len(), messages);
+    let account = d.q(json!({"q": "account"}));
+    assert_eq!(account["state"], "unlinked");
+    assert!(!account["aci"].as_str().unwrap().is_empty());
+    let shown = d.q(json!({"q": "messages", "thread": mia}));
+    assert_eq!(shown.as_array().unwrap().len(), messages);
+    assert!(!d.q(json!({"q": "contacts"})).as_array().unwrap().is_empty());
+    // Nothing goes out; reading, archiving and deleting for this device still work.
+    let send = d.cmd(json!({"cmd": "send", "thread": mia, "body": "nicht mehr"}));
+    assert_eq!(send["error"], "not_registered");
+    assert_eq!(d.cmd(json!({"cmd": "mark_read", "thread": mia}))["ok"], true);
+    assert_eq!(d.q(json!({"q": "thread", "thread": mia}))["unread"], 0);
+    let last = shown.as_array().unwrap().last().unwrap().clone();
+    let delete = json!({"cmd": "delete", "thread": mia, "target_author": last["author"], "target_ts": last["ts"], "scope": "me"});
+    assert_eq!(d.cmd(delete)["ok"], true);
+    assert_eq!(d.cmd(json!({"cmd": "thread_archive", "thread": mia, "archived": true}))["ok"], true);
+    assert_eq!(d.cmd(json!({"cmd": "thread_archive", "thread": mia, "archived": false}))["ok"], true);
+    let messages = messages - 1;
 
-    // Cancelling a new linking goes back to it; linking the same account again keeps the chats.
+    // Cancelling a new linking goes back to it; linking the same account again keeps the chats. While it runs, the
+    // account still names the old one (the window keeps showing its chats).
     let id = d.core.command(&json!({"cmd": "link_secondary"}).to_string());
     d.wait("provisioning url", |e| e["ev"] == "provisioning_url");
+    let linking = d.q(json!({"q": "account"}));
+    assert_eq!((linking["state"].as_str(), linking["aci"].as_str()), (Some("linking"), account["aci"].as_str()));
     assert_eq!(d.cmd(json!({"cmd": "cancel_linking"}))["data"]["cancelled"], true);
     d.wait("cancelled", |e| e["ev"] == "result" && e["id"] == id);
     assert_eq!(d.q(json!({"q": "account"}))["state"], "unlinked");

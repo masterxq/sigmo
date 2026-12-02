@@ -159,7 +159,10 @@ private Q_SLOTS:
         // As on the phone (KDE platform theme); the offscreen platform has hover effects off, so a tap would never
         // leave a control hovered.
         QGuiApplication::styleHints()->setUseHoverEffects(true);
-        session = new DemoSession({}, this);
+        DemoSession::Options options;
+        // Linking an unlinked device again (last test) completes quickly.
+        options.linkDelayMs = 300;
+        session = new DemoSession(options, this);
         session->setUpModels();
         touch = QTest::createTouchDevice();
         engine = new QQmlApplicationEngine(this);
@@ -870,6 +873,42 @@ private Q_SLOTS:
         QTRY_VERIFY(!chat);
         window->resize(415, 920);
         QTest::qWait(300);
+    }
+
+    // Last: the phone unlinks this device. The chats stay, read only, with a hint above the list; linking again runs
+    // in a layer over them and closes when it worked, without rebuilding the chat list.
+    void unlinkedKeepsChatsAndLinksAgain()
+    {
+        QPointer<QObject> list = window->property("chatListPage").value<QObject *>();
+        QVERIFY(list);
+        session->unlink();
+        QTRY_COMPARE(SigmoModels::api()->accountState(), QStringLiteral("unlinked"));
+        QCOMPARE(window->property("shownRoot").toString(), QStringLiteral("chats"));
+        QCOMPARE(window->property("chatListPage").value<QObject *>(), list.data());
+        QTRY_VERIFY(find("unlinkedBanner")->property("visible").toBool());
+        QVERIFY(rowOf("threadList", 0));
+
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, session->threadByTitle(QStringLiteral("Mia"))));
+        QTRY_VERIFY(window->property("chatPage").value<QObject *>());
+        auto *chat = window->property("chatPage").value<QObject *>();
+        QVERIFY(!chat->property("canWrite").toBool());
+        QVERIFY(chat->property("thread").toMap().value(QStringLiteral("id")).toString().startsWith(QLatin1String("c:")));
+
+        auto *layers = window->property("pageStack").value<QObject *>()->property("layers").value<QObject *>();
+        QVERIFY(layers);
+        const int baseDepth = layers->property("depth").toInt();
+        QVariant page;
+        QMetaObject::invokeMethod(window, "setUpAgain", Q_RETURN_ARG(QVariant, page), Q_ARG(QVariant, QStringLiteral("link")),
+                                  Q_ARG(QVariant, QVariant()));
+        auto *linkPage = page.value<QObject *>();
+        QVERIFY(linkPage);
+        QCOMPARE(layers->property("depth").toInt(), baseDepth + 1);
+        QMetaObject::invokeMethod(linkPage, "start");
+        QTRY_COMPARE_WITH_TIMEOUT(SigmoModels::api()->accountState(), QStringLiteral("registered"), 15000);
+        QTRY_COMPARE(layers->property("depth").toInt(), baseDepth);
+        QCOMPARE(window->property("chatListPage").value<QObject *>(), list.data());
+        QVERIFY(!find("unlinkedBanner")->property("visible").toBool());
+        QTRY_VERIFY(window->property("chatPage").value<QObject *>()->property("canWrite").toBool());
     }
 };
 

@@ -107,6 +107,11 @@ void DemoSession::sendCaptcha()
     demoCommand(u"send_captcha"_s);
 }
 
+void DemoSession::unlink()
+{
+    demoCommand(u"unlink"_s);
+}
+
 void DemoSession::demoCommand(const QString &action, const QString &thread, bool video)
 {
     QJsonObject cmd{{u"cmd"_s, u"demo"_s}, {u"action"_s, action}};

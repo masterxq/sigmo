@@ -182,6 +182,7 @@ Kirigami.Page {
             Kirigami.Action {
                 icon.name: "group"
                 text: i18nc("@action", "New group")
+                visible: Sigmo.registered
                 onTriggered: applicationWindow().openLayer("pages/NewGroupPage.qml")
             },
             Kirigami.Action {
@@ -193,6 +194,7 @@ Kirigami.Page {
             Kirigami.Action {
                 icon.name: "computer-laptop"
                 text: i18nc("@action", "Linked devices")
+                visible: Sigmo.registered
                 onTriggered: applicationWindow().openLayer("pages/LinkedDevicesPage.qml")
             },
             Kirigami.Action {
@@ -249,6 +251,39 @@ Kirigami.Page {
         anchors.fill: parent
         spacing: 0
 
+        // The service no longer accepts this device: it was unlinked on the phone, or the number was registered on
+        // another device. As in Signal Desktop the chats stay readable; nothing can be sent until the device is set
+        // up again (the same account keeps the chats) or the chats are removed.
+        Kirigami.InlineMessage {
+            id: unlinkedBanner
+            objectName: "unlinkedBanner"
+            Layout.fillWidth: true
+            visible: !page.rail && Sigmo.hasAccount && !Sigmo.registered
+            position: Kirigami.InlineMessage.Position.Header
+            type: Kirigami.MessageType.Warning
+            text: Sigmo.primaryDevice
+                  ? i18n("Signal no longer accepts this device for %1, probably because the number was registered on another device. You can still read your chats here. To send again, register the number here again or link Sigmo to the other device.", Sigmo.formatPhone(Sigmo.phoneNumber))
+                  : i18n("This device was unlinked from your Signal account (%1). You can still read your chats here. To send again, link it to your phone.", Sigmo.formatPhone(Sigmo.phoneNumber))
+            actions: [
+                Kirigami.Action {
+                    visible: Sigmo.primaryDevice
+                    icon.name: "contact-new"
+                    text: i18nc("@action:button", "Register again")
+                    onTriggered: page.win.setUpAgain("register")
+                },
+                Kirigami.Action {
+                    icon.name: "phone"
+                    text: Sigmo.primaryDevice ? i18nc("@action:button", "Link") : i18nc("@action:button", "Link again")
+                    onTriggered: page.win.setUpAgain("link")
+                },
+                Kirigami.Action {
+                    icon.name: "edit-delete"
+                    text: i18nc("@action:button", "Remove chats")
+                    onTriggered: page.win.confirmRemoveAccount()
+                }
+            ]
+        }
+
         // Connection: while connecting or fetching, and when offline although it should not be (in "save battery"
         // mode being offline between checks is normal; the settings show when the next check is).
         Rectangle {
@@ -256,7 +291,7 @@ Kirigami.Page {
             readonly property string state: Sigmo.connectionState
             readonly property bool economical: !!Sigmo.settings && Sigmo.settings.syncMode === "economical"
             Layout.fillWidth: true
-            visible: !page.rail && (state === "connecting" || state === "draining"
+            visible: !page.rail && Sigmo.registered && (state === "connecting" || state === "draining"
                                     || (state === "offline" && (Sigmo.connectionError.length > 0 || !economical)))
             implicitHeight: Math.max(connRow.implicitHeight, Style.touchTarget)
             color: Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.neutralTextColor, 0.15)
@@ -307,7 +342,7 @@ Kirigami.Page {
             readonly property var failed: kinds.filter(k => sync[k] && sync[k].state === "failed")
             readonly property bool running: kinds.some(k => sync[k] && (sync[k].state === "requested" || sync[k].state === "running"))
             Layout.fillWidth: true
-            visible: !page.rail && !Sigmo.primaryDevice && (running || failed.length > 0)
+            visible: !page.rail && Sigmo.registered && !Sigmo.primaryDevice && (running || failed.length > 0)
             position: Kirigami.InlineMessage.Position.Header
             type: failed.length > 0 ? Kirigami.MessageType.Warning : Kirigami.MessageType.Information
             text: failed.length > 0 ? i18n("Some data could not be received from your phone. Contacts or groups may be missing.")
@@ -325,7 +360,7 @@ Kirigami.Page {
         // Sending is held until a captcha is solved.
         Kirigami.InlineMessage {
             Layout.fillWidth: true
-            visible: !page.rail && Sigmo.sendCaptchaToken.length > 0
+            visible: !page.rail && Sigmo.registered && Sigmo.sendCaptchaToken.length > 0
             position: Kirigami.InlineMessage.Position.Header
             type: Kirigami.MessageType.Warning
             text: i18n("Signal wants a verification before your messages can be sent.")
@@ -520,7 +555,7 @@ Kirigami.Page {
     }
 
     FloatingActionButton {
-        visible: !page.rail && !page.showArchive && !page.searching
+        visible: !page.rail && !page.showArchive && !page.searching && Sigmo.registered
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: Kirigami.Units.largeSpacing * 2
