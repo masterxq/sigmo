@@ -9,12 +9,15 @@ license = "AGPL-3.0-only"
 [features]
 default = []
 # brings libsignal-net and all its dependencies
-cdsi = ["libsignal-service/cdsi"]
+cdsi = ["libsignal-service/cdsi", "dep:libsignal-net"]
 
 [dependencies]
 libsignal-service = { git = "https://github.com/whisperfish/libsignal-service-rs", rev = "d85018fa2cdf02eb0f818d4564cf1e06c5aa7aa0", default-features = false, features = [
     "phonenumber",
 ] }
+
+# Sigmo: the same libsignal-net as libsignal-service, for the ACI/access key pairs of a CDSI request.
+libsignal-net = { git = "https://github.com/signalapp/libsignal", tag = "v0.106.2", optional = true }
 
 base64 = "0.22"
 chrono = "0.4"

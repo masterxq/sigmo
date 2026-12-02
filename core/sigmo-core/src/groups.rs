@@ -558,7 +558,7 @@ pub(crate) async fn send_update(
         warn!(error = %e, "cannot send group update to the members");
     }
     for aci in extra {
-        if let Err(e) = net.send(ServiceId::Aci(*aci), message.clone(), ts).await {
+        if let Err(e) = net.send(ServiceId::Aci(*aci), message.clone(), ts, false).await {
             warn!(aci = %aci.service_id_string(), error = %e, "cannot send group update");
         }
     }

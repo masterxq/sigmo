@@ -66,4 +66,6 @@ private:
     TrayIndicator *m_tray;
     // The problem notification stands for a send challenge (cleared when it is solved).
     bool m_captchaProblem = false;
+    // The tray and a notification say that the service no longer accepts this device.
+    bool m_unlinkedProblem = false;
 };

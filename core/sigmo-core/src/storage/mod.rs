@@ -162,6 +162,9 @@ async fn run(core: &Rc<Core>) {
         Err(e) => {
             let e = format!("{e:#}");
             warn!(error = %e, "storage service sync failed");
+            if e.contains("unauthorized") {
+                crate::account::check_authorized(core).await;
+            }
             let never_read = kv_i64(core.db.borrow().conn(), KV_CHECKED) == 0;
             if report || never_read {
                 crate::sync::set(core, "groups", "failed", None, Some(&e));

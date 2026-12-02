@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Thread identifiers as used in the interface: "c:<aci>", "g:<group-id-hex>", "n:self".
+//! Thread identifiers as used in the interface: "c:<aci>", "c:PNI:<pni>" (someone found by phone number whose
+//! ACI is not known yet), "g:<group-id-hex>", "n:self".
 
 use anyhow::{anyhow, bail, Result};
+use presage::libsignal_service::protocol::ServiceId;
 use presage::libsignal_service::zkgroup::groups::{GroupMasterKey, GroupSecretParams};
 use uuid::Uuid;
 
@@ -9,13 +11,20 @@ pub const SELF_THREAD: &str = "n:self";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThreadRef {
-    Contact(Uuid),
+    /// A contact by ACI, or by PNI as long as the ACI is unknown.
+    Contact(ServiceId),
     Group(String),
     SelfNote,
 }
 
-pub fn contact_thread(aci: &str) -> String {
-    format!("c:{aci}")
+/// Thread of a contact; `id` is the contact's key: an ACI, or "PNI:<uuid>" (see `contact_key`).
+pub fn contact_thread(id: &str) -> String {
+    format!("c:{id}")
+}
+
+/// The key of a contact in the timeline (contacts, thread ids, authors): the ACI, or "PNI:<uuid>".
+pub fn contact_key(sid: &ServiceId) -> String {
+    sid.service_id_string()
 }
 
 thread_local! {
@@ -48,8 +57,8 @@ pub fn parse_thread(id: &str) -> Result<ThreadRef> {
     if id == SELF_THREAD {
         return Ok(ThreadRef::SelfNote);
     }
-    if let Some(aci) = id.strip_prefix("c:") {
-        return Ok(ThreadRef::Contact(Uuid::parse_str(aci).map_err(|_| anyhow!("invalid thread id: {id}"))?));
+    if let Some(key) = id.strip_prefix("c:") {
+        return parse_contact(key).map(ThreadRef::Contact).ok_or_else(|| anyhow!("invalid thread id: {id}"));
     }
     if let Some(g) = id.strip_prefix("g:") {
         if g.len() == 64 && hex::decode(g).is_ok() {
@@ -57,6 +66,11 @@ pub fn parse_thread(id: &str) -> Result<ThreadRef> {
         }
     }
     bail!("invalid thread id: {id}")
+}
+
+/// A contact key (`contact_key`): an ACI or "PNI:<uuid>".
+pub fn parse_contact(key: &str) -> Option<ServiceId> {
+    ServiceId::parse_from_service_id_string(key)
 }
 
 /// An ACI given by the interface: a UUID, also as contact thread id ("c:<aci>").
@@ -81,7 +95,11 @@ mod tests {
     #[test]
     fn parse() {
         let u = Uuid::new_v4();
-        assert_eq!(parse_thread(&contact_thread(&u.to_string())).unwrap(), ThreadRef::Contact(u));
+        assert_eq!(parse_thread(&contact_thread(&u.to_string())).unwrap(), ThreadRef::Contact(ServiceId::Aci(u.into())));
+        let pni = ServiceId::Pni(u.into());
+        assert_eq!(contact_key(&pni), format!("PNI:{u}"));
+        assert_eq!(parse_thread(&contact_thread(&contact_key(&pni))).unwrap(), ThreadRef::Contact(pni));
+        assert!(parse_thread("c:PNI:nope").is_err());
         assert_eq!(parse_thread("n:self").unwrap(), ThreadRef::SelfNote);
         let g = group_thread(&[3u8; 32]);
         assert!(matches!(parse_thread(&g).unwrap(), ThreadRef::Group(_)));

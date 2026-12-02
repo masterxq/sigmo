@@ -97,11 +97,12 @@ impl Net {
 
     // ------------------------------------------------------------------------------------------- messages
 
-    /// Sends one content to a contact or to our own other devices.
-    pub async fn send(&mut self, to: ServiceId, body: impl Into<ContentBody>, ts: u64) -> Result<()> {
+    /// Sends one content to a contact or to our own other devices. `pni_signature`: the content proves that our
+    /// PNI belongs to our ACI (for someone who wrote to the PNI).
+    pub async fn send(&mut self, to: ServiceId, body: impl Into<ContentBody>, ts: u64, pni_signature: bool) -> Result<()> {
         match self {
             Net::Signal(m) => {
-                m.send_message(to, body, ts).await?;
+                m.send_message_with_pni_signature(to, body, ts, pni_signature).await?;
                 Ok(())
             }
             Net::Demo(d) => d.send(to, body.into(), ts),
@@ -155,7 +156,7 @@ impl Net {
     ) -> Result<LocalBoxStream<'static, Received>> {
         match self {
             Net::Signal(m) => Ok(m.receive_messages_until(stop).await?.boxed_local()),
-            Net::Demo(d) => Ok(d.receive(stop)),
+            Net::Demo(d) => d.receive(stop),
         }
     }
 
@@ -207,19 +208,17 @@ impl Net {
         }
     }
 
-    /// The ACI registered for a phone number (E.164).
-    pub async fn find_by_phone(&self, number: &str) -> Result<Option<Uuid>> {
+    /// The account registered for a phone number (E.164): its ACI when `known` holds it with its access key (the
+    /// service tells the ACI only to who knows the profile key), else its PNI.
+    pub async fn find_by_phone(&self, number: &str, known: Vec<(Aci, [u8; 16])>) -> Result<Option<ServiceId>> {
         match self {
             Net::Signal(m) => {
                 let found = m
                     .clone()
-                    .discover_contacts_by_phone_number([number])
+                    .discover_contacts_with_access_keys([number], known)
                     .await
                     .map_err(|e| anyhow!("contact discovery: {e}"))?;
-                Ok(found.into_iter().find_map(|(_, sid)| match sid {
-                    Some(ServiceId::Aci(a)) => Some(Uuid::from(a)),
-                    _ => None,
-                }))
+                Ok(found.into_iter().find_map(|(_, sid)| sid))
             }
             Net::Demo(d) => Ok(d.find_by_phone(number)),
         }
@@ -254,6 +253,15 @@ impl Net {
                 })
                 .collect()),
             Net::Demo(d) => Ok(d.devices()),
+        }
+    }
+
+    /// Whether the service still accepts this device: `false` once it was unlinked from the account or the
+    /// number was registered elsewhere; an error when the service cannot be reached.
+    pub async fn authorized(&self) -> Result<bool> {
+        match self {
+            Net::Signal(m) => service::credentials_valid(&presage_ext::identified_push_service(m)?).await,
+            Net::Demo(d) => Ok(d.authorized()),
         }
     }
 

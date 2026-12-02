@@ -315,7 +315,27 @@ async fn contact_lookup_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let username = cmd["username"].as_str().map(|s| s.trim().trim_start_matches('@')).filter(|s| !s.is_empty());
     let aci: Uuid = if let Some(phone) = phone {
         let number = normalize_phone(phone).ok_or_else(|| anyhow!("invalid_phone"))?;
-        let aci = net.find_by_phone(&number).await?.ok_or_else(|| anyhow!(service::NOT_FOUND))?;
+        let keys = access_keys(core, &number).await;
+        let found = net.find_by_phone(&number, keys.clone()).await?;
+        info!(access_keys = keys.len(), found = found.as_ref().map_or("none", |s| if matches!(s, ServiceId::Aci(_)) { "aci" } else { "pni" }), "contact discovery");
+        let aci = match found.ok_or_else(|| anyhow!(service::NOT_FOUND))? {
+            ServiceId::Aci(aci) => Uuid::from(aci),
+            // Someone the account does not know yet: the chat starts on the PNI and moves to the ACI once they
+            // answer with their PNI signature.
+            pni @ ServiceId::Pni(_) => {
+                let key = ids::contact_key(&pni);
+                let linked = core.db.borrow().contact_by_pni(&key)?;
+                match linked.as_deref().map(Uuid::parse_str) {
+                    Some(Ok(aci)) => aci,
+                    _ => {
+                        core.db.borrow().upsert_contact(&key, "", "", &number, "")?;
+                        core.emit.emit("contacts_changed", json!({}));
+                        let name = core.db.borrow().display_name(&key)?;
+                        return Ok(json!({"aci": key, "name": name}));
+                    }
+                }
+            }
+        };
         core.db.borrow().upsert_contact(&aci.to_string(), "", "", &number, "")?;
         core.emit.emit("contacts_changed", json!({}));
         aci
@@ -331,6 +351,26 @@ async fn contact_lookup_impl(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     schedule_profile_fetch(core, &aci);
     let name = core.db.borrow().display_name(&aci)?;
     Ok(json!({"aci": aci, "name": name}))
+}
+
+/// ACIs and access keys of the contacts that may own `number` (it or no number known), for contact discovery.
+async fn access_keys(core: &Core, number: &str) -> Vec<(Aci, [u8; 16])> {
+    let candidates: Vec<Uuid> = {
+        let db = core.db.borrow();
+        db.known_acis()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|aci| db.contact_number(aci).is_none_or(|n| n.is_empty() || n == number))
+            .filter_map(|aci| Uuid::parse_str(&aci).ok())
+            .collect()
+    };
+    let mut keys = Vec::new();
+    for uuid in candidates {
+        if let Ok(Some(key)) = core.store.profile_key(&ServiceId::Aci(uuid.into())).await {
+            keys.push((Aci::from(uuid), key.derive_access_key()));
+        }
+    }
+    keys
 }
 
 // ---------------------------------------------------------------------------------------------- blocking

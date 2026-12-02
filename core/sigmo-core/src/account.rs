@@ -28,7 +28,7 @@ use presage_store_sqlite::SqliteStore;
 use rand::distr::{Alphanumeric, SampleString};
 use rand::RngCore;
 use serde_json::{json, Value};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::core::Core;
 use crate::net::Net;
@@ -51,8 +51,23 @@ fn set_state(core: &Core, state: &str) {
     core.emit_account_state();
 }
 
+/// State without a usable registration: `unlinked` while the data of an account is still here (the service
+/// stopped accepting this device, or linking it again was cancelled), else `unregistered`.
+fn idle_state(core: &Core) -> &'static str {
+    if core.db.borrow().self_aci().is_empty() {
+        "unregistered"
+    } else {
+        "unlinked"
+    }
+}
+
 /// Called once when the core starts: loads a registered account if there is one. Never touches the network.
 pub async fn load_on_start(core: &Rc<Core>) {
+    if core.db.borrow().kv_get("state").ok().flatten().as_deref() == Some("unlinked") {
+        // The service refused this device; its registration is not loaded again.
+        set_state(core, "unlinked");
+        return;
+    }
     if let Some(demo) = core.demo.clone() {
         let known = core.db.borrow().kv_get("state").ok().flatten().as_deref() == Some("registered");
         if known || demo.options().registered {
@@ -79,7 +94,40 @@ pub async fn load_on_start(core: &Rc<Core>) {
             }
         }
     }
-    set_state(core, "unregistered");
+    set_state(core, idle_state(core));
+}
+
+/// Asks the service whether it still accepts this device, after the connection ended with an error or a request
+/// was refused. Signal closes the connection of a device that was unlinked (or of an account whose number was
+/// registered elsewhere) and refuses its credentials from then on; such a device must not reconnect forever.
+pub async fn check_authorized(core: &Rc<Core>) {
+    let Ok(net) = core.net() else { return };
+    if core.auth_check.replace(true) {
+        return;
+    }
+    let epoch = core.epoch.get();
+    let answer = net.authorized().await;
+    core.auth_check.set(false);
+    if core.epoch.get() != epoch {
+        return;
+    }
+    match answer {
+        Ok(true) => {}
+        Ok(false) => unlinked(core),
+        Err(e) => debug!(error = %e, "cannot check the credentials"),
+    }
+}
+
+/// The service no longer accepts this device. The registration is dropped from use, the data stays: the chats
+/// remain until the user links or registers again (the same account keeps them) or removes the account.
+fn unlinked(core: &Rc<Core>) {
+    let primary = core.db.borrow().kv_get("primary").ok().flatten().as_deref() == Some("1");
+    warn!(primary, "the service no longer accepts this device (unlinked or registered elsewhere)");
+    core.epoch.set(core.epoch.get() + 1);
+    core.profile_queue.borrow_mut().clear();
+    crate::receive::stop(core);
+    core.net.borrow_mut().take();
+    set_state(core, "unlinked");
 }
 
 /// Files of the account outside the databases.
@@ -218,13 +266,13 @@ pub async fn link_secondary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         Ok(Err(err)) => {
             warn!(error = %err, "linking failed");
             if current {
-                set_state(core, "unregistered");
+                set_state(core, idle_state(core));
             }
             Err(err)
         }
         Err(_) => {
             if current {
-                set_state(core, "unregistered");
+                set_state(core, idle_state(core));
             }
             Err(anyhow!("cancelled"))
         }
@@ -240,7 +288,7 @@ pub fn cancel_linking(core: &Rc<Core>) -> Result<Value> {
     next_linking_attempt(core);
     if running {
         info!("linking cancelled");
-        set_state(core, "unregistered");
+        set_state(core, idle_state(core));
     }
     Ok(json!({"cancelled": running}))
 }

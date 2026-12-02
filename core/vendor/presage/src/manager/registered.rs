@@ -1067,6 +1067,18 @@ impl<S: Store> Manager<S, Registered> {
         &mut self,
         phone_numbers: impl IntoIterator<Item = P>,
     ) -> Result<Vec<(PhoneNumber, Option<ServiceId>)>, Error<S::Error>> {
+        self.discover_contacts_with_access_keys(phone_numbers, []).await
+    }
+
+    /// Sigmo: like [`Self::discover_contacts_by_phone_number`], with the ACIs and access keys (derived from the
+    /// profile keys) of known accounts. The service answers a number with its ACI only when the request carries
+    /// the matching pair; otherwise only with the PNI.
+    #[cfg(feature = "cdsi")]
+    pub async fn discover_contacts_with_access_keys<P: TryIntoE164>(
+        &mut self,
+        phone_numbers: impl IntoIterator<Item = P>,
+        known: impl IntoIterator<Item = (Aci, [u8; 16])>,
+    ) -> Result<Vec<(PhoneNumber, Option<ServiceId>)>, Error<S::Error>> {
         use libsignal_service::websocket::directory::LookupRequest;
 
         let mut ws = self.identified_websocket(false).await?;
@@ -1075,6 +1087,10 @@ impl<S: Store> Manager<S, Registered> {
             new_e164s: phone_numbers
                 .into_iter()
                 .filter_map(|p| p.try_into_e164().ok())
+                .collect(),
+            acis_and_access_keys: known
+                .into_iter()
+                .map(|(aci, access_key)| libsignal_net::cdsi::AciAndAccessKey { aci, access_key })
                 .collect(),
             ..Default::default()
         };
@@ -1116,14 +1132,22 @@ impl<S: Store> Manager<S, Registered> {
         message: impl Into<ContentBody>,
         timestamp: u64,
     ) -> Result<Content, Error<S::Error>> {
+        self.send_message_with_pni_signature(recipient, message, timestamp, false).await
+    }
+
+    /// Sigmo: like [`Self::send_message`]; with `include_pni_signature` the message proves that our PNI belongs
+    /// to our ACI (the recipient wrote to our PNI and does not know the ACI yet).
+    pub async fn send_message_with_pni_signature(
+        &mut self,
+        recipient: impl Into<ServiceId>,
+        message: impl Into<ContentBody>,
+        timestamp: u64,
+        include_pni_signature: bool,
+    ) -> Result<Content, Error<S::Error>> {
         let mut sender = self.new_message_sender().await?;
         let recipient = recipient.into();
 
         let online_only = false;
-        // TODO: Populate this flag based on the recipient information
-        //
-        // Issue <https://github.com/whisperfish/presage/issues/252>
-        let include_pni_signature = false;
         let thread = Thread::Contact(recipient);
         let mut content_body: ContentBody = message.into();
 

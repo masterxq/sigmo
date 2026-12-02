@@ -245,6 +245,13 @@ Kirigami.Page {
             if ((type === "thread_updated" || type === "group_updated") && payload.thread
                     && (payload.thread.id === page.threadId || payload.thread === page.threadId))
                 page.reloadThread();
+            // A chat started on a phone number moved to the account once the other side answered.
+            if (type === "thread_removed" && payload.merged_into && payload.thread === page.threadId && page.visible) {
+                const typed = composer.text;
+                page.win.openThread(payload.merged_into);
+                if (typed && !composer.text)
+                    composer.load(page.threadId, typed);
+            }
         }
         function onWindowActiveChanged() {
             markReadTimer.restart();

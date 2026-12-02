@@ -84,7 +84,7 @@ pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         if let Err(e) = task.await {
             if e.is_panic() {
                 warn!("receive loop panicked");
-                finish(&watcher, generation, Some("internal error".to_owned()));
+                let _ = finish(&watcher, generation, Some("internal error".to_owned()));
             }
         }
         watcher.receive_ended.notify_waiters();
@@ -149,7 +149,9 @@ async fn receive_loop(
     let stream = match net.receive(stop.map(|_| ()).boxed_local()).await {
         Ok(s) => s,
         Err(e) => {
-            finish(&core, generation, Some(e.to_string()));
+            if finish(&core, generation, Some(e.to_string())) {
+                crate::account::check_authorized(&core).await;
+            }
             return;
         }
     };
@@ -199,16 +201,21 @@ async fn receive_loop(
             }
         }
     }
-    finish(&core, generation, error);
+    if finish(&core, generation, error) {
+        crate::account::check_authorized(&core).await;
+    }
 }
 
-fn finish(core: &Core, generation: u64, error: Option<String>) {
+/// Reports the end of the connection of `generation`. Returns whether it ended with an error (and was still the
+/// current one): then the service may have stopped accepting this device, which the caller checks.
+fn finish(core: &Core, generation: u64, error: Option<String>) -> bool {
     if core.receive_generation.get() != generation {
-        return; // superseded by a newer connect or a disconnect
+        return false; // superseded by a newer connect or a disconnect
     }
     core.receiving.borrow_mut().take();
     core.online.set(false);
     let mut ev = json!({"state": "offline"});
+    let failed = error.is_some();
     match error {
         Some(e) => {
             info!(error = %e, "receive loop ended");
@@ -217,20 +224,58 @@ fn finish(core: &Core, generation: u64, error: Option<String>) {
         None => info!("disconnected"),
     }
     core.emit.emit("connection", ev);
+    failed
 }
 
 fn uuid_of(id: &ServiceId) -> String {
     id.raw_uuid().to_string()
 }
 
-/// Thread of a content, following presage's rules (sync transcripts go to the destination).
+/// Thread of a content, following presage's rules (sync transcripts go to the destination). A destination known
+/// only by its PNI is the chat of its ACI once that is known.
 fn thread_of(core: &Core, content: &Content) -> Option<String> {
-    let self_aci = core.db.borrow().self_aci().to_owned();
+    let db = core.db.borrow();
     match Thread::try_from(content).ok()? {
         Thread::Group(mk) => Some(ids::group_thread(&mk)),
         Thread::Contact(sid) => {
-            let u = uuid_of(&sid);
-            Some(if u == self_aci { SELF_THREAD.to_owned() } else { ids::contact_thread(&u) })
+            let mut key = ids::contact_key(&sid);
+            if matches!(sid, ServiceId::Pni(_)) {
+                if let Ok(Some(aci)) = db.contact_by_pni(&key) {
+                    key = aci;
+                }
+            }
+            Some(if key == db.self_aci() { SELF_THREAD.to_owned() } else { ids::contact_thread(&key) })
+        }
+    }
+}
+
+/// Phone number identities: `sender` proved that `pni` is theirs (PNI signature), so the chat that was started
+/// on the PNI moves to the ACI; `sender` wrote to our PNI, so what we send them proves that it is ours.
+fn link_phone_identities(core: &Rc<Core>, content: &Content, sender: &str, self_aci: &str) {
+    let meta = &content.metadata;
+    if sender == self_aci || !matches!(meta.sender, ServiceId::Aci(_)) {
+        return;
+    }
+    if let Some(pni) = meta.pni_verified {
+        let key = ids::contact_key(&ServiceId::Pni(pni));
+        let known = core.db.borrow().contact_by_pni(&key).ok().flatten();
+        if known.as_deref() != Some(sender) {
+            match core.db.borrow().merge_pni_contact(sender, &key) {
+                Ok(moved) => {
+                    info!(aci = %sender, moved = moved.is_some(), "phone number identity linked to its account");
+                    if let Some((from, to)) = moved {
+                        core.emit.emit("thread_removed", json!({"thread": from, "merged_into": to}));
+                        core.emit_thread(&to);
+                    }
+                    core.emit.emit("contacts_changed", json!({}));
+                }
+                Err(e) => warn!(error = %e, "cannot link a phone number identity"),
+            }
+        }
+    }
+    if matches!(meta.destination, ServiceId::Pni(_)) {
+        if let Err(e) = core.db.borrow().set_pni_signature_needed(sender, now_ms()) {
+            warn!(error = %e, "cannot note that a contact needs our PNI signature");
         }
     }
 }
@@ -268,6 +313,7 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
         ts = meta.client_timestamp.timestamp_millis(),
         "incoming"
     );
+    link_phone_identities(core, content, &sender, &self_aci);
     match &content.body {
         ContentBody::DataMessage(dm) => {
             let Some(thread) = thread_of(core, content) else { return Ok(()) };
@@ -383,6 +429,9 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 return Ok(());
             }
             let ts: Vec<i64> = rm.timestamp.iter().map(|t| *t as i64).collect();
+            if status == "delivered" && core.db.borrow().pni_signature_delivered(&sender, &ts)? {
+                debug!(aci = %sender, "our PNI signature arrived");
+            }
             let changed = core.db.borrow().apply_receipt(&sender, &ts, status, ts_server)?;
             for id in changed {
                 core.emit_status(id);

@@ -11,6 +11,9 @@ use serde_json::{json, Value};
 
 const SCHEMA_VERSION: i64 = 2;
 
+/// Prefix of a contact key that is a PNI (`ids::contact_key`).
+pub(crate) const PNI_PREFIX: &str = "PNI:";
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS threads (
@@ -110,7 +113,9 @@ CREATE TABLE IF NOT EXISTS contacts (
     identity_key BLOB,
     verified INTEGER NOT NULL DEFAULT 0,
     about TEXT NOT NULL DEFAULT '',
-    about_emoji TEXT NOT NULL DEFAULT ''
+    about_emoji TEXT NOT NULL DEFAULT '',
+    pni TEXT NOT NULL DEFAULT '',
+    pni_signature INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS scheduled (
     id INTEGER PRIMARY KEY,
@@ -230,6 +235,12 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch(
             "ALTER TABLE contacts ADD COLUMN about TEXT NOT NULL DEFAULT '';
              ALTER TABLE contacts ADD COLUMN about_emoji TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    if !has_column("contacts", "pni")? {
+        conn.execute_batch(
+            "ALTER TABLE contacts ADD COLUMN pni TEXT NOT NULL DEFAULT '';
+             ALTER TABLE contacts ADD COLUMN pni_signature INTEGER NOT NULL DEFAULT 0;",
         )?;
     }
     if !has_column("threads", "removed")? {
@@ -1128,14 +1139,101 @@ impl Timeline {
         Ok(self.conn.query_row("SELECT aci FROM contacts WHERE number = ?1", [number], |r| r.get(0)).optional()?)
     }
 
-    /// ACIs of all known contacts and contact threads (without ourselves).
+    /// ACIs of all known contacts and contact threads (without ourselves and contacts known only by PNI).
     pub fn known_acis(&self) -> Result<Vec<String>> {
         let rows = self
             .conn
             .prepare("SELECT aci FROM contacts UNION SELECT substr(id, 3) FROM threads WHERE kind = 'contact'")?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows.into_iter().filter(|a| *a != self.self_aci).collect())
+        Ok(rows.into_iter().filter(|a| *a != self.self_aci && !a.starts_with(PNI_PREFIX)).collect())
+    }
+
+    /// The phone number of a contact, when it is known.
+    pub fn contact_number(&self, aci: &str) -> Option<String> {
+        self.conn.query_row("SELECT number FROM contacts WHERE aci = ?1", [aci], |r| r.get(0)).optional().ok().flatten()
+    }
+
+    /// The contact (ACI) whose PNI is `pni` ("PNI:<uuid>"), when it is known.
+    pub fn contact_by_pni(&self, pni: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT aci FROM contacts WHERE pni = ?1", [pni], |r| r.get(0)).optional()?)
+    }
+
+    /// Since when `aci` needs our PNI signature in what we send (0: not): set when they wrote to our PNI, so they do
+    /// not know that it belongs to our ACI yet.
+    pub fn pni_signature_since(&self, aci: &str) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT pni_signature FROM contacts WHERE aci = ?1", [aci], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// `aci` wrote to our PNI: what we send them carries the PNI signature from `now` on.
+    pub fn set_pni_signature_needed(&self, aci: &str, now: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO contacts (aci, pni_signature) VALUES (?1, ?2)
+             ON CONFLICT (aci) DO UPDATE SET pni_signature = excluded.pni_signature WHERE pni_signature = 0",
+            params![aci, now],
+        )?;
+        Ok(())
+    }
+
+    /// A delivery receipt of `aci` for messages sent at `timestamps`: one sent with the PNI signature arrived, so they
+    /// know our ACI now. Returns whether the signature is no longer needed.
+    pub fn pni_signature_delivered(&self, aci: &str, timestamps: &[i64]) -> Result<bool> {
+        let since = self.pni_signature_since(aci)?;
+        if since == 0 || !timestamps.iter().any(|t| *t >= since) {
+            return Ok(false);
+        }
+        self.conn.execute("UPDATE contacts SET pni_signature = 0 WHERE aci = ?1", [aci])?;
+        Ok(true)
+    }
+
+    /// The account `aci` proved that `pni` ("PNI:<uuid>") is its PNI: the contact and the chat known only by the PNI
+    /// become those of the ACI (messages, draft, state; a chat of the ACI that exists already takes them in).
+    /// Returns the threads (from, to) when a chat moved.
+    pub fn merge_pni_contact(&self, aci: &str, pni: &str) -> Result<Option<(String, String)>> {
+        let tx = self.conn.unchecked_transaction()?;
+        // The number of the PNI contact goes to the ACI contact when that has none.
+        let number: Option<String> =
+            tx.query_row("SELECT number FROM contacts WHERE aci = ?1", [pni], |r| r.get(0)).optional()?;
+        tx.execute("UPDATE contacts SET pni = '' WHERE pni = ?1 AND aci <> ?2", params![pni, aci])?;
+        tx.execute(
+            "INSERT INTO contacts (aci, number, pni) VALUES (?1, ?2, ?3)
+             ON CONFLICT (aci) DO UPDATE SET pni = excluded.pni,
+                 number = CASE WHEN number = '' THEN excluded.number ELSE number END",
+            params![aci, number.unwrap_or_default(), pni],
+        )?;
+        tx.execute("DELETE FROM contacts WHERE aci = ?1", [pni])?;
+        let (from, to) = (crate::ids::contact_thread(pni), crate::ids::contact_thread(aci));
+        let moved = if tx.query_row("SELECT 1 FROM threads WHERE id = ?1", [&from], |_| Ok(())).optional()?.is_some() {
+            let target_exists = tx.query_row("SELECT 1 FROM threads WHERE id = ?1", [&to], |_| Ok(())).optional()?.is_some();
+            if target_exists {
+                tx.execute(
+                    "UPDATE threads SET draft = (SELECT f.draft FROM threads f WHERE f.id = ?1)
+                     WHERE id = ?2 AND draft = ''",
+                    params![from, to],
+                )?;
+                tx.execute("DELETE FROM threads WHERE id = ?1", [&from])?;
+            } else {
+                tx.execute("UPDATE threads SET id = ?2 WHERE id = ?1", params![from, to])?;
+            }
+            for table in ["messages", "outbox", "scheduled", "storage_pending"] {
+                tx.execute(&format!("UPDATE OR IGNORE {table} SET thread = ?2 WHERE thread = ?1"), params![from, to])?;
+            }
+            tx.execute("DELETE FROM storage_pending WHERE thread = ?1", [&from])?;
+            true
+        } else {
+            false
+        };
+        tx.commit()?;
+        if !moved {
+            return Ok(None);
+        }
+        self.refresh_thread(&to)?;
+        self.refresh_contact_thread_title(aci)?;
+        Ok(Some((from, to)))
     }
 
     /// Group revision of a thread (None for unknown threads).
@@ -1208,9 +1306,9 @@ impl Timeline {
     /// name. Returns whether it was created.
     pub fn ensure_thread_of(&self, id: &str) -> Result<bool> {
         let created = match crate::ids::parse_thread(id)? {
-            crate::ids::ThreadRef::Contact(u) => {
+            crate::ids::ThreadRef::Contact(sid) => {
                 let created = self.ensure_thread(id, "contact", "")?;
-                self.refresh_contact_thread_title(&u.to_string())?;
+                self.refresh_contact_thread_title(&crate::ids::contact_key(&sid))?;
                 created
             }
             crate::ids::ThreadRef::Group(_) => self.ensure_thread(id, "group", "")?,

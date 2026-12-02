@@ -67,8 +67,8 @@ pub fn apply(core: &Rc<Core>, thread: &str, change: Change, origin: Origin) -> R
         if let Some(b) = change.blocked {
             if wanted(Field::Blocked) && b != current.blocked {
                 match &tref {
-                    ThreadRef::Contact(aci) => {
-                        let aci = aci.to_string();
+                    ThreadRef::Contact(sid) => {
+                        let aci = crate::ids::contact_key(sid);
                         db.set_contact_blocked(&aci, b)?;
                         db.refresh_contact_thread_title(&aci)?;
                         contact_blocked = true;

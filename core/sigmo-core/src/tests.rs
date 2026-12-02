@@ -427,9 +427,9 @@ fn send_failures_are_classified() {
     use presage::libsignal_service::prelude::MessageSenderError;
     use presage::libsignal_service::push_service::ServiceError;
     type PErr = presage::Error<presage_store_sqlite::SqliteStoreError>;
-    let proof = MessageSenderError::ProofRequired { token: "t1".into(), options: vec!["recaptcha".into()] };
+    let proof = MessageSenderError::ProofRequired { token: "t1".into(), options: vec!["captcha".into()] };
     let e = anyhow::Error::new(PErr::MessageSenderError(Box::new(proof))).context("sending");
-    assert_eq!(classify(&e), Failure::Proof { token: "t1".into(), options: vec!["recaptcha".into()] });
+    assert_eq!(classify(&e), Failure::Proof { token: "t1".into(), options: vec!["captcha".into()] });
     let io = ServiceError::IO(std::io::Error::other("reset"));
     assert_eq!(classify(&anyhow::Error::new(PErr::ServiceError(io))), Failure::Network);
     let ws = MessageSenderError::ServiceError(ServiceError::WsClosing { reason: "gone" });
@@ -452,13 +452,13 @@ fn captcha_challenge_pauses_the_queue() {
         type PErr = presage::Error<presage_store_sqlite::SqliteStoreError>;
         let proof = presage::libsignal_service::prelude::MessageSenderError::ProofRequired {
             token: "tok".into(),
-            options: vec!["recaptcha".into(), "pushChallenge".into()],
+            options: vec!["captcha".into(), "pushChallenge".into()],
         };
         let e = anyhow::Error::new(PErr::MessageSenderError(Box::new(proof)));
         assert!(!crate::send::on_send_error(&f.core, &item, &e));
         let ev = f.take_events();
         assert_eq!(ev.len(), 1);
-        assert_eq!(ev[0], json!({"ev": "captcha_required", "scope": "send", "token": "tok", "options": ["recaptcha", "pushChallenge"]}));
+        assert_eq!(ev[0], json!({"ev": "captcha_required", "scope": "send", "token": "tok", "options": ["captcha", "pushChallenge"]}));
         assert_eq!(f.core.proof_required.borrow().as_deref(), Some("tok"));
         // The message waits instead of failing; the item is not charged an attempt.
         assert_eq!(f.query(json!({"q": "message", "id": id}))["status"], "pending");

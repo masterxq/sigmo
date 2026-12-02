@@ -31,6 +31,16 @@ impl Demo {
         Self { _dir: dir, core, events }
     }
 
+    /// Stops the core and starts it again on the same directory.
+    fn restart(self, options: Value) -> Self {
+        let Demo { _dir, core, .. } = self;
+        assert!(core.shutdown());
+        drop(core);
+        let events = Events::default();
+        let core = start_demo(_dir.path(), &options.to_string(), Box::new(events.clone())).unwrap();
+        Self { _dir, core, events }
+    }
+
     fn q(&self, q: Value) -> Value {
         serde_json::from_str(&self.core.query(&q.to_string())).unwrap()
     }
@@ -301,8 +311,40 @@ fn contact_lookup_in_the_demo() {
     assert_eq!(d.cmd(json!({"cmd": "contact_lookup", "phone": "+49 151 404 0000"}))["error"], "not_found");
     let found = d.cmd(json!({"cmd": "contact_lookup", "username": "finn.42"}));
     assert_eq!(found["data"]["name"], "Finn Wolf");
+    let found = d.cmd(json!({"cmd": "contact_lookup", "phone": "+4915100000101"}));
+    assert_eq!(found["data"]["name"], "Mia Hoffmann");
+}
+
+#[test]
+fn new_chat_by_number_starts_on_the_pni_and_moves_to_the_account() {
+    let d = Demo::start(json!({}));
+    d.connect();
+    // A stranger: discovery tells only the PNI; the chat starts on it, titled with the number.
     let found = d.cmd(json!({"cmd": "contact_lookup", "phone": "+4915199999999"}));
-    assert_eq!(found["ok"], true);
+    let key = found["data"]["aci"].as_str().unwrap().to_owned();
+    assert!(key.starts_with("PNI:"), "{found}");
+    let pni_thread = format!("c:{key}");
+    let sent = d.cmd(json!({"cmd": "send", "thread": pni_thread, "body": "Hallo, hier ist Alex"}));
+    assert_eq!(sent["ok"], true, "{sent}");
+    let ts = sent["data"]["ts"].clone();
+    assert_eq!(d.q(json!({"q": "thread", "thread": pni_thread}))["title"], "+4915199999999");
+
+    // The delivery receipt proves the PNI to belong to an ACI: the chat moves there with its messages.
+    let merged = d.wait("chat moved", |e| e["ev"] == "thread_removed" && e["thread"] == pni_thread);
+    let aci_thread = merged["merged_into"].as_str().unwrap().to_owned();
+    assert!(!aci_thread.contains("PNI"), "{merged}");
+    assert_eq!(d.q(json!({"q": "thread", "thread": pni_thread})), Value::Null);
+    let thread = d.q(json!({"q": "thread", "thread": aci_thread}));
+    assert_eq!(thread["title"], "+4915199999999");
+    let messages = d.q(json!({"q": "messages", "thread": aci_thread}));
+    assert!(messages.as_array().unwrap().iter().any(|m| m["ts"] == ts), "{messages}");
+    d.wait("read", |e| e["ev"] == "message_updated" && e["message"]["ts"] == ts && e["message"]["status"] == "read");
+    let contacts = d.q(json!({"q": "contacts"}));
+    assert!(!contacts.as_array().unwrap().iter().any(|c| c["aci"].as_str().unwrap().starts_with("PNI:")), "{contacts}");
+
+    // Now the account is known: the same number finds the ACI chat at once.
+    let again = d.cmd(json!({"cmd": "contact_lookup", "phone": "+4915199999999"}));
+    assert_eq!(format!("c:{}", again["data"]["aci"].as_str().unwrap()), aci_thread);
 }
 
 #[test]
@@ -578,4 +620,42 @@ fn scheduled_messages_survive_a_restart() {
     assert_eq!(d.q(json!({"q": "scheduled"}))[0]["body"], "Später");
     // The platform learns the time at start, to plan a wakeup.
     assert_eq!(d.wait("scheduled at start", |e| e["ev"] == "scheduled" && e["next"] != 0)["next"], at);
+}
+
+#[test]
+fn unlinked_device_stops_and_links_again_with_its_chats() {
+    let options = json!({"link_delay_ms": 50});
+    let d = Demo::start(options.clone());
+    d.connect();
+    let mia = d.thread_of("Mia Hoffmann")["id"].clone();
+    let messages = d.q(json!({"q": "messages", "thread": mia})).as_array().unwrap().len();
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "unlink"}))["ok"], true);
+    // The connection ends, the service refuses the device: no reconnecting, the state says why.
+    let state = d.wait("unlinked", |e| e["ev"] == "account_state" && e["state"] == "unlinked");
+    assert_eq!(state["primary"], false);
+    assert_eq!(d.cmd(json!({"cmd": "connect", "mode": "persistent"}))["error"], "not_registered");
+    assert_eq!(d.q(json!({"q": "account"}))["state"], "unlinked");
+
+    // The state survives a restart; the chats are still there.
+    let d = d.restart(options);
+    assert_eq!(d.q(json!({"q": "account"}))["state"], "unlinked");
+    assert_eq!(d.q(json!({"q": "messages", "thread": mia})).as_array().unwrap().len(), messages);
+
+    // Cancelling a new linking goes back to it; linking the same account again keeps the chats.
+    let id = d.core.command(&json!({"cmd": "link_secondary"}).to_string());
+    d.wait("provisioning url", |e| e["ev"] == "provisioning_url");
+    assert_eq!(d.cmd(json!({"cmd": "cancel_linking"}))["data"]["cancelled"], true);
+    d.wait("cancelled", |e| e["ev"] == "result" && e["id"] == id);
+    assert_eq!(d.q(json!({"q": "account"}))["state"], "unlinked");
+    assert_eq!(d.cmd(json!({"cmd": "link_secondary"}))["ok"], true);
+    assert_eq!(d.q(json!({"q": "account"}))["state"], "registered");
+    d.connect();
+    assert!(d.q(json!({"q": "messages", "thread": mia})).as_array().unwrap().len() >= messages);
+
+    // Removing the account of an unlinked device clears it.
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "unlink"}))["ok"], true);
+    d.wait("unlinked again", |e| e["ev"] == "account_state" && e["state"] == "unlinked");
+    assert_eq!(d.cmd(json!({"cmd": "logout"}))["ok"], true);
+    assert_eq!(d.q(json!({"q": "account"}))["state"], "unregistered");
+    assert_eq!(d.q(json!({"q": "threads"})), json!([]));
 }

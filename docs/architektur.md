@@ -170,6 +170,11 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
   Hauptgerät mit `link_device` (Adresse aus dem QR-Code).
 - Ein neu gekoppeltes Gerät benachrichtigt erst, wenn der Storage Service gelesen ist, damit stumme Chats von
   Anfang an still sind.
+- Entkoppelt das Telefon dieses Gerät (oder wird die Nummer anderswo neu registriert), schließt Signal die Verbindung
+  und lehnt die Zugangsdaten ab. Der Kern prüft nach jedem Verbindungsabbruch mit Fehler, ob der Dienst das Gerät
+  noch annimmt, und wechselt sonst in den Zustand `unlinked`: keine Verbindungsversuche mehr, Tray und eine
+  Benachrichtigung sagen es, das Fenster zeigt die Einrichtung mit einem Hinweis. Die Chats bleiben, bis das Gerät
+  neu gekoppelt oder registriert ist (dasselbe Konto behält sie) oder der Nutzer sie entfernt.
 - Der Demo-Dienst hat einen eigenen Storage Service mit denselben Regeln (Version, Konsistenz von Manifest und
   Einträgen) und spielt das Telefon (`demo {action:"phone_state"}`).
 
@@ -182,7 +187,7 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
 | Chats | Text mit Erwähnungen und Textstilen, Antworten (Zitat), Reaktionen, Bearbeiten, Löschen für mich/alle (auch durch Gruppenadmins), Umfragen (anlegen, abstimmen, beenden), Einmal-Ansicht (einmal öffnen), Storys als Eintrag im Chat (24 h, nur lesen), Kontaktkarten, Hinweise für Zahlungen, Geschenke, angeheftete Nachrichten, Gruppenanrufe und neuere Protokollversionen, Lesebestätigungen, Tippanzeige, verschwindende Nachrichten, Entwürfe, geplante Nachrichten (nur auf diesem Gerät, Versand auch aus dem Schlaf), Suche, Stummschalten, Archiv; Stummschalten, Archiv, Blockieren und Löschen für mich mit den eigenen Geräten abgeglichen | DataMessage, EditMessage, ReceiptMessage, TypingMessage, Storage Service, SyncMessage (DeleteForMe, MessageRequestResponse) |
 | Anhänge | Bilder, Dateien, Sprachnachrichten (abspielen, aufnehmen), Sticker anzeigen und aus installierten Paketen senden, Pakete installieren | AttachmentPointer, CDN |
 | Gruppen | Erstellen, Namen/Bild/Beschreibung ändern, Mitglieder einladen/entfernen, Rollen, Verlassen, aus dem Verlauf löschen; per Einladungslink beitreten oder anfragen (Links aus Nachrichten, Browser, `sgnl://`), Anfragen als Admin beantworten; Einladungslink anzeigen und kopieren (verwalten noch nicht) | libsignal-service GroupsManager (presage hat dafür keine API) |
-| Kontakte | neue Chats per Nummer (CDSI) oder Benutzername, optional Telefonbuch (KPeople) | presage `discover_contacts_by_phone_number`, `lookup_username` |
+| Kontakte | neue Chats per Nummer (CDSI, Fremde über ihre PNI bis zur ersten Antwort) oder Benutzername, optional Telefonbuch (KPeople) | presage `discover_contacts_by_phone_number`, `lookup_username` |
 | Sicherheit | Sicherheitsnummer prüfen, Identitätswechsel anzeigen, Blockieren | libsignal IdentityKeyStore |
 | Anrufe | Platzhalter: Knöpfe und Anrufliste vorhanden, eingehende Anrufe als Hinweis | später RingRTC |
 

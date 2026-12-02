@@ -718,7 +718,7 @@ async fn send_receipts(core: &Rc<Core>, items: Vec<OutboxItem>) -> usize {
         let result = async {
             let u = Uuid::parse_str(&author).map_err(|_| anyhow!("permanent: bad author"))?;
             let receipt = ReceiptMessage { r#type: Some(receipt_message::Type::Delivery.into()), timestamp: timestamps };
-            core.net()?.send(ServiceId::Aci(Aci::from(u)), receipt, now_ms() as u64).await?;
+            send_to_contact(core, ServiceId::Aci(Aci::from(u)), receipt, now_ms() as u64).await?;
             anyhow::Ok(())
         }
         .await;
@@ -747,7 +747,8 @@ pub(crate) fn on_send_error(core: &Core, item: &OutboxItem, e: &anyhow::Error) -
     let text = format!("{e:#}");
     let failure = classify(e);
     match &failure {
-        Failure::Proof { token, options } if options.iter().any(|o| o == "recaptcha") => {
+        // The server names the captcha "captcha" (older servers "recaptcha"); "pushChallenge" needs FCM.
+        Failure::Proof { token, options } if options.iter().any(|o| o == "captcha" || o == "recaptcha") => {
             // The server wants a captcha before it accepts more messages: keep the queue, ask the user.
             warn!(kind = %item.kind, "sending needs a captcha");
             *core.proof_required.borrow_mut() = Some(token.clone());
@@ -877,11 +878,36 @@ fn group_context(core: &Core, thread: &str) -> Result<GroupContextV2> {
     Ok(GroupContextV2 { master_key: Some(mk.to_vec()), revision: Some(revision as u32), group_change: None })
 }
 
+/// Sends one content to a contact. Who wrote to our PNI gets the PNI signature with it, until a delivery receipt
+/// shows that a content with it arrived.
+pub(crate) async fn send_to_contact(core: &Rc<Core>, to: ServiceId, body: impl Into<ContentBody>, ts: u64) -> Result<()> {
+    let pni_signature = matches!(to, ServiceId::Aci(_))
+        && core.db.borrow().pni_signature_since(&ids::contact_key(&to)).unwrap_or(0) > 0;
+    let result = core.net()?.send(to, body, ts, pni_signature).await;
+    // A contact's primary device is always addressed, so "no messages" can only concern the copy for our own other
+    // devices, sent after the contact got the message: the last of them was unlinked meanwhile. Retrying would
+    // deliver the message twice.
+    if result.as_ref().is_err_and(no_messages_to_send) {
+        debug!("the message reached the contact; no other device of our own is left for the copy");
+        return Ok(());
+    }
+    result
+}
+
+/// The library found no device to encrypt for (`NoMessagesToSend`).
+fn no_messages_to_send(e: &anyhow::Error) -> bool {
+    type PresageError = presage::Error<presage_store_sqlite::SqliteStoreError>;
+    e.chain().any(|c| {
+        matches!(c.downcast_ref::<PresageError>(),
+            Some(PresageError::MessageSenderError(m)) if matches!(**m, MessageSenderError::NoMessagesToSend))
+    })
+}
+
 /// Sends one content to a thread (contact, group or note to self).
 async fn deliver(core: &Rc<Core>, thread: &str, body: ContentBody, ts: u64) -> Result<()> {
     let mut net = core.net()?;
     match ids::parse_thread(thread)? {
-        ThreadRef::Contact(u) => net.send(ServiceId::Aci(Aci::from(u)), body, ts).await,
+        ThreadRef::Contact(sid) => send_to_contact(core, sid, body, ts).await,
         ThreadRef::SelfNote => send_to_self(&mut net, body, ts).await,
         ThreadRef::Group(_) => net.send_to_group(&master_key(core, thread)?, body, ts).await,
     }
@@ -977,16 +1003,9 @@ async fn send_sync(core: &Rc<Core>, message: SyncMessage) -> Result<()> {
 /// Sends to our own other devices. Without any (a primary device that has not linked one) there is nobody to
 /// reach, which the library reports as `NoMessagesToSend`; that is success, not a failure to retry.
 async fn send_to_self(net: &mut Net, body: ContentBody, ts: u64) -> Result<()> {
-    type PresageError = presage::Error<presage_store_sqlite::SqliteStoreError>;
     let me = net.aci();
-    let result = net.send(ServiceId::Aci(me), body, ts).await;
-    let alone = result.as_ref().err().is_some_and(|e| {
-        e.chain().any(|c| {
-            matches!(c.downcast_ref::<PresageError>(),
-                Some(PresageError::MessageSenderError(m)) if matches!(**m, MessageSenderError::NoMessagesToSend))
-        })
-    });
-    if alone {
+    let result = net.send(ServiceId::Aci(me), body, ts, false).await;
+    if result.as_ref().is_err_and(no_messages_to_send) {
         debug!("no other devices of our own, nothing to send");
         return Ok(());
     }
@@ -1112,7 +1131,7 @@ async fn send_view_once_open(core: &Rc<Core>, p: &Value) -> Result<()> {
     let ts = p["ts"].as_u64().unwrap_or(0);
     if p["receipt"].as_bool() == Some(true) {
         let receipt = ReceiptMessage { r#type: Some(receipt_message::Type::Viewed.into()), timestamp: vec![ts] };
-        core.net()?.send(ServiceId::Aci(Aci::from(author)), receipt, now_ms() as u64).await?;
+        send_to_contact(core, ServiceId::Aci(Aci::from(author)), receipt, now_ms() as u64).await?;
     }
     let open = sync_message::ViewOnceOpen {
         sender_aci: Some(author.to_string()),
@@ -1132,7 +1151,7 @@ async fn send_read(core: &Rc<Core>, p: &Value) -> Result<()> {
             None => by_author.push((a.to_owned(), vec![t as u64])),
         }
     }
-    let mut net = core.net()?;
+    let net = core.net()?;
     let me = net.aci();
     let now = now_ms() as u64;
     let receipts = p["receipts"].as_bool().unwrap_or(true);
@@ -1142,7 +1161,7 @@ async fn send_read(core: &Rc<Core>, p: &Value) -> Result<()> {
             continue;
         }
         let receipt = ReceiptMessage { r#type: Some(receipt_message::Type::Read.into()), timestamp: timestamps.clone() };
-        net.send(ServiceId::Aci(Aci::from(u)), receipt, now).await?;
+        send_to_contact(core, ServiceId::Aci(Aci::from(u)), receipt, now).await?;
     }
     let read: Vec<sync_message::Read> = by_author
         .iter()

@@ -57,6 +57,21 @@ async fn get_bytes(push: &PushService, endpoint: Endpoint<'_>, auth: HttpAuthOve
     Ok(response.bytes().await?.to_vec())
 }
 
+/// Whether the service still accepts the credentials of this device (`GET /v1/accounts/whoami`): `false` after
+/// the device was unlinked or the number was registered again elsewhere (401/403), an error when the service
+/// could not be asked.
+pub async fn credentials_valid(push: &PushService) -> Result<bool> {
+    let response = push
+        .request(Method::GET, Endpoint::service("/v1/accounts/whoami"), HttpAuthOverride::NoOverride)?
+        .send()
+        .await
+        .context("whoami")?;
+    match response.status() {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Ok(false),
+        status => check(status, "whoami").map(|()| true),
+    }
+}
+
 /// Fetches an expiring profile key credential of `aci`; needed to add someone to a group as a full member.
 ///
 /// Same request as `SignalWebSocket::retrieve_expiring_profile_key_credential` in libsignal-service-rs

@@ -519,6 +519,8 @@ pub struct Core {
     /// Profiles waiting to be fetched (ACIs) and whether the fetch worker runs.
     pub profile_queue: RefCell<std::collections::VecDeque<String>>,
     pub profile_worker: Cell<bool>,
+    /// A check whether the service still accepts this device is running (`account::check_authorized`).
+    pub auth_check: Cell<bool>,
     /// The network is metered (command `network`): only voice notes are downloaded automatically.
     pub metered: Cell<bool>,
     /// Mode of the connection: drain closes it after `queue_empty`.
@@ -564,6 +566,7 @@ impl Core {
             storage_write_due: Cell::new(false),
             profile_queue: RefCell::new(Default::default()),
             profile_worker: Cell::new(false),
+            auth_check: Cell::new(false),
             metered: Cell::new(false),
             receive_drain: Cell::new(false),
             receive_generation: Cell::new(0),

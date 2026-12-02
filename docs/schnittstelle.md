@@ -53,7 +53,8 @@ Kennungen durch Pseudonyme und speichert. Ohne `sigmo_log_init` schreibt der Ker
 
 ## Bezeichner
 
-- Thread: `"c:<aci-uuid>"` (Einzelchat), `"g:<group-id-hex>"` (Gruppe v2, Gruppen-ID = 32 Byte hex), `"n:self"` (Notiz an mich).
+- Thread: `"c:<aci-uuid>"` (Einzelchat), `"c:PNI:<pni-uuid>"` (Einzelchat mit jemandem, den nur die Nummer gefunden hat,
+  siehe Neuer Chat per Nummer), `"g:<group-id-hex>"` (Gruppe v2, Gruppen-ID = 32 Byte hex), `"n:self"` (Notiz an mich).
 - Nachricht: Signal kennt eine Nachricht über (Autor-ACI, Sendezeitstempel ms). Lokal zusätzlich `id` (int64, Zeilen-ID).
 - Zeiten: Millisekunden seit Epoche (int64).
 - Dateien: absolute Pfade.
@@ -73,7 +74,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `cancel_linking` | | beendet ein laufendes Koppeln (`account_state` `unregistered`); `data {cancelled}` (false: lief keins) |
 | `register_primary` | `phone` (E.164), `captcha` (optional), `transport` `sms`/`voice` | `registration {step, ...}`; Sitzung bleibt erhalten, `voice` danach in derselben Sitzung. Der Server ruft erst an, nachdem in der Sitzung eine SMS versucht wurde: `voice` als erste Anforderung schickt dann stattdessen die SMS (`code_sent` mit `voice_refused`) |
 | `confirm_code` | `code` | `account_state`; bei Registrierungssperre `registration {step:"failed", message:"registration_lock"}` und Fehler `registration_lock` (Wiederherstellen per Signal-PIN gibt es nicht, siehe Architektur) |
-| `logout` | | Konto lokal entfernen |
+| `logout` | | Konto lokal entfernen (auch im Zustand `unlinked`: löscht die verbliebenen Chats) |
 | `devices` | | `result.data.devices [{id, name, created, last_seen, this_device}]` |
 | `link_device` | `url` (`sgnl://linkdevice?uuid=…&pub_key=…` aus dem QR-Code des neuen Geräts) | nur auf dem Hauptgerät: koppelt das neue Gerät; `data {}`; Fehler `invalid_link` |
 | `unlink_device` | `device_id` | |
@@ -110,7 +111,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `group_join` | `link` | beitreten (`data {thread, state:"member"}`, Systemnachricht `member_joined`, die Mitglieder bekommen die Änderung) oder bei Freigabe anfragen (`state:"requested"`: Platzhalter-Chat mit `requested:true`, `left:true` und Systemnachricht `join_requested`, siehe Beitrittsanfrage); schon Mitglied: sofort `member`. Fehler wie `group_link_info` |
 | `group_join_cancel` | `group` | eigene Anfrage zurückziehen: `data {thread, state:"cancelled"}` und `thread_removed`; hat ein Admin inzwischen zugestimmt, bleibt die Gruppe (`state:"member"`). Fehler `not_found` (keine offene Anfrage), `link_inactive` |
 | `profile_set` | `given_name`, `family_name`, `about`, `avatar` (Pfad, `""` entfernt, fehlt = unverändert) | `profile_updated`; `data` wie Abfrage `profile` |
-| `contact_lookup` | `phone` oder `username` | `result.data {aci, name}` oder Fehler `not_found` |
+| `contact_lookup` | `phone` oder `username` | `result.data {aci, name}` oder Fehler `not_found`; `aci` ist bei einer Nummer, deren Konto Sigmo nicht kennt, `PNI:<uuid>` (Chat `c:PNI:<uuid>`, siehe Neuer Chat per Nummer) |
 | `attachment_download` | `message_id`, `index` | `message_updated`; `data {file}` oder `{already:true}` |
 | `block` | `aci` oder `group`, `blocked` | `thread_updated`, `contacts_changed`; `data {blocked, synced}` (`synced`: Blocklisten-Sync an die eigenen Geräte liegt in der Warteschlange); außerdem in den Storage Service |
 | `verify_identity` | `aci`, `verified` | `data {safety_number, verified}` |
@@ -155,7 +156,8 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
   `voice_available {in_seconds:0, sms_unavailable:true}`; ein Anruf vor dem ersten SMS-Versuch wird wie beim Server abgelehnt; `confirm_code`: 6 Ziffern gelten, beginnt der Code mit `9`, kommt die
   Registrierungssperre (`failed`, Fehler `registration_lock`), sonst `wrong_code`.
 - `contact_lookup`: bekannte Nummern und Benutzernamen (`finn.42`) finden ihre Person, eine Nummer mit `404`
-  niemanden (`not_found`), jede andere Nummer die Beispielperson „Paula Richter“.
+  niemanden (`not_found`), jede andere Nummer die Beispielperson „Paula Richter“ als Fremde, nur über ihre PNI (Chat
+  `c:PNI:…`); ihre Zustellquittung trägt die PNI-Signatur und verschiebt den Chat auf ihre ACI.
 - Beispieldaten (feste ACIs, Nummern `+49151000001xx`, eigene Nummer `+4915100000000`, Name Alex Berger):
   Einzelchats mit Bildern, Sprachnachrichten (WAV, mit `duration_ms`), Sticker, Zitat, Reaktionen, bearbeiteter
   und gelöschter Nachricht, PDF (`remote`), verschwindenden Nachrichten, `identity_changed`; Gruppen mit Admins,
@@ -180,6 +182,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `call` | `thread`, `video` | eingehender Anruf (`call_incoming`) |
 | `send_captcha` | | der Dienst verlangt vor dem nächsten Senden eine Prüfung (`captcha_required`); `submit_captcha` mit beliebigem `captcha` löst sie |
 | `phone_state` | `thread`, `muted_until`, `archived` (je optional) | das Telefon schaltet den Chat stumm bzw. archiviert ihn: neuer Eintrag im Storage Service der Attrappe, `FetchLatest` an dieses Gerät; Fehler, wenn das Telefon keinen Eintrag für den Chat hat |
+| `unlink` | | das Telefon entkoppelt dieses Gerät: die Verbindung endet, der Dienst lehnt das Gerät ab (Zustand `unlinked`); `link_secondary` koppelt wieder |
 
 - Ein Neustart mit demselben Ordner behält die Datenbank; Gruppenänderungen und Storage-Service-Einträge der
   vorigen Sitzung kennt die Attrappe dann nicht mehr (sie beginnt wieder mit den Beispieldaten).
@@ -188,7 +191,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 
 | ev | Felder |
 |---|---|
-| `account_state` | `state` `unregistered`/`linking`/`registering`/`registered`, `number`, `aci`, `device_id`, `primary` |
+| `account_state` | `state` `unregistered`/`linking`/`registering`/`registered`/`unlinked`, `number`, `aci`, `device_id`, `primary` (siehe Abgemeldetes Gerät) |
 | `provisioning_url` | `url` |
 | `registration` | `step` `captcha_required`/`code_sent`/`voice_available` `{in_seconds}`/`failed`, `message` (Felder je Schritt siehe unten) |
 | `connection` | `state` `offline`/`connecting`/`online`/`draining`, `error` (nur bei `offline` nach Abbruch) |
@@ -199,7 +202,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `message_updated` | `message` |
 | `message_removed` | `thread`, `id` |
 | `thread_updated` | `thread` (siehe unten) |
-| `thread_removed` | `thread` |
+| `thread_removed` | `thread`, `merged_into` (nur wenn ein Chat per Nummer zum Chat des Kontos wurde: dessen ID; die Oberfläche zeigt dann ihn) |
 | `typing` | `thread`, `author`, `started` |
 | `unread_total` | `count` - Summe `unread` aller nicht stummgeschalteten Threads (archivierte zählen mit); kommt auch einmal beim Start |
 | `notify` | `thread`, `message_id`, `title` (Chatname), `body` (Text, sonst wie `thread.last_snippet`), `mentions` und `kind` (wie `thread.last_mentions`/`last_kind`), `author` (ACI des Autors), `sender_name` (sein Name), `avatar` - nur für neue, ungelesene Nachrichten (`kind:"text"`) von anderen, nicht für eigene oder Systemnachrichten; in stummen Chats nur, wenn die Nachricht uns erwähnt und der Chat das erlaubt (Storage-Service-Feld `dontNotifyForMentionsIfMuted` der Gruppe nicht gesetzt; ohne Eintrag erlaubt, wie bei Signal); auf einem neu gekoppelten Gerät erst nach dem ersten Lesen des Storage Service |
@@ -210,7 +213,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `call_incoming` | `thread`, `video` - Platzhalter, Anrufe noch nicht umgesetzt |
 | `error` | `scope` (`account`, `send`), `message` - `send` nur für endgültig gescheiterte Aktionen des Nutzers (Nachricht, Reaktion, Bearbeiten, Löschen, Timer), nicht für Quittungen und Sync-Nachrichten |
 | `options` | `read_receipts`, `typing_indicators`, `link_previews`, `auto_download_max_bytes` - nach `set_options` oder Sync vom Hauptgerät |
-| `captcha_required` | `scope` (`send`), `token`, `options` (z. B. `["recaptcha","pushChallenge"]`) - der Server nimmt erst nach einer Prüfung wieder Nachrichten an (siehe unten) |
+| `captcha_required` | `scope` (`send`), `token`, `options` (z. B. `["captcha","pushChallenge"]`) - der Server nimmt erst nach einer Prüfung wieder Nachrichten an (siehe unten) |
 | `scheduled` | `thread` (dessen geplante Nachrichten sich änderten; leer beim Start), `next` (Zeit der frühesten geplanten Nachricht aller Chats, 0 = keine) - kommt beim Start, nach jeder Änderung und wenn eine fällig wurde (siehe Geplante Nachrichten) |
 
 ### Felder von `registration`
@@ -221,6 +224,37 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `voice_available` | `in_seconds`; kommt direkt nach `code_sent`, sobald der Server `nextCall` liefert. Mit `sms_unavailable: true` statt `code_sent`, wenn der Server für die Nummer keine SMS zulässt (Festnetz); dann nur `transport: "voice"` |
 | `captcha_required` | - (Captcha von `https://signalcaptchas.org/registration/generate.html`, dann `register_primary` mit `captcha`) |
 | `failed` | `message` (`rate_limited`, `wrong code`, `verification session expired`, `registration_lock` (mit `time_remaining`; Wiederherstellen per PIN ist nicht umgesetzt) oder Servertext), ggf. `retry_after` (Sekunden), `next_sms`, `next_call` |
+
+### Neuer Chat per Nummer
+
+Die Kontaktsuche (CDSI) nennt zu einer Nummer die ACI nur, wenn die Anfrage den passenden Zugriffsschlüssel (aus dem
+Profilschlüssel) mitbringt; sonst nur die PNI (Telefonnummer-Identität). `contact_lookup {phone}` schickt die
+ACIs und Zugriffsschlüssel der bekannten Kontakte mit, deren Nummer passt oder unbekannt ist. Kennt Sigmo das Konto
+nicht, beginnt der Chat auf der PNI:
+
+- Kontakt `PNI:<uuid>` mit der Nummer, Chat `c:PNI:<uuid>` (Titel: Nummer). Gesendet wird an die PNI, ohne Sealed
+  Sender (der Server verlangt dabei bei neuen Konten eher ein Captcha, siehe unten).
+- Das Gegenüber beweist in seinen Antworten (auch in der Zustellquittung) mit einer PNI-Signatur, dass die PNI zu
+  seiner ACI gehört. Dann wird der Chat zum Chat der ACI (`thread_removed {thread, merged_into}`, `thread_updated`,
+  `contacts_changed`): Nachrichten, Entwurf und Warteschlange ziehen um, ein schon vorhandener Chat der ACI nimmt sie
+  auf; die Nummer bleibt am Kontakt. Eine spätere Suche nach der Nummer findet die ACI.
+- Umgekehrt: Schreibt jemand an unsere PNI, trägt alles, was Sigmo ihm schickt, die PNI-Signatur, bis eine
+  Zustellquittung für eine solche Nachricht kommt.
+
+### Abgemeldetes Gerät
+
+Signal schließt die Verbindung eines Geräts, das vom Hauptgerät entkoppelt wurde (oder dessen Nummer anderswo neu
+registriert wurde), mit Code 4401 und lehnt seine Zugangsdaten danach ab (Verbindungsaufbau scheitert, HTTP 401/403).
+Endet eine Verbindung mit Fehler oder lehnt der Storage Service die Anmeldung ab, fragt der Kern den Dienst
+(`GET /v1/accounts/whoami`). Antwortet er mit 401/403, gilt das Gerät als abgemeldet:
+
+- `account_state {state:"unlinked"}` mit Nummer, ACI und `primary` des alten Kontos; der Zustand bleibt über
+  Neustarts erhalten. Der Kern verbindet nicht mehr (`connect` und andere Befehle mit Netz: `not_registered`), die
+  Plattform versucht es auch nicht (nur `registered` verbindet).
+- Die Daten bleiben: `link_secondary` oder `register_primary` richten das Gerät neu ein; ist es dasselbe Konto (ACI),
+  bleiben die Chats, sonst werden sie gelöscht. Ein abgebrochener Kopplungsversuch kehrt zu `unlinked` zurück.
+  `logout` entfernt die Daten.
+- Ohne Netz oder bei anderen Antworten bleibt alles, wie es ist (der nächste Abbruch fragt erneut).
 
 ### Verbindung
 
@@ -240,11 +274,12 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 
 ### Captcha beim Senden
 
-Verlangt der Server beim Senden eine Prüfung (HTTP 428, ProofRequired) und bietet `recaptcha` an, bleibt die
-Nachricht `pending`, die Warteschlange hält an und es kommt einmal `captcha_required {scope:"send", token, options}`.
+Verlangt der Server beim Senden eine Prüfung (HTTP 428, ProofRequired) und bietet `captcha` an (ältere Server:
+`recaptcha`), bleibt die Nachricht `pending`, die Warteschlange hält an und es kommt einmal
+`captcha_required {scope:"send", token, options}`. Das betrifft vor allem neue Konten, die Fremden schreiben.
 Die Oberfläche zeigt `https://signalcaptchas.org/challenge/generate.html` (nicht die Registrierungsseite), nimmt den
 `signalcaptcha://`-Link entgegen und schickt `submit_captcha {token, captcha}`. Danach geht die Warteschlange weiter.
-Ohne `recaptcha` in `options` (nur Push-Prüfung, die Sigmo nicht kann) wird die Nachricht `failed` und es kommt
+Ohne `captcha` in `options` (nur Push-Prüfung, die Sigmo nicht kann) wird die Nachricht `failed` und es kommt
 `error {scope:"send"}`. Nach einem Neustart fragt der Server beim nächsten Versuch erneut.
 
 ### Sync

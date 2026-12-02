@@ -13,7 +13,7 @@ use presage::libsignal_service::proto::{
     ContactRecord, GroupV2Record, StoryDistributionListRecord,
     DataMessage, EditMessage, GroupContextV2, ReceiptMessage, StoryMessage, SyncMessage, TextAttachment,
 };
-use presage::libsignal_service::protocol::{Aci, IdentityKeyPair, IdentityKeyStore, ProtocolAddress, ServiceId};
+use presage::libsignal_service::protocol::{Aci, IdentityKeyPair, IdentityKeyStore, Pni, ProtocolAddress, ServiceId};
 use presage::libsignal_service::zkgroup::profiles::ProfileKey;
 use presage::model::contacts::Contact;
 use presage::model::messages::Received;
@@ -34,15 +34,22 @@ pub fn seed_bytes(n: u64) -> [u8; 32] {
     StdRng::seed_from_u64(0x5167_6d6f_0000_0000 ^ n).random()
 }
 
-fn aci(n: u64) -> Aci {
+fn uuid(n: u64) -> Uuid {
     let b = seed_bytes(n);
-    Aci::from(uuid::Builder::from_random_bytes(b[..16].try_into().expect("16 bytes")).into_uuid())
+    uuid::Builder::from_random_bytes(b[..16].try_into().expect("16 bytes")).into_uuid()
+}
+
+fn aci(n: u64) -> Aci {
+    Aci::from(uuid(n))
 }
 
 /// A person of the demo world.
 pub struct Person {
     pub key: &'static str,
     pub aci: Aci,
+    /// Phone number identity; contact discovery answers with it alone for people whose profile key the account
+    /// does not know (the ACI needs the access key).
+    pub pni: Pni,
     pub given: &'static str,
     pub family: &'static str,
     pub number: &'static str,
@@ -95,6 +102,7 @@ pub fn people() -> People {
         .map(|((key, given, family, number, username, about, look), n)| Person {
             key,
             aci: aci(n),
+            pni: Pni::from(uuid(600 + n)),
             given,
             family,
             number,

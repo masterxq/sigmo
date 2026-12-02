@@ -35,7 +35,7 @@ use presage::libsignal_service::proto::{
     self, attachment_pointer, call_message, group_change::Actions, receipt_message, sync_message, typing_message,
     AttachmentPointer, CallMessage, DataMessage, ReceiptMessage, SyncMessage, TypingMessage,
 };
-use presage::libsignal_service::protocol::{Aci, DeviceId, ServiceId};
+use presage::libsignal_service::protocol::{Aci, DeviceId, Pni, ServiceId};
 use presage::libsignal_service::push_service::{ProofRequired, ServiceError};
 use presage::libsignal_service::sender::AttachmentSpec;
 use presage::libsignal_service::websocket::registration::RegistrationSessionMetadataResponse;
@@ -136,6 +136,8 @@ pub struct Server {
     join_requests: RefCell<HashMap<[u8; 32], u64>>,
     /// Sync messages this device sent to the account's other devices (what the phone received).
     pub(crate) own_syncs: RefCell<Vec<SyncMessage>>,
+    /// The phone removed this device from the account (`demo {action:"unlink"}`); linking again ends it.
+    removed: Cell<bool>,
 }
 
 const OWN_NUMBER: &str = "+4915100000000";
@@ -191,6 +193,7 @@ impl Server {
             storage: RefCell::new(Default::default()),
             join_requests: RefCell::new(HashMap::new()),
             own_syncs: RefCell::new(Vec::new()),
+            removed: Cell::new(false),
         }
     }
 
@@ -284,7 +287,10 @@ impl Server {
         }
     }
 
-    pub fn receive(self: &Rc<Self>, stop: LocalBoxFuture<'static, ()>) -> LocalBoxStream<'static, Received> {
+    pub fn receive(self: &Rc<Self>, stop: LocalBoxFuture<'static, ()>) -> Result<LocalBoxStream<'static, Received>> {
+        if self.removed.get() {
+            bail!("websocket upgrade failed");
+        }
         let (tx, rx) = mpsc::unbounded();
         for item in self.queued.borrow_mut().drain(..) {
             let _ = tx.unbounded_send(item);
@@ -295,7 +301,7 @@ impl Server {
             tokio::task::spawn_local(simulate(self.clone()));
         }
         let server = self.clone();
-        rx.then(move |item| {
+        Ok(rx.then(move |item| {
             let server = server.clone();
             async move {
                 fixtures::remember_profile_key(&server.store, &item).await;
@@ -304,7 +310,7 @@ impl Server {
             }
         })
         .take_until(stop)
-        .boxed_local()
+        .boxed_local())
     }
 
     /// What the receive path of the service does before it hands a group message out: a group it does not know
@@ -342,7 +348,7 @@ impl Server {
         match self.challenge.borrow().as_ref() {
             Some(token) => Err(ServiceError::ProofRequiredError(ProofRequired {
                 token: token.clone(),
-                options: vec!["recaptcha".into(), "pushChallenge".into()],
+                options: vec!["captcha".into(), "pushChallenge".into()],
             })
             .into()),
             None => Ok(()),
@@ -351,13 +357,18 @@ impl Server {
 
     pub fn send(self: &Rc<Self>, to: ServiceId, body: ContentBody, ts: u64) -> Result<()> {
         self.check_challenge()?;
-        let to = to.raw_uuid();
-        if to == Uuid::from(self.me) {
+        if to == ServiceId::Aci(self.me) {
             self.from_own_devices(&body);
             return Ok(());
         }
-        let person = self.person(to).filter(|p| p.reachable).ok_or(ServiceError::UnregisteredRecipient)?;
-        self.answer(person.aci, &body, ts);
+        let person = match to {
+            ServiceId::Aci(a) => self.person(a.into()),
+            ServiceId::Pni(p) => self.people.iter().find(|x| x.pni == p),
+        };
+        let person = person.filter(|p| p.reachable).ok_or(ServiceError::UnregisteredRecipient)?;
+        // Who was written to on the PNI proves in the answers that it belongs to the ACI.
+        let via_pni = matches!(to, ServiceId::Pni(_)).then_some(person.pni);
+        self.answer(person.aci, &body, ts, via_pni);
         Ok(())
     }
 
@@ -370,14 +381,14 @@ impl Server {
         };
         for aci in members {
             if self.person(aci.into()).is_some_and(|p| p.reachable) {
-                self.answer(aci, &body, ts);
+                self.answer(aci, &body, ts, None);
             }
         }
         Ok(())
     }
 
     /// What a recipient's phone does with a message: receipts, and a reply when simulating.
-    fn answer(self: &Rc<Self>, from: Aci, body: &ContentBody, ts: u64) {
+    fn answer(self: &Rc<Self>, from: Aci, body: &ContentBody, ts: u64, pni: Option<Pni>) {
         let visible = match body {
             ContentBody::DataMessage(dm) => {
                 dm.body.is_some() || !dm.attachments.is_empty() || dm.sticker.is_some() || dm.poll_create.is_some()
@@ -390,7 +401,8 @@ impl Server {
         }
         let receipt = |kind: receipt_message::Type| ReceiptMessage { r#type: Some(kind.into()), timestamp: vec![ts] };
         let now = now_ms() as u64;
-        let delivered = self.content(from, 1, now, receipt(receipt_message::Type::Delivery).into());
+        let mut delivered = self.content(from, 1, now, receipt(receipt_message::Type::Delivery).into());
+        delivered.metadata.pni_verified = pni;
         let read = self.content(from, 1, now + 1500, receipt(receipt_message::Type::Read).into());
         self.push_later(Duration::from_millis(600), Received::Content(Box::new(delivered)));
         self.push_later(Duration::from_millis(2000), Received::Content(Box::new(read)));
@@ -489,14 +501,16 @@ impl Server {
         Ok(())
     }
 
-    /// Contact discovery: a known number finds its person, a number containing "404" nobody, any other
-    /// number the sample person kept for this.
-    pub fn find_by_phone(&self, number: &str) -> Option<Uuid> {
+    /// Contact discovery: a known number finds its person by ACI, a number containing "404" nobody, any other
+    /// number the sample person kept for this, a stranger to the account: by PNI only.
+    pub fn find_by_phone(&self, number: &str) -> Option<ServiceId> {
         if number.contains("404") {
             return None;
         }
-        let p = self.people.iter().find(|p| p.number == number).or_else(|| self.people.iter().find(|p| p.key == "paula"));
-        p.map(|p| p.aci.into())
+        match self.people.iter().find(|p| p.number == number && p.key != "paula") {
+            Some(p) => Some(p.aci.into()),
+            None => self.people.iter().find(|p| p.key == "paula").map(|p| p.pni.into()),
+        }
     }
 
     pub fn find_by_username(&self, username: &str) -> Option<Uuid> {
@@ -532,6 +546,19 @@ impl Server {
             bail!(crate::service::NOT_FOUND);
         }
         Ok(())
+    }
+
+    /// Whether the service still accepts this device.
+    pub fn authorized(&self) -> bool {
+        !self.removed.get()
+    }
+
+    /// The phone removes this device from the account: the connection closes, the service refuses it from now on.
+    fn unlink_this_device(&self) {
+        self.removed.set(true);
+        self.inbox.borrow_mut().take();
+        let own = self.account.borrow().device_id;
+        self.devices.borrow_mut().retain(|d| d.id != own);
     }
 
     // ---------------------------------------------------------------------------------------------- groups
@@ -799,6 +826,12 @@ impl Server {
 
     /// Linking completed: the demo account as a linked device.
     pub fn linked(&self) {
+        self.removed.set(false);
+        let mut devices = self.devices.borrow_mut();
+        if !devices.iter().any(|d| d.id == THIS_DEVICE) {
+            devices.push(Device { id: THIS_DEVICE, name: "Sigmo".into(), created: now_ms(), last_seen: now_ms() });
+        }
+        drop(devices);
         *self.account.borrow_mut() = DemoAccount { number: OWN_NUMBER.into(), device_id: THIS_DEVICE, primary: false };
     }
 
@@ -807,8 +840,8 @@ impl Server {
     /// A person of a thread: the contact, or the first other member of a group.
     fn sender_of(&self, thread: &str) -> Result<(Aci, Option<[u8; 32]>)> {
         match crate::ids::parse_thread(thread)? {
-            crate::ids::ThreadRef::Contact(u) => {
-                Ok((self.person(u).ok_or_else(|| anyhow!(crate::service::NOT_FOUND))?.aci, None))
+            crate::ids::ThreadRef::Contact(sid) => {
+                Ok((self.person(sid.raw_uuid()).ok_or_else(|| anyhow!(crate::service::NOT_FOUND))?.aci, None))
             }
             crate::ids::ThreadRef::Group(_) => {
                 let mk = self.group_key(thread)?;
@@ -1017,6 +1050,7 @@ pub async fn command(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
             server.answer_join_request(&mk, cmd["approve"].as_bool().unwrap_or(true))?
         }
         "phone_state" => server.phone_state(thread, cmd["muted_until"].as_i64(), cmd["archived"].as_bool())?,
+        "unlink" => server.unlink_this_device(),
         other => bail!("unknown demo action {other}"),
     }
     Ok(json!({}))

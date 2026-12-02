@@ -256,7 +256,7 @@ fn target(core: &Core, a: &AddressableMessage) -> Option<(String, i64)> {
 fn conversation(core: &Core, thread: &str) -> Result<ConversationIdentifier> {
     use conversation_identifier::Identifier;
     let id = match ids::parse_thread(thread)? {
-        ThreadRef::Contact(aci) => Identifier::ThreadServiceId(aci.to_string()),
+        ThreadRef::Contact(sid) => Identifier::ThreadServiceId(sid.service_id_string()),
         ThreadRef::Group(hex_id) => Identifier::ThreadGroupId(hex::decode(hex_id)?),
         ThreadRef::SelfNote => Identifier::ThreadServiceId(core.db.borrow().self_aci().to_owned()),
     };
