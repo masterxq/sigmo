@@ -17,6 +17,8 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 rusqlite = { version = "0.38", default-features = false }
+# same version as presage-store-sqlite; only for turning off its statement log, which would show `PRAGMA key`
+sqlx = { version = "0.9.1", default-features = false }
 rand = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 base64 = "0.22"

@@ -354,6 +354,8 @@ pub(crate) async fn open_store(config: &Config) -> Result<SqliteStore> {
     if !config.db_key.is_empty() {
         options = options.pragma("key", crate::timeline::sqlcipher_key_pragma(&config.db_key));
     }
+    // sqlx logs statements (slow ones as warnings) with their text, which includes `PRAGMA key`.
+    options = sqlx::ConnectOptions::disable_statement_logging(options);
     Ok(SqliteStore::open_with_options(options, OnNewIdentity::Trust).await?)
 }
 

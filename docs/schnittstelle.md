@@ -150,7 +150,8 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
   wird nach dem ersten `connect` `failed` (mit `error {scope:"send"}`). Ein gekoppeltes Demo-Gerät fordert wie
   echt Kontakte, Blockliste und Einstellungen an und bekommt sie.
 - Registrieren: `register_primary` ohne `captcha` -> `captcha_required`, mit beliebigem `captcha` -> `code_sent`
-  (und `voice_available`); `confirm_code`: 6 Ziffern gelten, beginnt der Code mit `9`, kommt die
+  (und `voice_available`), für deutsche Festnetznummern (`+49`, nicht `+491`) statt SMS gleich
+  `voice_available {in_seconds:0, sms_unavailable:true}`; `confirm_code`: 6 Ziffern gelten, beginnt der Code mit `9`, kommt die
   Registrierungssperre (`failed`, Fehler `registration_lock`), sonst `wrong_code`.
 - `contact_lookup`: bekannte Nummern und Benutzernamen (`finn.42`) finden ihre Person, eine Nummer mit `404`
   niemanden (`not_found`), jede andere Nummer die Beispielperson „Paula Richter“.
@@ -216,7 +217,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | step | Felder |
 |---|---|
 | `code_sent` | `transport` (`sms`/`voice`), `next_sms`, `next_call`, `next_verification_attempt` (Sekunden oder null) |
-| `voice_available` | `in_seconds`; kommt direkt nach `code_sent`, sobald der Server `nextCall` liefert |
+| `voice_available` | `in_seconds`; kommt direkt nach `code_sent`, sobald der Server `nextCall` liefert. Mit `sms_unavailable: true` statt `code_sent`, wenn der Server für die Nummer keine SMS zulässt (Festnetz); dann nur `transport: "voice"` |
 | `captcha_required` | - (Captcha von `https://signalcaptchas.org/registration/generate.html`, dann `register_primary` mit `captcha`) |
 | `failed` | `message` (`rate_limited`, `wrong code`, `verification session expired`, `registration_lock` (mit `time_remaining`; Wiederherstellen per PIN ist nicht umgesetzt) oder Servertext), ggf. `retry_after` (Sekunden), `next_sms`, `next_call` |
 

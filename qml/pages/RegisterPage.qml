@@ -15,6 +15,8 @@ Kirigami.ScrollablePage {
     property string step: "phone"
     property string phone
     property string code
+    // How the code comes: sms | voice | none (the number cannot receive SMS, a call has to be requested)
+    property string codeVia: "sms"
     property bool busy: false
     property double now: Date.now()
     readonly property int voiceIn: Math.max(0, Math.ceil((Sigmo.voiceAvailableAt - now) / 1000))
@@ -37,7 +39,14 @@ Kirigami.ScrollablePage {
             switch (Sigmo.registrationStep) {
             case "captcha_required": page.step = "captcha"; break;
             case "code_sent":
-            case "voice_available": page.step = "code"; break;
+                page.codeVia = Sigmo.registrationInfo.transport === "voice" ? "voice" : "sms";
+                page.step = "code";
+                break;
+            case "voice_available":
+                if (Sigmo.registrationInfo.sms_unavailable)
+                    page.codeVia = "none";
+                page.step = "code";
+                break;
             }
         }
         function onCaptchaTokenChanged() {
@@ -64,7 +73,7 @@ Kirigami.ScrollablePage {
     }
 
     function previewStep(arg) {
-        numberField.text = "0151 23456789";
+        numberField.text = arg === "landline" ? "0461 1234567" : "0151 23456789";
         if (arg === "phone")
             return true;
         if (arg === "captcha") {
@@ -217,7 +226,11 @@ Kirigami.ScrollablePage {
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: i18n("We sent a code by SMS to %1.", Sigmo.formatPhone(page.phone))
+                text: page.codeVia === "none"
+                      ? i18n("%1 cannot receive SMS. Request a call instead: a voice reads the code to you.", Sigmo.formatPhone(page.phone))
+                      : page.codeVia === "voice"
+                        ? i18n("We are calling %1. A voice reads the code to you.", Sigmo.formatPhone(page.phone))
+                        : i18n("We sent a code by SMS to %1.", Sigmo.formatPhone(page.phone))
             }
             QQC2.TextField {
                 id: codeField
@@ -243,12 +256,13 @@ Kirigami.ScrollablePage {
             QQC2.Button {
                 Layout.fillWidth: true
                 implicitHeight: Style.touchTarget
-                flat: true
                 icon.name: "call-start"
                 enabled: Sigmo.voiceAvailableAt > 0 && page.voiceIn === 0 && !page.busy
+                highlighted: page.codeVia === "none"
+                flat: page.codeVia !== "none"
                 text: page.voiceIn > 0
                       ? i18n("Call me instead (%1)", Math.floor(page.voiceIn / 60) + ":" + String(page.voiceIn % 60).padStart(2, "0"))
-                      : i18n("Call me instead")
+                      : page.codeVia === "none" ? i18n("Call me") : i18n("Call me instead")
                 onClicked: {
                     page.busy = true;
                     Sigmo.registerPrimary(page.phone, Sigmo.captchaToken, "voice");

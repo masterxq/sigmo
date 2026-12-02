@@ -145,6 +145,11 @@ fn device(id: u8) -> DeviceId {
     DeviceId::try_from(id).expect("valid device id")
 }
 
+/// Registration: German landlines (+49 not followed by 1) cannot receive SMS, like on the real server.
+pub fn refuses_sms(phone: &str) -> bool {
+    phone.strip_prefix("+49").is_some_and(|rest| !rest.starts_with('1'))
+}
+
 impl Server {
     pub fn new(options: Options, store: SqliteStore) -> Self {
         let f = fixtures::people();

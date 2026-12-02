@@ -2335,6 +2335,21 @@ msgstr "Stattdessen anrufen (%1)"
 msgid "Call me instead"
 msgstr "Stattdessen anrufen"
 
+#: pages/RegisterPage.qml
+#, kde-format
+msgid "Call me"
+msgstr "Anrufen"
+
+#: pages/RegisterPage.qml
+#, kde-format
+msgid "%1 cannot receive SMS. Request a call instead: a voice reads the code to you."
+msgstr "%1 kann keine SMS empfangen. Lass dich stattdessen anrufen, eine Ansage liest dir den Code vor."
+
+#: pages/RegisterPage.qml
+#, kde-format
+msgid "We are calling %1. A voice reads the code to you."
+msgstr "Wir rufen %1 an. Eine Ansage liest dir den Code vor."
+
 #: pages/RegisterPage.qml:260
 #, kde-format
 msgctxt "@action:button"

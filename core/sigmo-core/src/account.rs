@@ -292,7 +292,11 @@ pub async fn register_primary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     });
     set_state(core, "registering");
     let result = match &core.demo {
-        Some(demo) => demo.request_code(&phone.to_string(), captcha.as_deref()).ok_or(RegError::Captcha),
+        Some(demo) => match demo.request_code(&phone.to_string(), captcha.as_deref()) {
+            None => Err(RegError::Captcha),
+            Some(_) if !voice && crate::demo::refuses_sms(&phone.to_string()) => Err(RegError::SmsUnavailable(0)),
+            Some(meta) => Ok(meta),
+        },
         None => request_in_session(core, &phone, captcha.as_deref(), voice).await,
     };
     match result {
@@ -307,6 +311,9 @@ pub async fn register_primary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         }
         Err(RegError::Captcha) => Ok(emit_step(core, "captcha_required", json!({}))),
         Err(RegError::VoiceLater(n)) => Ok(emit_step(core, "voice_available", json!({"in_seconds": n}))),
+        Err(RegError::SmsUnavailable(n)) => {
+            Ok(emit_step(core, "voice_available", json!({"in_seconds": n, "sms_unavailable": true})))
+        }
         Err(RegError::Failed(msg, extra)) => {
             let mut extra = extra;
             extra["message"] = json!(msg.clone());
@@ -346,6 +353,8 @@ async fn request_in_session(
 enum RegError {
     Captcha,
     VoiceLater(i32),
+    /// SMS was refused for this number; a call is possible in `n` seconds.
+    SmsUnavailable(i32),
     SessionGone,
     Failed(String, Value),
 }
@@ -361,7 +370,10 @@ async fn request_code(
         meta = Some(
             s.ws.patch_verification_session(&s.session_id, None, None, None, Some(c), None)
                 .await
-                .map_err(map_service_error)?,
+                .map_err(|e| {
+                    warn!("captcha not accepted: {e}");
+                    map_service_error(e)
+                })?,
         );
     }
     if let Some(m) = &meta {
@@ -385,6 +397,11 @@ async fn request_code(
                     None => RegError::Failed("voice call not available".into(), session_info(&m)),
                 }
             }
+            // The number cannot receive SMS (a landline, for example); the server then offers a call right away.
+            ServiceError::InvalidTransportMode(m) => match m.next_call {
+                Some(n) => RegError::SmsUnavailable(n),
+                None => RegError::Failed("sms_unavailable".into(), session_info(&m)),
+            },
             other => map_service_error(other),
         })
 }

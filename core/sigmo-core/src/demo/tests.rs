@@ -235,6 +235,17 @@ fn registration_and_linking() {
 }
 
 #[test]
+fn registration_of_a_landline_offers_a_call() {
+    let d = Demo::start(json!({"state": "unregistered"}));
+    let landline = "+4946112345678";
+    let step = d.cmd(json!({"cmd": "register_primary", "phone": landline, "captcha": "signalcaptcha://x"}));
+    assert_eq!(step["data"], json!({"step": "voice_available", "in_seconds": 0, "sms_unavailable": true}));
+    let step = d.cmd(json!({"cmd": "register_primary", "phone": landline, "transport": "voice"}));
+    assert_eq!((step["data"]["step"].as_str(), step["data"]["transport"].as_str()), (Some("code_sent"), Some("voice")));
+    assert_eq!(d.cmd(json!({"cmd": "confirm_code", "code": "123456"}))["ok"], true);
+}
+
+#[test]
 fn linking_can_be_cancelled() {
     let d = Demo::start(json!({"state": "unregistered", "link_delay_ms": 60000}));
     let id = d.core.command(&json!({"cmd": "link_secondary"}).to_string());
