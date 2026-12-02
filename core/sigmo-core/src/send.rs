@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use crate::core::Core;
 use crate::ids::{self, ThreadRef};
+use crate::net::Net;
 use crate::timeline::{now_ms, NewMessage, OutboxItem, ThreadField};
 
 const MAX_ATTEMPTS: i64 = 5;
@@ -869,10 +870,7 @@ async fn deliver(core: &Rc<Core>, thread: &str, body: ContentBody, ts: u64) -> R
     let mut net = core.net()?;
     match ids::parse_thread(thread)? {
         ThreadRef::Contact(u) => net.send(ServiceId::Aci(Aci::from(u)), body, ts).await,
-        ThreadRef::SelfNote => {
-            let me = net.aci();
-            net.send(ServiceId::Aci(me), body, ts).await
-        }
+        ThreadRef::SelfNote => send_to_self(&mut net, body, ts).await,
         ThreadRef::Group(_) => net.send_to_group(&master_key(core, thread)?, body, ts).await,
     }
 }
@@ -961,8 +959,26 @@ fn sync_request(what: &str) -> Result<SyncMessage> {
 async fn send_sync(core: &Rc<Core>, message: SyncMessage) -> Result<()> {
     let message = SyncMessage { padding: SyncMessage::with_padding(&mut rand::rng()).padding, ..message };
     let mut net = core.net()?;
+    send_to_self(&mut net, message.into(), now_ms() as u64).await
+}
+
+/// Sends to our own other devices. Without any (a primary device that has not linked one) there is nobody to
+/// reach, which the library reports as `NoMessagesToSend`; that is success, not a failure to retry.
+async fn send_to_self(net: &mut Net, body: ContentBody, ts: u64) -> Result<()> {
+    type PresageError = presage::Error<presage_store_sqlite::SqliteStoreError>;
     let me = net.aci();
-    net.send(ServiceId::Aci(me), message, now_ms() as u64).await
+    let result = net.send(ServiceId::Aci(me), body, ts).await;
+    let alone = result.as_ref().err().is_some_and(|e| {
+        e.chain().any(|c| {
+            matches!(c.downcast_ref::<PresageError>(),
+                Some(PresageError::MessageSenderError(m)) if matches!(**m, MessageSenderError::NoMessagesToSend))
+        })
+    });
+    if alone {
+        debug!("no other devices of our own, nothing to send");
+        return Ok(());
+    }
+    result
 }
 
 async fn send_item(core: &Rc<Core>, item: &OutboxItem) -> Result<()> {
