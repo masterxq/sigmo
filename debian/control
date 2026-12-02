@@ -5,7 +5,7 @@ Maintainer: masterxq <masterxq@users.noreply.github.com>
 Build-Depends:
  debhelper-compat (= 13),
  cargo (>= 1.94),
- cmake (>= 3.25),
+ cmake (>= 3.28),
  corrosion (>= 0.5),
  extra-cmake-modules (>= 6.0),
  gettext,
