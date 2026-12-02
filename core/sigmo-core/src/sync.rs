@@ -166,9 +166,11 @@ pub fn after_linking(core: &Rc<Core>) {
     }
 }
 
-/// On `queue_empty`: repeats what is missing (unanswered requests, failed storage reads).
+/// On `queue_empty`: repeats what is missing (unanswered requests, failed storage reads); the primary device keeps
+/// its storage service.
 pub fn on_queue_empty(core: &Rc<Core>) {
     if !is_secondary(core) {
+        crate::storage::on_queue_empty(core);
         return;
     }
     let now = now_ms();

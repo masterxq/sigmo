@@ -438,3 +438,20 @@ fn a_linked_device_creates_no_records() {
         assert!(d.server().storage_records().is_err(), "a linked device does not create the storage service");
     });
 }
+
+#[test]
+fn the_primary_device_writes_its_storage_service_when_the_queue_is_empty() {
+    run(async {
+        let d = Demo::new().await;
+        as_primary(&d, None).await;
+        crate::sync::on_queue_empty(&d.core);
+        for _ in 0..200 {
+            if d.server().storage_records().is_ok() && !d.core.storage_running.get() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(records_of(&d, records::ACCOUNT).len(), 1);
+        assert!(!records_of(&d, records::GROUP_V2).is_empty());
+    });
+}
