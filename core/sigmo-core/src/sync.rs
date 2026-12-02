@@ -75,6 +75,60 @@ fn is_secondary(core: &Core) -> bool {
     core.db.borrow().kv_get("primary").ok().flatten().as_deref() == Some("0")
 }
 
+/// On the primary device: a linked device asks for contacts, block list or settings (after linking, or on
+/// `request_sync` there). The keys are answered by presage.
+pub fn answer_request(core: &Rc<Core>, kind: presage::libsignal_service::proto::sync_message::request::Type) {
+    use presage::libsignal_service::proto::sync_message::request::Type;
+    if is_secondary(core) {
+        return;
+    }
+    let result = match kind {
+        Type::Blocked => crate::profile::queue_block_list(core),
+        Type::Configuration => crate::options::queue_config_sync(core),
+        Type::Contacts => {
+            send_contacts(core);
+            Ok(())
+        }
+        _ => Ok(()),
+    };
+    if let Err(e) = result {
+        warn!(error = %e, ?kind, "cannot answer a sync request");
+    }
+}
+
+/// The contact sync (an attachment with all contacts) in the background.
+fn send_contacts(core: &Rc<Core>) {
+    use presage::libsignal_service::sender::ContactDetails;
+    let rows = match crate::timeline::contacts_for_sync(core.db.borrow().conn()) {
+        Ok(rows) => rows,
+        Err(e) => return warn!(error = %e, "cannot list contacts for the contact sync"),
+    };
+    let contacts: Vec<ContactDetails> = rows
+        .into_iter()
+        .filter_map(|(aci, number, name, timer, version)| {
+            let uuid = uuid::Uuid::parse_str(&aci).ok()?;
+            Some(ContactDetails {
+                number: Some(number).filter(|n| !n.is_empty()),
+                aci: Some(aci),
+                aci_binary: Some(uuid.into_bytes().to_vec()),
+                name: Some(name).filter(|n| !n.is_empty()),
+                avatar: None,
+                expire_timer: Some(u32::try_from(timer).unwrap_or(0)),
+                expire_timer_version: Some(u32::try_from(version).unwrap_or(1)),
+                inbox_position: None,
+            })
+        })
+        .collect();
+    let Ok(net) = core.net() else { return };
+    tokio::task::spawn_local(async move {
+        let count = contacts.len();
+        match net.send_contacts_sync(contacts).await {
+            Ok(()) => info!(count, "contact sync sent to our other devices"),
+            Err(e) => warn!(error = %e, "cannot send the contact sync"),
+        }
+    });
+}
+
 /// `request_sync {what}`: asks the primary device again (contacts, blocked, config) or reads the storage
 /// service (groups; contacts also read it).
 pub fn request(core: &Rc<Core>, what: &str) -> Result<()> {

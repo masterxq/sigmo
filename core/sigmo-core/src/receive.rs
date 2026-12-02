@@ -345,6 +345,7 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                     sync_message::fetch_latest::Type::StorageManifest => crate::storage::schedule(core, false),
                     other => trace!(kind = ?other, "fetch-latest request not handled"),
                 },
+                Some(sync_message::Content::Request(r)) => crate::sync::answer_request(core, r.r#type()),
                 Some(sync_message::Content::MessageRequestResponse(r)) => crate::deletes::apply_request_response(core, r),
                 Some(sync_message::Content::DeleteForMe(d)) => crate::deletes::apply_sync(core, d),
                 Some(sync_message::Content::Sent(_)) | None => {}

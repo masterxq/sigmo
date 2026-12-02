@@ -363,12 +363,17 @@ pub async fn block(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     };
     let change = crate::chat_state::Change { blocked: Some(blocked), ..Default::default() };
     crate::chat_state::apply(core, &thread, change, crate::chat_state::Origin::Local)?;
-    let (contacts, groups) = core.db.borrow().blocked_lists()?;
     let queued = core.registered();
     if queued {
-        crate::send::queue_sync(core, sync_message::Content::Blocked(blocked_message(&contacts, &groups)))?;
+        queue_block_list(core)?;
     }
     Ok(json!({"blocked": blocked, "synced": queued}))
+}
+
+/// The whole block list to our other devices.
+pub fn queue_block_list(core: &Core) -> Result<()> {
+    let (contacts, groups) = core.db.borrow().blocked_lists()?;
+    crate::send::queue_sync(core, sync_message::Content::Blocked(blocked_message(&contacts, &groups)))
 }
 
 /// Block list synced from the primary device: the whole list, applied as chat state of each chat it changes.

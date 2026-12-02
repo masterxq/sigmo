@@ -782,46 +782,11 @@ impl<S: Store> Manager<S, Registered> {
                                         use libsignal_service::content::sync_message::request::Type as RequestType;
 
                                         match request.r#type() {
-                                            RequestType::Contacts => {
-                                                let contacts = state
-                                                    .store
-                                                    .contacts()
-                                                    .await
-                                                    .map(|i| {
-                                                        i.collect::<Result<Vec<_>, _>>()
-                                                            .unwrap_or_default()
-                                                    })
-                                                    .unwrap_or_default();
-
-                                                let mut message_sender =
-                                                    state.message_sender.clone();
-                                                let aci = state.service_ids.aci();
-                                                tokio::task::spawn_local(async move {
-                                                    let result = message_sender
-                                                    .send_contact_details(
-                                                        &ServiceId::Aci(aci),
-                                                        None,
-                                                        contacts.into_iter().map(|c| libsignal_service::sender::ContactDetails {
-                                                            number: c.phone_number.map(|p| p.to_string()),
-                                                            aci: Some(c.uuid.to_string()),
-                                                            aci_binary: Some(c.uuid.into_bytes().into()),
-                                                            name: Some(c.name),
-                                                            // send_contact_details doesn't write avatar data yet.
-                                                            avatar: None,
-                                                            expire_timer: Some(c.expire_timer),
-                                                            expire_timer_version: Some(c.expire_timer_version),
-                                                            inbox_position: None,
-                                                        }),
-                                                        false,
-                                                        true,
-                                                    )
-                                                    .await;
-
-                                                    if let Err(error) = result {
-                                                        warn!(%error, "Error sending contact details to other devices");
-                                                    }
-                                                });
-                                            }
+                                            // Sigmo: contacts, block list and settings are answered by the
+                                            // client from its own data.
+                                            RequestType::Contacts
+                                            | RequestType::Blocked
+                                            | RequestType::Configuration => {}
                                             RequestType::Keys => {
                                                 let mut message_sender =
                                                     state.message_sender.clone();
@@ -840,26 +805,6 @@ impl<S: Store> Manager<S, Registered> {
 
                                                     if let Err(error) = result {
                                                         warn!(%error, "Error sending keys to other devices");
-                                                    }
-                                                });
-                                            }
-                                            RequestType::Blocked => {
-                                                warn!("storing blocked user is not implemented yet! we will not report blocked users to the device requesting the sync.");
-                                                let mut message_sender =
-                                                    state.message_sender.clone();
-                                                tokio::task::spawn_local(async move {
-                                                    let result = message_sender.send_sync_message(SyncMessage {
-                                                    content: Some(SyncContent::Blocked(libsignal_service::content::sync_message::Blocked {
-                                                        numbers: vec![],
-                                                        acis: vec![],
-                                                        acis_binary: vec![],
-                                                        group_ids: vec![],
-                                                    })),
-                                                    ..SyncMessage::with_padding(&mut rand::rng())
-                                                }).await;
-
-                                                    if let Err(error) = result {
-                                                        warn!(%error, "Error sending blocked contacts to other devices");
                                                     }
                                                 });
                                             }
@@ -1829,6 +1774,19 @@ impl<S: Store> Manager<S, Registered> {
         } else {
             RegistrationType::Primary
         }
+    }
+
+    /// Sigmo: sends a complete contact sync (the contacts given) to our other devices.
+    pub async fn send_contacts_sync(
+        &self,
+        contacts: Vec<libsignal_service::sender::ContactDetails>,
+    ) -> Result<(), Error<S::Error>> {
+        let aci = self.state.data.service_ids.aci();
+        let mut sender = self.new_message_sender().await?;
+        sender
+            .send_contact_details(&ServiceId::Aci(aci), None, contacts, false, true)
+            .await?;
+        Ok(())
     }
 
     /// As a primary device, link a secondary device.

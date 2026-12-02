@@ -116,7 +116,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `verify_identity` | `aci`, `verified` | `data {safety_number, verified}` |
 | `submit_captcha` | `captcha` (Token aus `signalcaptcha://…`, Präfix wird entfernt), `token` (aus `captcha_required`, optional = der offene) | löst die Server-Prüfung, danach sendet die Warteschlange weiter; Fehler `no_challenge`, `captcha rejected: …` |
 | `set_options` | `read_receipts`, `typing_indicators`, `link_previews` (je bool), `auto_download_max_bytes` (Zahl, 0 = aus), je optional, fehlt = unverändert | `data` wie Abfrage `options`; bei Änderung Ereignis `options`; auf dem Hauptgerät Sync der Schalter an gekoppelte Geräte |
-| `request_sync` | `what` `contacts`/`blocked`/`config`/`groups` | fordert beim Hauptgerät erneut an (`contacts` liest zusätzlich den Storage Service) bzw. gleicht den Storage Service ab (`groups`); Ereignisse `sync`; nur auf gekoppelten Geräten (sonst `not_supported`) |
+| `request_sync` | `what` `contacts`/`blocked`/`config`/`groups` | fordert beim Hauptgerät erneut an (`contacts` liest zusätzlich den Storage Service) bzw. gleicht den Storage Service ab (`groups`); Ereignisse `sync`; nur auf gekoppelten Geräten (sonst `not_supported`). Ist Sigmo selbst das Hauptgerät, beantwortet es solche Anfragen seiner gekoppelten Geräte: Kontakte (Nummer, Adressbuchname, Timer), Blockliste, Einstellungen; die Schlüssel beantwortet presage |
 | `demo` | `action`, `thread`, ... | nur im Demo-Modus (sonst `unknown_command`), siehe Demo-Modus |
 | `network` | `metered` (bool) | Laufzeitzustand, nicht gespeichert: bei Volumentarif lädt der Kern nur noch Sprachnachrichten automatisch; `data {metered}` |
 
@@ -175,7 +175,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 
 | action | Felder | Wirkung |
 |---|---|---|
-| `receive` | `thread`, `body` (optional) | Nachricht der Person bzw. eines Gruppenmitglieds |
+| `receive` | `thread`, `body` (optional), `from` (optional, Schlüssel einer Demo-Person, auch Nichtmitglied) | Nachricht der Person bzw. eines Gruppenmitglieds |
 | `typing` | `thread`, `started` (Vorgabe true) | Tippanzeige |
 | `call` | `thread`, `video` | eingehender Anruf (`call_incoming`) |
 | `send_captcha` | | der Dienst verlangt vor dem nächsten Senden eine Prüfung (`captcha_required`); `submit_captcha` mit beliebigem `captcha` löst sie |

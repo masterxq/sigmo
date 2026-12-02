@@ -101,21 +101,26 @@ pub async fn set_options(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let changed = store(core, &changes)?;
     let primary = core.db.borrow().kv_get("primary")?.as_deref() == Some("1");
     if changed && primary && core.registered() {
-        let o = current(core);
-        crate::send::queue_sync(
-            core,
-            sync_message::Content::Configuration(sync_message::Configuration {
-                read_receipts: Some(o.read_receipts),
-                unidentified_delivery_indicators: None,
-                typing_indicators: Some(o.typing_indicators),
-                link_previews: Some(o.link_previews),
-            }),
-        )?;
+        queue_config_sync(core)?;
     }
     if changed {
         core.emit.emit("options", current(core).to_json());
     }
     Ok(current(core).to_json())
+}
+
+/// The settings to our other devices (the primary device's part of `SyncMessage.configuration`).
+pub fn queue_config_sync(core: &Core) -> Result<()> {
+    let o = current(core);
+    crate::send::queue_sync(
+        core,
+        sync_message::Content::Configuration(sync_message::Configuration {
+            read_receipts: Some(o.read_receipts),
+            unidentified_delivery_indicators: None,
+            typing_indicators: Some(o.typing_indicators),
+            link_previews: Some(o.link_previews),
+        }),
+    )
 }
 
 /// Options set on the primary device (`SyncMessage.configuration`).

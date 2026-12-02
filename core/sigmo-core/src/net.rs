@@ -257,6 +257,14 @@ impl Net {
         }
     }
 
+    /// A complete contact sync to our other devices.
+    pub async fn send_contacts_sync(&self, contacts: Vec<presage::libsignal_service::sender::ContactDetails>) -> Result<()> {
+        match self {
+            Net::Signal(m) => Ok(m.send_contacts_sync(contacts).await?),
+            Net::Demo(_) => Ok(()),
+        }
+    }
+
     /// As the primary device, links the new device whose QR code shows `url` (`sgnl://linkdevice?uuid=…&pub_key=…`).
     pub async fn link_device(&mut self, url: &str) -> Result<()> {
         let url = url::Url::parse(url).map_err(|_| anyhow::anyhow!("invalid_link"))?;

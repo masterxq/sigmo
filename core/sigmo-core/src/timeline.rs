@@ -1828,6 +1828,19 @@ fn mentioned_acis(conn: &Connection, needle: &str) -> Result<Vec<String>> {
     Ok(acis)
 }
 
+/// Contacts for a contact sync to our other devices: (aci, number, address book name, timer, timer version) of
+/// everyone with a number, an address book name or a chat with us.
+pub fn contacts_for_sync(conn: &Connection) -> Result<Vec<(String, String, String, i64, i64)>> {
+    let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
+    let mut stmt = conn.prepare(
+        "SELECT c.aci, c.number, c.name, COALESCE(t.expire_timer, 0), COALESCE(t.expire_version, 1)
+         FROM contacts c LEFT JOIN threads t ON t.id = 'c:' || c.aci
+         WHERE c.aci <> ?1 AND (c.number <> '' OR c.name <> '' OR t.id IS NOT NULL)",
+    )?;
+    let rows = stmt.query_map([self_aci], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn contacts_json(conn: &Connection, filter: &str) -> Result<Value> {
     let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
     let mut stmt = conn.prepare(
