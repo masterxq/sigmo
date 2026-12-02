@@ -229,7 +229,7 @@ fn concurrent_changes_of_phone_and_sigmo_both_stay() {
         let net = d.core.net().unwrap();
         let storage = net.storage().await.unwrap();
         let key = net.storage_keys(&d.core.store).await.unwrap()[0];
-        let written = write_pending(&d.core, &storage, &key, &stale, 3).await.unwrap();
+        let written = write(&d.core, &storage, &key, &stale, 3, local::Changes::default(), false).await.unwrap();
         assert!(matches!(written, Written::Conflict));
         assert_eq!(d.pending_count(), 1);
 
@@ -359,5 +359,82 @@ fn notifications_follow_the_shared_state() {
         // Unmuting brings nothing back and clears nothing.
         d.cmd(crate::send::thread_mute, json!({"thread": hike, "until": 0}));
         assert_eq!(clears(&d), 0);
+    });
+}
+
+/// The demo account as primary device: no storage service data yet (or `manifest`), nothing mirrored.
+async fn as_primary(d: &Demo, manifest: Option<StorageManifest>) {
+    d.core.db.borrow().kv_set("primary", "1").unwrap();
+    d.server().set_storage(manifest);
+    forget_mirror(&d.core).unwrap();
+}
+
+/// Records on the demo service by kind.
+fn records_of(d: &Demo, kind: i32) -> Vec<records::Parsed> {
+    let (_, all) = d.server().storage_records().unwrap();
+    all.iter().filter(|(_, k, _)| *k == kind).map(|(_, _, plain)| records::parse(plain).unwrap()).collect()
+}
+
+#[test]
+fn the_primary_device_creates_and_keeps_the_storage_service() {
+    run(async {
+        let d = Demo::new().await;
+        as_primary(&d, None).await;
+        d.cmd(crate::send::thread_mute, json!({"thread": d.id("Wandergruppe Harz"), "until": -1}));
+        assert!(local::outdated(&d.core).await);
+        sync_now(&d.core).await;
+
+        // Every group of the account, the contacts with what the account knows of them, the account itself.
+        let groups = records_of(&d, records::GROUP_V2);
+        let member_groups: i64 = d.core.db.borrow().conn()
+            .query_row("SELECT count(*) FROM threads WHERE kind = 'group' AND left_group = 0 AND join_requested = 0", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(groups.len() as i64, member_groups);
+        let hike = groups.iter().find(|g| g.thread.as_deref() == Some(d.id("Wandergruppe Harz").as_str())).unwrap();
+        assert_eq!(hike.state.muted_until, -1, "the pending change is in the new record");
+        assert_eq!(d.pending_count(), 0);
+        let contacts = records_of(&d, records::CONTACT);
+        let server = d.server();
+        let mia = server.person_by_key("mia");
+        let record = contacts.iter().find_map(|c| c.contact.clone().filter(|r| r.aci == mia.aci.service_id_string())).unwrap();
+        assert_eq!(record.profile_key, mia.profile_key.get_bytes().to_vec());
+        assert_eq!(record.e164, mia.number);
+        assert!(record.whitelisted);
+        assert_eq!(records_of(&d, records::ACCOUNT).len(), 1);
+        assert!(!local::outdated(&d.core).await);
+
+        // Nothing new: no write.
+        let version = d.server().storage_records().unwrap().0.version;
+        sync_now(&d.core).await;
+        assert_eq!(d.server().storage_records().unwrap().0.version, version);
+
+        // A contact's new profile key replaces the old one in its record.
+        let key = presage::libsignal_service::zkgroup::profiles::ProfileKey::create([7; 32]);
+        d.core.store.clone().upsert_profile_key(&Uuid::from(mia.aci), key).await.unwrap();
+        assert!(local::outdated(&d.core).await);
+        sync_now(&d.core).await;
+        let contacts = records_of(&d, records::CONTACT);
+        let record = contacts.iter().find_map(|c| c.contact.clone().filter(|r| r.aci == mia.aci.service_id_string())).unwrap();
+        assert_eq!(record.profile_key, vec![7; 32]);
+        assert_eq!(records_of(&d, records::CONTACT).len(), contacts.len());
+
+        // Data that does not decrypt with the account's keys (an earlier registration) is replaced.
+        let foreign = StorageManifest { version: 9, value: StorageKey::from_master_key(&[1; 32]).encrypt_manifest(9, b"x") };
+        as_primary(&d, Some(foreign)).await;
+        sync_now(&d.core).await;
+        let (manifest, _) = d.server().storage_records().unwrap();
+        assert_eq!(manifest.version, 10);
+        assert_eq!(records_of(&d, records::GROUP_V2).len() as i64, member_groups);
+    });
+}
+
+#[test]
+fn a_linked_device_creates_no_records() {
+    run(async {
+        let d = Demo::new().await;
+        d.server().set_storage(None);
+        forget_mirror(&d.core).unwrap();
+        sync_now(&d.core).await;
+        assert!(d.server().storage_records().is_err(), "a linked device does not create the storage service");
     });
 }

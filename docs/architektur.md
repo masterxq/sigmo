@@ -161,10 +161,12 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
   anderen Clients. Der Kern liest nur Geänderte (neue Datensatz-IDs), schreibt Änderungen in die vorhandenen
   Datensätze auf Protobuf-Ebene (unbekannte Felder und Datensätze bleiben Byte für Byte erhalten; prost würde sie
   verwerfen, daher eigene Entschlüsselung in `storage/crypto.rs` nach dem Schema von libsignal-service) und
-  behandelt gleichzeitiges Schreiben anderer Geräte über die Version (409: lesen, neu schreiben). Neue Datensätze
-  legt Sigmo nicht an (das Hauptgerät tut es; doppelte Einträge wären die Folge). Lücke: Ist Sigmo selbst das
-  Hauptgerät, legt deshalb niemand Einträge an; Chat-Zustand, Gruppen und Profilschlüssel erreichen gekoppelte
-  Geräte dann nicht über den Storage Service.
+  behandelt gleichzeitiges Schreiben anderer Geräte über die Version (409: lesen, neu schreiben). Als gekoppeltes
+  Gerät legt Sigmo keine Datensätze an (das Hauptgerät tut es; doppelte Einträge wären die Folge). Ist Sigmo das
+  Hauptgerät, pflegt es den Storage Service selbst (`storage/local.rs`): es legt ihn an, wenn es keinen gibt oder er
+  sich nicht entschlüsseln lässt, erzeugt fehlende Datensätze für Kontakte, Gruppen und das Konto und hält
+  Profilschlüssel, Nummern und PNIs der Kontakte aktuell. So bekommen gekoppelte Geräte Gruppen, Profilschlüssel und
+  Chat-Zustand.
 - Als Hauptgerät beantwortet Sigmo die Sync-Anfragen gekoppelter Geräte selbst (Kontakte aus `contacts`,
   Blockliste, Einstellungen); die Schlüssel (Account Entropy Pool) beantwortet presage. Neue Geräte koppelt das
   Hauptgerät mit `link_device` (Adresse aus dem QR-Code).

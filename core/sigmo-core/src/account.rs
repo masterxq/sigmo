@@ -141,6 +141,15 @@ fn remove_account_files(core: &Core) {
     }
 }
 
+/// This device was just linked or registered: sync phases and storage service mirror of an earlier registration
+/// (kept with the chats of the same account) start over.
+fn forget_device_state(core: &Core) {
+    let db = core.db.borrow();
+    if let Err(e) = crate::sync::forget_phases(&db).and_then(|()| crate::storage::forget_device_state(&db)) {
+        warn!(error = %e, "cannot reset the sync state");
+    }
+}
+
 /// Makes a registered account the active one and publishes its state. Local only (no network).
 pub(crate) async fn activate(core: &Rc<Core>, net: Net) {
     let account = net.account();
@@ -259,6 +268,7 @@ pub async fn link_secondary(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     match res {
         Ok(Ok(net)) => {
             info!("linked as secondary device");
+            forget_device_state(core);
             activate(core, net).await;
             crate::sync::after_linking(core);
             Ok(json!({}))
@@ -513,6 +523,7 @@ pub async fn confirm_code(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
             Ok(()) => {
                 crate::demo::provision(core, &demo).await?;
                 info!("registered as primary device");
+                forget_device_state(core);
                 activate(core, Net::Demo(demo.clone())).await;
                 Ok(json!({"aci": demo.me().service_id_string()}))
             }
@@ -622,6 +633,7 @@ pub async fn confirm_code(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     store.save_registration_data(&data).await?;
     let manager = Manager::load_registered(store).await?;
     info!("registered as primary device");
+    forget_device_state(core);
     activate(core, Net::Signal(manager)).await;
     Ok(json!({"aci": aci.to_string()}))
 }

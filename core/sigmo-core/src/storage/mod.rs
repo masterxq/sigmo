@@ -11,9 +11,14 @@
 //! (409); the sync then reads the other device's changes first and writes again. Afterwards the other devices
 //! are told to fetch the manifest (`FetchLatest`), as they tell us.
 //!
-//! Remote changes never overwrite a local change that is not written yet (per chat and field); a chat without a
-//! record keeps its change pending until the primary device creates one (Sigmo does not create records, which
-//! could duplicate those of the primary device).
+//! Remote changes never overwrite a local change that is not written yet (per chat and field); on a linked device
+//! a chat without a record keeps its change pending until the primary device creates one (a linked Sigmo does not
+//! create records, which could duplicate those of the primary device).
+//!
+//! As the primary device Sigmo keeps the storage service itself (`local`): it creates it when the account has none
+//! (or replaces data that does not decrypt with the account's keys), creates the records of contacts, groups and
+//! the account that are missing, and fills in profile keys, numbers and PNIs that contact records lack. Linked
+//! devices take groups, profile keys and chat state from there.
 
 pub mod crypto;
 pub mod records;
@@ -61,8 +66,20 @@ fn b64() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
 }
 
+mod local;
+
+/// Whether this device is the account's primary device (`Some(true)`), a linked one (`Some(false)`), or there is
+/// no account.
+fn primary(core: &Core) -> Option<bool> {
+    match core.db.borrow().kv_get("primary").ok().flatten().as_deref() {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
 fn is_secondary(core: &Core) -> bool {
-    core.db.borrow().kv_get("primary").ok().flatten().as_deref() == Some("0")
+    primary(core) == Some(false)
 }
 
 // ------------------------------------------------------------------------------------------------ scheduling
@@ -71,7 +88,7 @@ fn is_secondary(core: &Core) -> bool {
 /// announced as phase `groups` (first read, `request_sync`); routine syncs only report when they fail to read
 /// for the first time.
 pub fn schedule(core: &Rc<Core>, report: bool) {
-    if !is_secondary(core) {
+    if primary(core).is_none() || !core.registered() {
         return;
     }
     if report {
@@ -94,24 +111,26 @@ pub fn schedule(core: &Rc<Core>, report: bool) {
     });
 }
 
-/// A local change waits to be written: one sync after a short pause.
+/// A local change waits to be written (chat state; on the primary device also new contacts, groups and profile
+/// keys): one sync after a short pause, when there is something to write.
 pub fn schedule_write(core: &Rc<Core>) {
-    if !is_secondary(core) || core.storage_write_due.replace(true) {
+    if primary(core).is_none() || core.storage_write_due.replace(true) {
         return;
     }
     let core = core.clone();
     tokio::task::spawn_local(async move {
         tokio::time::sleep(WRITE_DELAY).await;
         core.storage_write_due.set(false);
-        schedule(&core, false);
+        let due = has_pending(core.db.borrow().conn()) || (primary(&core) == Some(true) && local::outdated(&core).await);
+        if due {
+            schedule(&core, false);
+        }
     });
 }
 
 /// On `queue_empty`: reads when nothing is mirrored yet or the last sync is long ago, writes what is pending.
 pub fn on_queue_empty(core: &Rc<Core>) {
-    if !is_secondary(core) {
-        return;
-    }
+    let Some(primary) = primary(core) else { return };
     let (version, checked, pending) = {
         let db = core.db.borrow();
         let conn = db.conn();
@@ -119,6 +138,8 @@ pub fn on_queue_empty(core: &Rc<Core>) {
     };
     if version == 0 || pending || now_ms() - checked >= REFRESH_MS {
         schedule(core, version == 0);
+    } else if primary {
+        schedule_write(core);
     }
 }
 
@@ -144,7 +165,9 @@ pub(crate) async fn sync_now(core: &Rc<Core>) {
 
 async fn run(core: &Rc<Core>) {
     let epoch = core.epoch.get();
-    let report = core.storage_report.replace(false) || mirror_version(core.db.borrow().conn()) == 0;
+    // The phase `groups` is what a linked device took over; the primary device has nothing to take over.
+    let secondary = is_secondary(core);
+    let report = (core.storage_report.replace(false) || mirror_version(core.db.borrow().conn()) == 0) && secondary;
     if report {
         crate::sync::set(core, "groups", "running", None, None);
     }
@@ -166,7 +189,7 @@ async fn run(core: &Rc<Core>) {
                 crate::account::check_authorized(core).await;
             }
             let never_read = kv_i64(core.db.borrow().conn(), KV_CHECKED) == 0;
-            if report || never_read {
+            if report || (never_read && secondary) {
                 crate::sync::set(core, "groups", "failed", None, Some(&e));
             }
         }
@@ -185,6 +208,14 @@ struct Manifest {
 }
 
 impl Manifest {
+    /// A manifest without records at `version`, with a new record key.
+    fn empty(version: u64) -> Self {
+        let record_ikm: [u8; 32] = rand::rng().random();
+        let plain = ManifestRecord { version, source_device: 0, identifiers: Vec::new(), record_ikm: record_ikm.to_vec() }
+            .encode_to_vec();
+        Self { version, plain, record_ikm: record_ikm.to_vec(), tracked: Vec::new() }
+    }
+
     fn parse(version: u64, plain: Vec<u8>) -> Result<Self> {
         let m = ManifestRecord::decode(plain.as_slice()).context("invalid storage manifest")?;
         let tracked = m
@@ -207,26 +238,46 @@ async fn sync(core: &Rc<Core>) -> Result<usize> {
         let fp = core.db.borrow().kv_get(KV_KEY)?.unwrap_or_default();
         keys.iter().copied().find(|k| fingerprint(k) == fp).unwrap_or(keys[0])
     };
+    let primary = primary(core) == Some(true);
     for attempt in 0..WRITE_ATTEMPTS {
         let known = mirror_version(core.db.borrow().conn());
+        // A new storage service: nothing to read, every record is written (replacing all there is when `clear`).
+        let mut clear = false;
         let manifest = match storage.manifest(known).await? {
             ManifestAnswer::Unchanged => mirrored_manifest(core)?,
+            ManifestAnswer::Absent if primary => {
+                info!("the account has no storage service data, creating it");
+                key = keys[0];
+                forget_mirror(core)?;
+                Manifest::empty(0)
+            }
             ManifestAnswer::Absent => {
                 info!("the account has no storage service data");
                 return Ok(0);
             }
-            ManifestAnswer::Manifest(m) => {
-                let (k, plain) = decrypt_manifest(&keys, &m)?;
-                key = k;
-                let manifest = Manifest::parse(m.version, plain)?;
-                read_changes(core, &storage, &key, manifest).await?
-            }
+            ManifestAnswer::Manifest(m) => match decrypt_manifest(&keys, &m) {
+                Ok((k, plain)) => {
+                    key = k;
+                    let manifest = Manifest::parse(m.version, plain)?;
+                    read_changes(core, &storage, &key, manifest).await?
+                }
+                // Data of an earlier registration (its keys are gone): the primary device starts it over.
+                Err(e) if primary => {
+                    warn!(error = %e, version = m.version, "the storage service data is unreadable, replacing it");
+                    key = keys[0];
+                    forget_mirror(core)?;
+                    clear = true;
+                    Manifest::empty(m.version)
+                }
+                Err(e) => return Err(e),
+            },
         };
         if core.epoch.get() != epoch {
             bail!("account changed");
         }
         let device = net.account().device_id;
-        match write_pending(core, &storage, &key, &manifest, device).await? {
+        let own = if primary { local::changes(core, &manifest).await? } else { local::Changes::default() };
+        match write(core, &storage, &key, &manifest, device, own, clear).await? {
             Written::Conflict => debug!(attempt, "storage service changed meanwhile, reading again"),
             Written::Done | Written::Nothing => return Ok(count_groups(core.db.borrow().conn())),
         }
@@ -434,19 +485,23 @@ enum Written {
     Conflict,
 }
 
-/// Writes the pending chat state into the records of its chats, as manifest version `manifest.version + 1`.
-async fn write_pending(
+/// Writes the pending chat state into the records of its chats, and the records the primary device creates or
+/// fills in (`own`), as manifest version `manifest.version + 1`. `clear`: the new manifest replaces everything on
+/// the service.
+async fn write(
     core: &Rc<Core>,
     storage: &crate::net::Storage,
     key: &StorageKey,
     manifest: &Manifest,
     device: u32,
+    own: local::Changes,
+    clear: bool,
 ) -> Result<Written> {
     let now = now_ms();
     let (replaced, snapshot, settled) = {
         let db = core.db.borrow();
         let pending = pending(db.conn())?;
-        if pending.is_empty() {
+        if pending.is_empty() && own.is_empty() && !clear {
             return Ok(Written::Nothing);
         }
         let snapshot = pending.iter().map(|p| p.2).max().unwrap_or(0);
@@ -456,27 +511,41 @@ async fn write_pending(
         }
         let mut replaced = Vec::new();
         let mut settled = Vec::new();
+        // Records the primary device fills in now get the chat state in the same write.
+        let mut filled: HashMap<Vec<u8>, Row> = own.replaced.into_iter().collect();
         for (thread, fields) in &by_thread {
             let rows = rows_of(db.conn(), thread)?;
             if rows.is_empty() {
-                debug!(%thread, "no storage record yet, the change stays pending");
+                // A record created now is built from the current state.
+                if own.created.iter().any(|r| r.thread.as_deref() == Some(thread.as_str())) {
+                    settled.push((thread.clone(), fields.clone()));
+                } else {
+                    debug!(%thread, "no storage record yet, the change stays pending");
+                }
                 continue;
             }
             let local = local_state(&db, thread)?;
             for row in rows {
-                if records::holds(row.kind, &row.state, fields, &local, now) {
+                let base = filled.remove(&row.raw_id);
+                let (record, state) = match &base {
+                    Some(b) => (&b.record, b.state),
+                    None => (&row.record, row.state),
+                };
+                if base.is_none() && records::holds(row.kind, &state, fields, &local, now) {
                     continue;
                 }
-                let record = records::patch(row.kind, &row.record, fields, &local)?;
+                let record = records::patch(row.kind, record, fields, &local)?;
                 let state = records::parse(&record)?.state;
                 let new_id: [u8; 16] = rand::rng().random();
                 replaced.push((row.raw_id.clone(), Row { raw_id: new_id.to_vec(), kind: row.kind, thread: row.thread, record, state }));
             }
             settled.push((thread.clone(), fields.clone()));
         }
+        replaced.extend(filled);
         (replaced, snapshot, settled)
     };
-    if replaced.is_empty() {
+    let created = own.created;
+    if replaced.is_empty() && created.is_empty() && !clear {
         clear_pending(core.db.borrow().conn(), &settled, snapshot)?;
         return Ok(Written::Nothing);
     }
@@ -489,21 +558,22 @@ async fn write_pending(
     m.retain_bytes(2, |id| {
         manifest_record::Identifier::decode(id).map_or(true, |id| !old.contains(id.raw.as_slice()))
     });
-    for (_, row) in &replaced {
+    let new_rows: Vec<&Row> = replaced.iter().map(|(_, row)| row).chain(created.iter()).collect();
+    for row in &new_rows {
         m.push_bytes(2, &manifest_record::Identifier { raw: row.raw_id.clone(), r#type: row.kind }.encode_to_vec());
     }
     let plain = m.encode();
     let op = WriteOperation {
         manifest: Some(StorageManifest { version, value: key.encrypt_manifest(version, &plain) }),
-        insert_item: replaced
+        insert_item: new_rows
             .iter()
-            .map(|(_, row)| StorageItem {
+            .map(|row| StorageItem {
                 key: row.raw_id.clone(),
                 value: key.encrypt_item(&row.raw_id, &manifest.record_ikm, &row.record),
             })
             .collect(),
-        delete_key: replaced.iter().map(|(old, _)| old.clone()).collect(),
-        clear_all: false,
+        delete_key: if clear { Vec::new() } else { replaced.iter().map(|(old, _)| old.clone()).collect() },
+        clear_all: clear,
     };
     if storage.write(op).await?.is_some() {
         return Ok(Written::Conflict);
@@ -512,10 +582,11 @@ async fn write_pending(
     {
         let db = core.db.borrow();
         let gone: Vec<Vec<u8>> = replaced.iter().map(|(old, _)| old.clone()).collect();
-        let rows: Vec<Row> = replaced.into_iter().map(|(_, row)| row).collect();
+        let (changed, new) = (replaced.len(), created.len());
+        let rows: Vec<Row> = replaced.into_iter().map(|(_, row)| row).chain(created).collect();
         save_read(&db, &gone, &rows, &written, key)?;
         clear_pending(db.conn(), &settled, snapshot)?;
-        info!(version, records = rows.len(), "storage service written");
+        info!(version, changed, new, "storage service written");
     }
     // The other devices read the manifest when told to.
     let fetch = sync_message::FetchLatest { r#type: Some(sync_message::fetch_latest::Type::StorageManifest.into()) };
@@ -585,6 +656,25 @@ fn save_read(db: &Timeline, gone: &[Vec<u8>], rows: &[Row], manifest: &Manifest,
         tx.execute("INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT (k) DO UPDATE SET v = excluded.v", params![k, v])?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+/// A new registration of this device (linked or registered again): what it knew of the storage service belongs to
+/// the old one, local changes included.
+pub(crate) fn forget_device_state(db: &Timeline) -> Result<()> {
+    db.conn().execute_batch(&format!(
+        "DELETE FROM storage_records; DELETE FROM storage_pending;
+         DELETE FROM kv WHERE k IN ('{KV_MANIFEST}', '{KV_VERSION}', '{KV_KEY}', '{KV_CHECKED}')"
+    ))?;
+    Ok(())
+}
+
+/// Drops the mirror (records and manifest); pending local changes stay.
+fn forget_mirror(core: &Core) -> Result<()> {
+    let db = core.db.borrow();
+    db.conn().execute_batch(&format!(
+        "DELETE FROM storage_records; DELETE FROM kv WHERE k IN ('{KV_MANIFEST}', '{KV_VERSION}', '{KV_KEY}')"
+    ))?;
     Ok(())
 }
 

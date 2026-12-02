@@ -59,7 +59,7 @@ impl Server {
         }
         // What a client must keep straight: deleted items exist, inserted ones are new, and the manifest lists
         // exactly the items there are afterwards.
-        let mut keys: HashSet<Vec<u8>> = s.items.keys().cloned().collect();
+        let mut keys: HashSet<Vec<u8>> = if op.clear_all { HashSet::new() } else { s.items.keys().cloned().collect() };
         for k in &op.delete_key {
             if !keys.remove(k) {
                 bail!("storage write deletes an unknown item");
@@ -75,6 +75,9 @@ impl Server {
         if listed != keys {
             bail!("storage write: the manifest does not list the stored items");
         }
+        if op.clear_all {
+            s.items.clear();
+        }
         for k in &op.delete_key {
             s.items.remove(k);
         }
@@ -83,6 +86,12 @@ impl Server {
         }
         s.manifest = Some(manifest);
         Ok(None)
+    }
+
+    /// Replaces what the storage service holds (tests: no data, or data under another key).
+    #[cfg(test)]
+    pub(crate) fn set_storage(&self, manifest: Option<StorageManifest>) {
+        *self.storage.borrow_mut() = Storage { manifest, items: HashMap::new() };
     }
 
     /// The primary device's records (`kind`, plaintext), as version 1.

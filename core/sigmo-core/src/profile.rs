@@ -155,6 +155,10 @@ pub fn schedule_profile_fetch(core: &Rc<Core>, aci: &str) {
         if fetched + failed > 0 {
             info!(fetched, failed, "profile fetches done");
         }
+        if fetched > 0 {
+            // New profile keys for the contact records the primary device keeps.
+            crate::storage::schedule_write(&core);
+        }
     });
 }
 

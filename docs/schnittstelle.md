@@ -316,14 +316,25 @@ einem anderen Gerät entstand, sie kommt mit denselben Ereignissen in der Oberfl
 | für mich gelöschte Nachrichten, gelöschte Chats | Sync-Nachricht `DeleteForMe` | `message_removed`, `thread_updated`, `thread_removed`, `unread_total` |
 | Antwort auf eine Nachrichtenanfrage (blockieren, löschen) | Sync-Nachricht `MessageRequestResponse` (nur empfangen) | wie oben |
 
-- Storage Service (nur gekoppelte Geräte): Der Kern spiegelt die Datensätze, die er liest, und gleicht beim Koppeln,
+- Storage Service: Der Kern spiegelt die Datensätze, die er liest, und gleicht beim Koppeln,
   nach `FetchLatest` eines anderen Geräts, bei `request_sync groups`, nach eigenen Änderungen (1,5 s gesammelt) und
   sonst höchstens alle 6 h bei `queue_empty` ab. Gelesen wird nur, was sich seit der gespiegelten Version geändert
   hat. Eigene Änderungen schreibt er in die vorhandenen Datensätze der Chats; Felder und Datensätze, die Sigmo nicht
   kennt, bleiben unverändert. Hat ein anderes Gerät inzwischen geschrieben, liest er dessen Änderungen und schreibt
   erneut; danach bekommen die anderen Geräte `FetchLatest`. Eine eigene, noch nicht geschriebene Änderung wird von
-  Änderungen anderer Geräte nicht überschrieben (je Chat und Feld). Für einen Chat ohne Datensatz (legt nur das
-  Hauptgerät an) bleibt die Änderung lokal und wird geschrieben, sobald es einen gibt.
+  Änderungen anderer Geräte nicht überschrieben (je Chat und Feld). Auf einem gekoppelten Gerät bleibt die Änderung
+  eines Chats ohne Datensatz (legt nur das Hauptgerät an) lokal und wird geschrieben, sobald es einen gibt.
+- Als Hauptgerät pflegt Sigmo den Storage Service selbst: Hat das Konto keinen (oder lässt er sich mit den Schlüsseln
+  des Kontos nicht entschlüsseln, etwa nach einer Neuregistrierung), legt Sigmo ihn neu an. Fehlende Datensätze
+  entstehen für Kontakte (ACI, Nummer, PNI, Profilschlüssel, Benutzername, Chat-Zustand; nur wer mehr als die ACI
+  hat), Gruppen, deren Mitglied das Konto ist (Master-Key, Chat-Zustand), und das Konto (Profilschlüssel, Name,
+  Optionen, Notiz an mich). In vorhandenen Kontaktdatensätzen ergänzt Sigmo fehlende Nummern und PNIs und setzt den
+  aktuellen Profilschlüssel, im Kontodatensatz Profilschlüssel, Name und Optionen. Anlass: `queue_empty`, neue
+  Gruppen, abgeholte Profile, verknüpfte PNIs (1,5 s gesammelt, nur wenn sich lokal etwas geändert hat). So bekommen
+  gekoppelte Geräte Gruppen, Profilschlüssel und Chat-Zustand. Die Phase `groups` von `sync` gibt es nur auf
+  gekoppelten Geräten.
+- Ein neues Koppeln oder Registrieren beginnt Sync-Phasen und Spiegel von vorn (auch wenn die Chats desselben
+  Kontos bleiben).
 - Ein Chat, der erst später entsteht (erste Nachricht), beginnt mit dem Zustand seines Datensatzes.
 - Ein neu gekoppeltes Gerät meldet `notify` erst, wenn der Storage Service einmal gelesen ist (oder das Lesen
   fehlschlug); vorher eingehende Nachrichten werden gespeichert und gezählt, aber nicht gemeldet. So melden sich

@@ -268,6 +268,7 @@ fn link_phone_identities(core: &Rc<Core>, content: &Content, sender: &str, self_
                         core.emit_thread(&to);
                     }
                     core.emit.emit("contacts_changed", json!({}));
+                    crate::storage::schedule_write(core);
                 }
                 Err(e) => warn!(error = %e, "cannot link a phone number identity"),
             }

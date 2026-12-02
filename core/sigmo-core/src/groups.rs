@@ -624,7 +624,10 @@ async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group) -> String {
     };
     {
         let db = core.db.borrow();
-        let _ = db.ensure_thread(&id, "group", &group.title);
+        if db.ensure_thread(&id, "group", &group.title).unwrap_or(false) && !left {
+            // A group new to this device: as the primary device, its record goes to the storage service.
+            crate::storage::schedule_write(core);
+        }
         let set = |f, v: rusqlite::types::Value| {
             let _ = db.set_thread_field(&id, f, v);
         };

@@ -32,6 +32,12 @@ fn key(what: &str) -> String {
     format!("sync.{what}")
 }
 
+/// A new registration of this device: the phases of the old one do not count.
+pub(crate) fn forget_phases(db: &crate::timeline::Timeline) -> anyhow::Result<()> {
+    db.conn().execute("DELETE FROM kv WHERE k LIKE 'sync.%'", [])?;
+    Ok(())
+}
+
 fn read(conn: &Connection, what: &str) -> Value {
     crate::timeline::kv_get(conn, &key(what))
         .ok()
