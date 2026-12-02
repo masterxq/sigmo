@@ -148,6 +148,12 @@ Item {
                         : i18n("%1 sent a message that this version of Sigmo cannot show. See your phone.", actor);
         case "profile_changed":
             return self ? i18n("You changed your profile.") : i18n("%1 changed their profile.", actor);
+        case "send_failed":
+            if (arg === "not_linked")
+                return i18n("Message not sent: this device is not linked.");
+            if (arg === "too_late")
+                return i18n("Scheduled message not sent: too late for its time.");
+            return i18n("Message not sent.");
         }
         return i18n("Chat settings were changed.");
     }

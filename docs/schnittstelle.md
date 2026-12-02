@@ -142,7 +142,8 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 - `options` (JSON, alles optional): `state` `registered` (Vorgabe: Beispielkonto, gekoppeltes Gerät) oder
   `unregistered` (Einrichtung: Koppeln oder Registrieren legt dann das Beispielkonto an), `link_delay_ms` (Vorgabe
   8000: Zeit von `provisioning_url` bis zum Abschluss des Koppelns), `simulate` (bool, Vorgabe false: solange
-  verbunden alle 9 s Tippen und eine Nachricht in einem von vier Chats).
+  verbunden alle 9 s Tippen und eine Nachricht in einem von vier Chats), `auth_recheck_ms` (Vorgabe 300: Abstand
+  der Prüfungen, die eine Ablehnung des Geräts bestätigen, beim echten Dienst 5 min; siehe Abgemeldetes Gerät).
 - Mit `state:"registered"` ist das Konto vollständig, wenn `sigmo_core_start_demo` zurückkehrt (Debug-Bau etwa
   1,5 s, Bilder werden erzeugt): Abfragen sehen sofort alle Daten. Einzelereignisse des Befüllens gibt es nicht;
   danach (beim Start also schon während `sigmo_core_start_demo`, nach Koppeln/Registrieren später) kommen
@@ -182,7 +183,9 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `call` | `thread`, `video` | eingehender Anruf (`call_incoming`) |
 | `send_captcha` | | der Dienst verlangt vor dem nächsten Senden eine Prüfung (`captcha_required`); `submit_captcha` mit beliebigem `captcha` löst sie |
 | `phone_state` | `thread`, `muted_until`, `archived` (je optional) | das Telefon schaltet den Chat stumm bzw. archiviert ihn: neuer Eintrag im Storage Service der Attrappe, `FetchLatest` an dieses Gerät; Fehler, wenn das Telefon keinen Eintrag für den Chat hat |
-| `unlink` | | das Telefon entkoppelt dieses Gerät: die Verbindung endet, der Dienst lehnt das Gerät ab (Zustand `unlinked`); `link_secondary` koppelt wieder |
+| `unlink` | | das Telefon entkoppelt dieses Gerät: die Verbindung endet, der Dienst lehnt das Gerät ab (Zustand `unlinked` nach der dritten Ablehnung, etwa 2 x `auth_recheck_ms`); `link_secondary` koppelt wieder |
+| `drop_connection` | | die Verbindung bricht ab (Netzwechsel, Serverneustart), das Gerät bleibt angenommen |
+| `auth_answers` | `answers` (Liste, optional) | Antworten auf die nächsten Prüfungen der Zugangsdaten: HTTP-Status (`401`, `403`, `503` ...) oder `"network"` (Dienst nicht erreicht); danach wieder der echte Zustand. `data {pending}`: noch nicht verbrauchte Antworten |
 
 - Ein Neustart mit demselben Ordner behält die Datenbank; Gruppenänderungen und Storage-Service-Einträge der
   vorigen Sitzung kennt die Attrappe dann nicht mehr (sie beginnt wieder mit den Beispieldaten).
@@ -244,9 +247,21 @@ nicht, beginnt der Chat auf der PNI:
 ### Abgemeldetes Gerät
 
 Signal schließt die Verbindung eines Geräts, das vom Hauptgerät entkoppelt wurde (oder dessen Nummer anderswo neu
-registriert wurde), mit Code 4401 und lehnt seine Zugangsdaten danach ab (Verbindungsaufbau scheitert, HTTP 401/403).
-Endet eine Verbindung mit Fehler oder lehnt der Storage Service die Anmeldung ab, fragt der Kern den Dienst
-(`GET /v1/accounts/whoami`). Antwortet er mit 401/403, gilt das Gerät als abgemeldet:
+registriert wurde, das Konto gelöscht oder das Gerät monatelang nicht verbunden war), mit Code 4401 und lehnt seine
+Zugangsdaten danach ab (HTTP 401). Endet eine Verbindung mit Fehler oder lehnt der Storage Service die Anmeldung ab,
+fragt der Kern den Dienst (`GET /v1/accounts/whoami`). Abgemeldet ist ein Zustand, in dem nichts mehr gesendet wird;
+er braucht deshalb einen Beweis:
+
+- Nur 401 zählt als Ablehnung. 403 (so antworten Vorstufen des Dienstes auch für gesperrte Adressen), 429, 5xx, jede
+  andere Antwort und kein Ergebnis (kein Netz, Netzwechsel, Proxy, Portal, falsche Uhr: TLS scheitert) zählen weder
+  dafür noch dagegen.
+- Abgemeldet erst nach drei Ablehnungen, die je mindestens 5 min auseinander liegen (also über mindestens 10 min),
+  ohne eine Annahme dazwischen; nach der ersten fragt der Kern selbst weiter, bis es entschieden ist. Ablehnungen
+  dichter hintereinander zählen einmal, eine Annahme setzt zurück.
+- Kann der Kern beim Start die gespeicherte Registrierung nicht laden, ist das kein Beweis: der Zustand bleibt, es kommt
+  `error {scope:"account"}`, der nächste Start versucht es wieder.
+
+Ist es bewiesen:
 
 - `account_state {state:"unlinked"}` mit Nummer, ACI und `primary` des alten Kontos; der Zustand bleibt über
   Neustarts erhalten. Der Kern verbindet nicht mehr (`connect` und andere Befehle mit Netz: `not_registered`), die
@@ -258,7 +273,10 @@ Endet eine Verbindung mit Fehler oder lehnt der Storage Service die Anmeldung ab
 - Die Daten bleiben: `link_secondary` oder `register_primary` richten das Gerät neu ein; ist es dasselbe Konto (ACI),
   bleiben die Chats, sonst werden sie gelöscht. Ein abgebrochener Kopplungsversuch kehrt zu `unlinked` zurück.
   `logout` entfernt die Daten.
-- Ohne Netz oder bei anderen Antworten bleibt alles, wie es ist (der nächste Abbruch fragt erneut).
+- Was in der Warteschlange stand, geht nicht mehr hinaus, auch nicht nach dem Neukoppeln: eigene Nachrichten werden
+  `failed`, jeder betroffene Chat bekommt eine Systemnachricht `send_failed:not_linked`; Quittungen, Reaktionen
+  und Ähnliches verfallen. Geplante Nachrichten, die in diesem Zustand (auch `linking`/`registering`) fällig
+  werden, ebenso (je eine `failed`-Nachricht mit `send_failed:not_linked`).
 
 ### Verbindung
 
@@ -384,6 +402,7 @@ anderen Gerät). Der Kern erzeugt derzeit:
 | `group_call` | `author` hat einen Gruppenanruf gestartet |
 | `payment`, `gift_badge` | Zahlung bzw. verschenktes Abzeichen; Sigmo kann sie nicht zeigen |
 | `unsupported` | eine Nachricht, die eine neuere Protokollversion verlangt (`requiredProtocolVersion` > 8) |
+| `send_failed:<grund>` | eigene Nachricht(en) davor gehen nicht mehr hinaus und sind `failed` (`author` = wir, `outgoing:true`): `not_linked` (Gerät nicht gekoppelt, siehe Abgemeldetes Gerät), `too_late` (geplante Nachricht zu spät, siehe Geplante Nachrichten) |
 
 Systemnachrichten zählen nicht als ungelesen, lösen kein `notify` aus und werden nicht zu `thread.last_snippet`.
 Eigene Änderungen (Gruppenänderungen, Timer, auch von einem anderen eigenen Gerät) haben `author` = eigene ACI und
@@ -543,6 +562,13 @@ jedem `connect` (seine Zeitgeber stehen im Schlaf still); eine verpasste Zeit (G
 das Telefon zur Zeit aufwacht, plant die Plattform mit `scheduled.next` ein Wecken (SyncScheduler, siehe
 Architektur). Kann eine fällige Nachricht nicht mehr gesendet werden (Gruppe weg, Datei fehlt), kommt
 `error {scope:"send"}`. Gelöschte Chats, `logout` und `schedule_delete` entfernen sie samt Kopien.
+
+Eine geplante Nachricht geht höchstens 15 min nach ihrer Zeit hinaus (`scheduled::LATE_LIMIT_MS`), egal warum sie
+später dran ist (Gerät im Schlaf oder aus, kein Netz, Dienst nicht erreichbar): wer für 6 Uhr "ich fange jetzt an"
+plant, darf es nicht um 14 Uhr senden. Ist sie bei der Freigabe schon später, wird sie gleich `failed`; sonst trägt
+sie die Frist in die Warteschlange, die sie nach Ablauf aufgibt (auch ohne Verbindung, zur Frist). Beides mit einer
+Systemnachricht `send_failed:too_late` im Chat. Wird sie fällig, während das Gerät nicht gekoppelt ist, gilt
+`send_failed:not_linked` (siehe Abgemeldetes Gerät). `schedule_send_now` und gewöhnliches `send` haben keine Frist.
 
 ### Sticker
 

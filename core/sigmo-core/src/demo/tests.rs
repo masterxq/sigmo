@@ -677,3 +677,144 @@ fn unlinked_device_stops_and_links_again_with_its_chats() {
     assert_eq!(d.q(json!({"q": "account"}))["state"], "unregistered");
     assert_eq!(d.q(json!({"q": "threads"})), json!([]));
 }
+
+impl Demo {
+    /// Scripted answers to the next credential checks; returns how many are still waiting.
+    fn auth_answers(&self, answers: Value) -> u64 {
+        self.cmd(json!({"cmd": "demo", "action": "auth_answers", "answers": answers}))["data"]["pending"].as_u64().unwrap()
+    }
+
+    fn until_answers_used(&self) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while self.auth_answers(json!([])) > 0 {
+            assert!(Instant::now() < until, "answers not used");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn count(&self, f: impl Fn(&Value) -> bool) -> usize {
+        self.events.0.lock().unwrap().iter().filter(|e| f(e)).count()
+    }
+
+    /// Breaks the connection (the loop ends with an error, which checks the credentials) and connects again.
+    fn break_connection(&self) {
+        let online = |e: &Value| e["ev"] == "connection" && e["state"] == "online";
+        let before = self.count(online);
+        assert_eq!(self.cmd(json!({"cmd": "demo", "action": "drop_connection"}))["ok"], true);
+        assert_eq!(self.cmd(json!({"cmd": "connect", "mode": "persistent"}))["ok"], true);
+        let until = Instant::now() + Duration::from_secs(10);
+        while self.count(online) == before {
+            assert!(Instant::now() < until, "not connected again");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn unlinked_events(&self) -> usize {
+        self.count(|e| e["ev"] == "account_state" && e["state"] == "unlinked")
+    }
+}
+
+/// Being unlinked ends sending for good, so only proof counts: refusals (401) of the credentials, three of them
+/// spread over time without an acceptance in between. Blocked addresses (403), rate limits, server trouble, lost
+/// connections and refusals in quick succession do not.
+#[test]
+fn only_repeated_refusals_over_time_unlink() {
+    let d = Demo::start(json!({"auth_recheck_ms": 400}));
+    d.connect();
+    let mia = d.thread_of("Mia Hoffmann")["id"].clone();
+
+    // One refusal, then everything but proof, then an acceptance: the count starts over.
+    d.auth_answers(json!([401, 403, 503, 429, 500, "network", 403, 200]));
+    d.break_connection();
+    d.until_answers_used();
+    // Two refusals, then an acceptance.
+    d.auth_answers(json!([401, 401, 200]));
+    d.break_connection();
+    d.until_answers_used();
+    assert_eq!(d.q(json!({"q": "account"}))["state"], "registered");
+    let sent = d.cmd(json!({"cmd": "send", "thread": mia, "body": "noch da"}));
+    let id = sent["data"]["message_id"].clone();
+    d.wait("sent", |e| e["ev"] == "message_updated" && e["message"]["id"] == id && e["message"]["status"] == "sent");
+
+    // Three refusals over time (403 and errors between them do not reset the count): unlinked.
+    d.auth_answers(json!([401, 403, 401, "network", 401]));
+    d.break_connection();
+    d.wait("unlinked", |e| e["ev"] == "account_state" && e["state"] == "unlinked");
+}
+
+/// Refusals in quick succession (every reconnect asks) count once.
+#[test]
+fn quick_refusals_count_once() {
+    let d = Demo::start(json!({"auth_recheck_ms": 60_000}));
+    d.connect();
+    d.auth_answers(json!([401, 401, 401, 401]));
+    for _ in 0..4 {
+        d.break_connection();
+    }
+    d.until_answers_used();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(d.unlinked_events(), 0);
+    assert_eq!(d.q(json!({"q": "account"}))["state"], "registered");
+}
+
+/// What was queued when the device turned out to be unlinked, and scheduled messages that come due while it is,
+/// never go out, also not after linking again: they fail, with a note in each chat.
+#[test]
+fn unlinking_gives_up_queued_and_scheduled_messages() {
+    let d = Demo::start(json!({"link_delay_ms": 50}));
+    d.connect();
+    let mia = d.thread_of("Mia Hoffmann")["id"].clone();
+    let group = d.thread_of("Wandergruppe Harz")["id"].clone();
+    // Held in the queue by a server challenge.
+    d.cmd(json!({"cmd": "demo", "action": "send_captcha"}));
+    let send = |thread: &Value, body: &str| d.cmd(json!({"cmd": "send", "thread": thread, "body": body}))["data"]["message_id"].clone();
+    let queued = [send(&mia, "eins"), send(&mia, "zwei"), send(&group, "drei")];
+    d.wait("captcha_required", |e| e["ev"] == "captcha_required");
+    let at = crate::timeline::now_ms() + 2500;
+    assert_eq!(d.cmd(json!({"cmd": "schedule", "thread": mia, "at": at, "body": "geplant"}))["ok"], true);
+
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "unlink"}))["ok"], true);
+    d.wait("unlinked", |e| e["ev"] == "account_state" && e["state"] == "unlinked");
+    assert!(crate::timeline::now_ms() < at, "unlinked before the scheduled time");
+    for id in &queued {
+        assert_eq!(d.q(json!({"q": "message", "id": id}))["status"], "failed");
+    }
+    let notes = |thread: &Value| -> Vec<String> {
+        d.q(json!({"q": "messages", "thread": thread}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["kind"] == "system" && m["body"].as_str().unwrap().starts_with("send_failed"))
+            .map(|m| m["body"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(notes(&mia), ["send_failed:not_linked"]);
+    assert_eq!(notes(&group), ["send_failed:not_linked"]);
+    assert_eq!(d.q(json!({"q": "thread", "thread": mia}))["last_status"], "failed");
+
+    // Due while unlinked: failed at once.
+    let planned = d.wait("scheduled one", |e| e["ev"] == "message_new" && e["message"]["body"] == "geplant");
+    assert_eq!(planned["message"]["status"], "failed");
+    d.wait("its note", |e| e["ev"] == "message_new" && e["message"]["body"] == "send_failed:not_linked" && e["message"]["thread"] == mia);
+    assert!(d.q(json!({"q": "scheduled"})).as_array().unwrap().iter().all(|s| s["thread"] != mia));
+    assert_eq!(notes(&mia).len(), 2);
+
+    // Linked again: nothing of it goes out. A new message meets the service's challenge (it belongs to the account)
+    // afresh instead of waiting behind the old one.
+    assert_eq!(d.cmd(json!({"cmd": "link_secondary"}))["ok"], true);
+    d.connect();
+    let new = d.cmd(json!({"cmd": "send", "thread": mia, "body": "wieder da"}))["data"]["message_id"].clone();
+    let challenges = || d.count(|e| e["ev"] == "captcha_required");
+    let until = Instant::now() + Duration::from_secs(10);
+    while challenges() < 2 {
+        assert!(Instant::now() < until, "no new challenge");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(d.cmd(json!({"cmd": "submit_captcha", "captcha": "signalcaptcha://demo"}))["ok"], true);
+    d.wait("sent", |e| e["ev"] == "message_updated" && e["message"]["id"] == new && e["message"]["status"] == "sent");
+    for id in queued.iter().chain([&planned["message"]["id"]]) {
+        assert_eq!(d.q(json!({"q": "message", "id": id}))["status"], "failed");
+    }
+    let sent_in_mia = d.count(|e| e["ev"] == "message_updated" && e["message"]["status"] == "sent" && e["message"]["thread"] == mia);
+    assert_eq!(sent_in_mia, 1);
+}

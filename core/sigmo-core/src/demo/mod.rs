@@ -72,6 +72,9 @@ pub struct Options {
     pub link_delay: Duration,
     /// Incoming messages and typing every few seconds while connected (`simulate`, default false).
     pub simulate: bool,
+    /// Time between the checks that confirm the service refuses this device (`auth_recheck_ms`, default 300; with
+    /// the service minutes, see `account::check_authorized`).
+    pub auth_recheck: Duration,
 }
 
 impl Options {
@@ -86,6 +89,7 @@ impl Options {
             registered,
             link_delay: Duration::from_millis(v["link_delay_ms"].as_u64().unwrap_or(8000)),
             simulate: v["simulate"].as_bool().unwrap_or(false),
+            auth_recheck: Duration::from_millis(v["auth_recheck_ms"].as_u64().unwrap_or(300)),
         })
     }
 }
@@ -138,6 +142,9 @@ pub struct Server {
     pub(crate) own_syncs: RefCell<Vec<SyncMessage>>,
     /// The phone removed this device from the account (`demo {action:"unlink"}`); linking again ends it.
     removed: Cell<bool>,
+    /// Scripted answers to the next credential checks (`demo {action:"auth_answers"}`): HTTP status codes, or
+    /// `"network"` for a check that does not reach the service.
+    auth_answers: RefCell<VecDeque<Value>>,
 }
 
 const OWN_NUMBER: &str = "+4915100000000";
@@ -194,6 +201,7 @@ impl Server {
             join_requests: RefCell::new(HashMap::new()),
             own_syncs: RefCell::new(Vec::new()),
             removed: Cell::new(false),
+            auth_answers: RefCell::new(VecDeque::new()),
         }
     }
 
@@ -549,8 +557,15 @@ impl Server {
     }
 
     /// Whether the service still accepts this device.
-    pub fn authorized(&self) -> bool {
-        !self.removed.get()
+    pub fn authorized(&self) -> Result<bool> {
+        match self.auth_answers.borrow_mut().pop_front() {
+            None => Ok(!self.removed.get()),
+            Some(Value::Number(n)) => {
+                let status = n.as_u64().and_then(|n| u16::try_from(n).ok()).and_then(|n| reqwest::StatusCode::from_u16(n).ok());
+                crate::service::whoami_answer(status.ok_or_else(|| anyhow!("bad status"))?)
+            }
+            Some(_) => bail!("whoami: connection failed"),
+        }
     }
 
     /// The phone removes this device from the account: the connection closes, the service refuses it from now on.
@@ -1051,6 +1066,13 @@ pub async fn command(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         }
         "phone_state" => server.phone_state(thread, cmd["muted_until"].as_i64(), cmd["archived"].as_bool())?,
         "unlink" => server.unlink_this_device(),
+        // The connection breaks (network change, server restart); the device stays accepted.
+        "drop_connection" => drop(server.inbox.borrow_mut().take()),
+        "auth_answers" => {
+            let mut answers = server.auth_answers.borrow_mut();
+            answers.extend(cmd["answers"].as_array().cloned().unwrap_or_default());
+            return Ok(json!({"pending": answers.len()}));
+        }
         other => bail!("unknown demo action {other}"),
     }
     Ok(json!({}))

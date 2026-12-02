@@ -57,17 +57,22 @@ async fn get_bytes(push: &PushService, endpoint: Endpoint<'_>, auth: HttpAuthOve
     Ok(response.bytes().await?.to_vec())
 }
 
-/// Whether the service still accepts the credentials of this device (`GET /v1/accounts/whoami`): `false` after
-/// the device was unlinked or the number was registered again elsewhere (401/403), an error when the service
-/// could not be asked.
+/// Whether the service still accepts the credentials of this device (`GET /v1/accounts/whoami`): `false` only
+/// for 401 (the device was unlinked, the number registered again elsewhere, or the account deleted), an error for
+/// every other answer and when the service could not be asked. 403 is no proof: front ends of the service answer it
+/// for blocked addresses, which the device can leave by changing networks.
 pub async fn credentials_valid(push: &PushService) -> Result<bool> {
     let response = push
         .request(Method::GET, Endpoint::service("/v1/accounts/whoami"), HttpAuthOverride::NoOverride)?
         .send()
         .await
         .context("whoami")?;
-    match response.status() {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Ok(false),
+    whoami_answer(response.status())
+}
+
+pub(crate) fn whoami_answer(status: StatusCode) -> Result<bool> {
+    match status {
+        StatusCode::UNAUTHORIZED => Ok(false),
         status => check(status, "whoami").map(|()| true),
     }
 }
@@ -284,5 +289,16 @@ mod tests {
         // Same text as the serde (bincode) form used by libsignal-service.
         let via_serde = zkgroup::serialize(&key.get_profile_key_version(aci));
         assert_eq!(v.as_bytes(), via_serde.as_slice());
+    }
+
+    #[test]
+    fn only_401_says_the_device_is_refused() {
+        assert!(!whoami_answer(StatusCode::UNAUTHORIZED).unwrap());
+        assert!(whoami_answer(StatusCode::OK).unwrap());
+        assert!(whoami_answer(StatusCode::NO_CONTENT).unwrap());
+        // No proof either way: blocked address, rate limit, server trouble, anything unexpected.
+        for status in [403u16, 429, 500, 502, 503, 404, 302, 407, 418] {
+            assert!(whoami_answer(StatusCode::from_u16(status).unwrap()).is_err(), "{status}");
+        }
     }
 }

@@ -173,7 +173,7 @@ pub async fn send(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         true => Some(crate::stickers::outgoing(core, &cmd["sticker"]).await?),
         false => None,
     };
-    queue_message(core, cmd, sticker, true)
+    queue_message(core, cmd, sticker, true, Release::Queue)
 }
 
 /// Checks the fields of `send` (thread, body, mentions, attachments) without sending anything. Returns the thread.
@@ -200,9 +200,27 @@ fn check_group(core: &Core, thread: &str, tref: &ThreadRef) -> Result<()> {
     Ok(())
 }
 
-/// A message of `send` (fields as there, the sticker resolved) into the timeline and the queue. `end_draft`: the
-/// user sent it from the input field, which ends the draft (a scheduled message going out does not).
-pub(crate) fn queue_message(core: &Rc<Core>, cmd: &Value, sticker: Option<crate::stickers::Outgoing>, end_draft: bool) -> Result<Value> {
+/// What becomes of a new outgoing message.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Release {
+    /// Queued; sent whenever the connection allows.
+    Queue,
+    /// Queued, but given up (`send_failed:too_late`) when it could not be sent by this time (ms).
+    QueueUntil(i64),
+    /// Not sent at all: kept as failed, with a note `send_failed:<reason>` in its chat.
+    Refuse(&'static str),
+}
+
+/// A message of `send` (fields as there, the sticker resolved) into the timeline and, unless refused, the queue.
+/// `end_draft`: the user sent it from the input field, which ends the draft (a scheduled message going out does
+/// not).
+pub(crate) fn queue_message(
+    core: &Rc<Core>,
+    cmd: &Value,
+    sticker: Option<crate::stickers::Outgoing>,
+    end_draft: bool,
+    release: Release,
+) -> Result<Value> {
     let (thread, tref) = thread_arg(cmd)?;
     check_group(core, &thread, &tref)?;
     let (body, ranges) = mentions_to_wire(s(cmd, "body"), &cmd["mentions"])?;
@@ -253,7 +271,7 @@ pub(crate) fn queue_message(core: &Rc<Core>, cmd: &Value, sticker: Option<crate:
             author: me,
             outgoing: true,
             ts,
-            status: "pending".into(),
+            status: if matches!(release, Release::Refuse(_)) { "failed" } else { "pending" }.into(),
             body: body.clone(),
             kind: "text".into(),
             quote: quote.clone(),
@@ -272,7 +290,7 @@ pub(crate) fn queue_message(core: &Rc<Core>, cmd: &Value, sticker: Option<crate:
         }
         id
     };
-    let payload = json!({
+    let mut payload = json!({
         "ts": ts,
         "body": body,
         "ranges": ranges,
@@ -281,7 +299,18 @@ pub(crate) fn queue_message(core: &Rc<Core>, cmd: &Value, sticker: Option<crate:
         "sticker": sticker.map(|st| json!({"pack_id": st.pack_id, "pack_key": st.pack_key, "id": st.id, "emoji": st.emoji})),
         "expires_in": expires_in,
     });
-    queue(core, "message", &thread, payload, Some(id))?;
+    match release {
+        Release::Queue => queue(core, "message", &thread, payload, Some(id))?,
+        Release::QueueUntil(by) => {
+            payload[SEND_BY] = json!(by);
+            queue(core, "message", &thread, payload, Some(id))?;
+        }
+        Release::Refuse(reason) => {
+            core.emit_message(id, true);
+            failure_note(core, &thread, reason);
+            return Ok(json!({"message_id": id, "ts": ts}));
+        }
+    }
     if expires_in > 0 {
         core.expiry_wake.notify_one();
     }
@@ -573,24 +602,92 @@ pub async fn view_once_open(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 
 // ------------------------------------------------------------------------------------------------------ outbox
 
-/// Sends queued items whenever woken while online; retries after reconnects.
+/// Sends queued items whenever woken while online; retries after reconnects. Gives up items whose time to be sent
+/// has passed, also while offline.
 pub async fn outbox_worker(core: Rc<Core>) {
     loop {
+        let deadline = give_up_late(&core);
         // Retry only while online; `queue_empty` of the next connection wakes the worker anyway.
         let pending = core.online.get()
             && core.proof_required.borrow().is_none()
             && core.db.borrow().outbox_len().unwrap_or(0) > 0;
-        if pending {
-            // Periodic retry for items that failed while still online.
-            let _ = tokio::time::timeout(RETRY_INTERVAL, core.outbox_wake.notified()).await;
-        } else {
-            // Nothing to retry: no timer, so an idle core does not wake up.
-            core.outbox_wake.notified().await;
+        // Periodic retry for items that failed while still online; else no timer (an idle core does not wake
+        // up) unless an item has to be given up at a certain time.
+        let until_deadline = deadline.map(|t| Duration::from_millis(u64::try_from(t - now_ms()).unwrap_or(0)));
+        let wait = match (pending.then_some(RETRY_INTERVAL), until_deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        match wait {
+            Some(wait) => {
+                let _ = tokio::time::timeout(wait, core.outbox_wake.notified()).await;
+            }
+            None => core.outbox_wake.notified().await,
         }
         if core.online.get() {
             flush_outbox(&core).await;
         }
     }
+}
+
+/// Payload field of a queued message: the time (ms) by which it must be sent, else it is given up.
+const SEND_BY: &str = "send_by";
+
+fn too_late(item: &OutboxItem, now: i64) -> bool {
+    item.payload[SEND_BY].as_i64().is_some_and(|by| now > by)
+}
+
+/// Gives up the queued items that are too late. Returns the earliest time another one will be.
+pub(crate) fn give_up_late(core: &Core) -> Option<i64> {
+    let now = now_ms();
+    let items = core.db.borrow().outbox_items().unwrap_or_default();
+    let mut next: Option<i64> = None;
+    for item in items {
+        if too_late(&item, now) {
+            give_up(core, &item, "too_late", true);
+        } else if let Some(by) = item.payload[SEND_BY].as_i64() {
+            next = Some(next.map_or(by, |n| n.min(by)));
+        }
+    }
+    next.map(|t| t + 1)
+}
+
+/// Takes an item out of the queue unsent. A message of the user counts as failed, with a note in its chat
+/// (`send_failed:<reason>`) unless `note` is false (the caller writes one for several).
+fn give_up(core: &Core, item: &OutboxItem, reason: &str, note: bool) -> bool {
+    let _ = core.db.borrow().outbox_done(item.id);
+    let Some(id) = item.message_id.filter(|_| carries_message(item)) else { return false };
+    warn!(kind = %item.kind, reason, "queued message given up");
+    mark_status(core, id, "failed");
+    if note {
+        failure_note(core, &item.thread, reason);
+    }
+    true
+}
+
+/// Empties the queue without sending anything (the device can no longer send): messages of the user count as
+/// failed, with one note per chat (`send_failed:<reason>`); receipts, reactions and the like are dropped.
+pub(crate) fn give_up_all(core: &Core, reason: &str) {
+    let items = core.db.borrow().outbox_items().unwrap_or_default();
+    let mut threads: Vec<String> = Vec::new();
+    let total = items.len();
+    for item in &items {
+        if give_up(core, item, reason, false) && !threads.contains(&item.thread) {
+            threads.push(item.thread.clone());
+        }
+    }
+    for thread in &threads {
+        failure_note(core, thread, reason);
+    }
+    if total > 0 {
+        info!(total, chats = threads.len(), reason, "outgoing queue given up");
+    }
+}
+
+/// A note in a chat that something the user sent did not go out, and why (`send_failed:<reason>`).
+pub(crate) fn failure_note(core: &Core, thread: &str, reason: &str) {
+    let me = core.db.borrow().self_aci().to_owned();
+    crate::receive::system_entry(core, thread, &me, true, own_timestamp(core), 0, &format!("send_failed:{reason}"));
 }
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(60);
@@ -670,6 +767,10 @@ pub async fn flush_outbox(core: &Rc<Core>) {
     for item in items {
         if !core.online.get() {
             return;
+        }
+        if too_late(&item, now_ms()) {
+            give_up(core, &item, "too_late", true);
+            continue;
         }
         match send_item(core, &item).await {
             Ok(()) => {

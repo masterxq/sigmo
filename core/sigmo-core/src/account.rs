@@ -7,6 +7,7 @@
 //! `register_primary` with `transport: "voice"` reuses them.
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -89,17 +90,45 @@ pub async fn load_on_start(core: &Rc<Core>) {
                 return;
             }
             Err(e) => {
+                // A local fault, no proof that the service refuses the device: the stored state stays and the next
+                // start tries again. Nothing is sent meanwhile.
                 warn!(error = %e, "cannot load the account");
                 core.emit_error("account", format!("cannot load account: {e}"));
+                core.emit_account_state();
+                return;
             }
         }
     }
     set_state(core, idle_state(core));
 }
 
+/// The device has account data but is not linked: unlinked, or being linked or registered again. (Not when the
+/// stored registration could not be loaded at start: that may pass.)
+pub(crate) fn not_linked(core: &Core) -> bool {
+    if core.registered() {
+        return false;
+    }
+    let db = core.db.borrow();
+    !db.self_aci().is_empty() && db.kv_get("state").ok().flatten().as_deref() != Some("registered")
+}
+
+/// Refusals of the credentials, each at least `recheck_interval` after the one before, that prove the device is no
+/// longer accepted. A single refusal can be a fault of the service.
+const REFUSALS_TO_UNLINK: u32 = 3;
+/// Time between two counted refusals: three of them span ten minutes.
+const AUTH_RECHECK: Duration = Duration::from_secs(5 * 60);
+
+fn recheck_interval(core: &Core) -> Duration {
+    core.demo.as_ref().map_or(AUTH_RECHECK, |d| d.options().auth_recheck)
+}
+
 /// Asks the service whether it still accepts this device, after the connection ended with an error or a request
-/// was refused. Signal closes the connection of a device that was unlinked (or of an account whose number was
-/// registered elsewhere) and refuses its credentials from then on; such a device must not reconnect forever.
+/// was refused. Signal refuses the credentials of a device that was unlinked (or of an account whose number was
+/// registered elsewhere) from then on; such a device must not reconnect forever. Being unlinked is never assumed
+/// lightly, as it ends sending (`unlinked`): only a refusal (401) counts, and only `REFUSALS_TO_UNLINK` of them
+/// spread over minutes without an acceptance in between. Errors, other answers (403 of a blocked address, rate
+/// limits, server trouble) and lost connections count neither way. After a refusal the core asks again by itself
+/// until the question is settled.
 pub async fn check_authorized(core: &Rc<Core>) {
     let Ok(net) = core.net() else { return };
     if core.auth_check.replace(true) {
@@ -112,10 +141,55 @@ pub async fn check_authorized(core: &Rc<Core>) {
         return;
     }
     match answer {
-        Ok(true) => {}
-        Ok(false) => unlinked(core),
-        Err(e) => debug!(error = %e, "cannot check the credentials"),
+        Ok(true) => {
+            if core.auth_refusals.replace((0, None)).0 > 0 {
+                info!("the service accepts this device again");
+            }
+        }
+        Ok(false) => {
+            // Monotonic time: a clock set forward never makes refusals count sooner.
+            let now = Instant::now();
+            let interval = recheck_interval(core);
+            let (mut count, last) = core.auth_refusals.get();
+            let last = match last {
+                Some(last) if now.duration_since(last) < interval => last,
+                _ => {
+                    count += 1;
+                    core.auth_refusals.set((count, Some(now)));
+                    now
+                }
+            };
+            if count >= REFUSALS_TO_UNLINK {
+                unlinked(core);
+                return;
+            }
+            warn!(count, "the service refused the credentials of this device; asking again later");
+            schedule_recheck(core, (last + interval).saturating_duration_since(now));
+        }
+        Err(e) => {
+            debug!(error = %e, "cannot check the credentials");
+            // After a refusal the question stays open until it is answered.
+            if core.auth_refusals.get().0 > 0 {
+                schedule_recheck(core, recheck_interval(core));
+            }
+        }
     }
+}
+
+/// Checks the credentials again after `wait` (once, however often it is asked for).
+fn schedule_recheck(core: &Rc<Core>, wait: Duration) {
+    if core.auth_recheck_due.replace(true) {
+        return;
+    }
+    let core = core.clone();
+    let epoch = core.epoch.get();
+    tokio::task::spawn_local(async move {
+        tokio::time::sleep(wait).await;
+        core.auth_recheck_due.set(false);
+        if core.epoch.get() == epoch {
+            Box::pin(check_authorized(&core)).await;
+        }
+    });
 }
 
 /// The service no longer accepts this device. The registration is dropped from use, the data stays: the chats
@@ -127,7 +201,12 @@ fn unlinked(core: &Rc<Core>) {
     core.profile_queue.borrow_mut().clear();
     crate::receive::stop(core);
     core.net.borrow_mut().take();
+    // Nothing queued goes out later, not even after linking again: it would arrive out of its time (failed before the
+    // state says so). A challenge of the old registration no longer holds anything up.
+    crate::send::give_up_all(core, "not_linked");
+    core.proof_required.borrow_mut().take();
     set_state(core, "unlinked");
+    core.scheduled_wake.notify_one();
 }
 
 /// Files of the account outside the databases.
@@ -190,6 +269,7 @@ pub(crate) async fn activate(core: &Rc<Core>, net: Net) {
         core.emit_error("account", format!("cannot store account: {e}"));
     }
     info!(primary, device_id, "account loaded");
+    core.auth_refusals.set((0, None));
     *core.net.borrow_mut() = Some(net);
     // Versions before the presage change kept a copy of every message there.
     crate::presage_ext::prune_message_store(core).await;

@@ -256,12 +256,12 @@ impl Net {
         }
     }
 
-    /// Whether the service still accepts this device: `false` once it was unlinked from the account or the
-    /// number was registered elsewhere; an error when the service cannot be reached.
+    /// Whether the service still accepts this device: `false` when it refuses the credentials (401: unlinked from
+    /// the account, the number registered elsewhere); an error for any other answer or no answer.
     pub async fn authorized(&self) -> Result<bool> {
         match self {
             Net::Signal(m) => service::credentials_valid(&presage_ext::identified_push_service(m)?).await,
-            Net::Demo(d) => Ok(d.authorized()),
+            Net::Demo(d) => d.authorized(),
         }
     }
 

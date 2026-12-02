@@ -1367,3 +1367,82 @@ fn no_notifications_before_a_linked_device_knows_the_chat_state() {
         assert!(f.take_events().iter().any(|e| e["ev"] == "notify"));
     });
 }
+
+#[test]
+fn late_scheduled_messages_are_not_sent() {
+    run(async {
+        let f = Fixture::new().await;
+        crate::receive::ingest(&f.core, &f.text(1000, "hi")).await.unwrap();
+        let thread = f.bob_thread();
+        let limit = crate::scheduled::LATE_LIMIT_MS;
+        let now = crate::timeline::now_ms();
+        let schedule = |at: i64, body: &str| f.core.db.borrow().scheduled_add(&thread, at, &json!({"body": body})).unwrap();
+        // The device was off at the time: too late. A little late (asleep, offline): still sent, but only until
+        // the limit.
+        schedule(now - limit - 60_000, "Ich fange jetzt an");
+        let slightly = now - 5 * 60_000;
+        schedule(slightly, "Bin gleich da");
+        crate::scheduled::release_due(&f.core);
+        let all = messages(&f);
+        let late = all.iter().find(|m| m["body"] == "Ich fange jetzt an").unwrap();
+        assert_eq!(late["status"], "failed");
+        let sent = all.iter().find(|m| m["body"] == "Bin gleich da").unwrap();
+        assert_eq!(sent["status"], "pending");
+        assert_eq!(system_bodies(&f, &thread), vec![("send_failed:too_late".to_owned(), true, f.me.to_string())]);
+        let items = f.core.db.borrow().outbox_items().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].payload["send_by"], slightly + limit);
+        assert!(f.query(json!({"q": "scheduled"})).as_array().unwrap().is_empty());
+        // The chat list shows that the newest message failed, not the note.
+        assert_eq!(f.query(json!({"q": "thread", "thread": thread}))["last_snippet"], "Bin gleich da");
+
+        // Still queued at its limit (offline all the time): given up, also without a connection.
+        let mut payload = items[0].payload.clone();
+        payload["send_by"] = json!(crate::timeline::now_ms() - 1);
+        f.core.db.borrow().outbox_set_payload(items[0].id, &payload).unwrap();
+        assert_eq!(crate::send::give_up_late(&f.core), None);
+        assert_eq!(f.query(json!({"q": "message", "id": sent["id"]}))["status"], "failed");
+        assert_eq!(f.core.db.borrow().outbox_len().unwrap(), 0);
+        assert_eq!(system_bodies(&f, &thread).len(), 2);
+
+        // A message sent by hand has no limit.
+        crate::send::send(&f.core, &json!({"thread": thread, "body": "von Hand"})).await.unwrap();
+        assert_eq!(crate::send::give_up_late(&f.core), None);
+        assert_eq!(f.core.db.borrow().outbox_len().unwrap(), 1);
+        // A queued scheduled message tells the worker when to give it up.
+        schedule(crate::timeline::now_ms() - 1000, "gleich");
+        crate::scheduled::release_due(&f.core);
+        let by = f.core.db.borrow().outbox_items().unwrap()[1].payload["send_by"].as_i64().unwrap();
+        assert_eq!(crate::send::give_up_late(&f.core), Some(by + 1));
+    });
+}
+
+#[test]
+fn scheduled_messages_of_an_unlinked_device_are_not_sent() {
+    run(async {
+        let f = Fixture::new().await;
+        crate::receive::ingest(&f.core, &f.text(1000, "hi")).await.unwrap();
+        let thread = f.bob_thread();
+        let due = crate::timeline::now_ms() - 1000;
+        f.core.db.borrow().scheduled_add(&thread, due, &json!({"body": "morgens"})).unwrap();
+        // The stored registration could not be loaded at start: no proof of anything, the message waits.
+        let net = f.core.net.borrow_mut().take();
+        f.core.db.borrow().kv_set("state", "registered").unwrap();
+        assert!(!crate::account::not_linked(&f.core));
+        crate::scheduled::release_due(&f.core);
+        assert_eq!(f.query(json!({"q": "scheduled"})).as_array().unwrap().len(), 1);
+        // Unlinked (or being linked again): due messages fail at once and never go out.
+        for state in ["unlinked", "linking"] {
+            f.core.db.borrow().kv_set("state", state).unwrap();
+            assert!(crate::account::not_linked(&f.core), "{state}");
+        }
+        crate::scheduled::release_due(&f.core);
+        assert!(f.query(json!({"q": "scheduled"})).as_array().unwrap().is_empty());
+        let m = messages(&f).into_iter().find(|m| m["body"] == "morgens").unwrap();
+        assert_eq!(m["status"], "failed");
+        assert_eq!(system_bodies(&f, &thread), vec![("send_failed:not_linked".to_owned(), true, f.me.to_string())]);
+        assert_eq!(f.core.db.borrow().outbox_len().unwrap(), 0);
+        *f.core.net.borrow_mut() = net;
+        assert!(!crate::account::not_linked(&f.core));
+    });
+}

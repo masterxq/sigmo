@@ -521,6 +521,9 @@ pub struct Core {
     pub profile_worker: Cell<bool>,
     /// A check whether the service still accepts this device is running (`account::check_authorized`).
     pub auth_check: Cell<bool>,
+    /// Refusals of the credentials counted so far and the time of the last counted one; a later check is due.
+    pub auth_refusals: Cell<(u32, Option<std::time::Instant>)>,
+    pub auth_recheck_due: Cell<bool>,
     /// The network is metered (command `network`): only voice notes are downloaded automatically.
     pub metered: Cell<bool>,
     /// Mode of the connection: drain closes it after `queue_empty`.
@@ -567,6 +570,8 @@ impl Core {
             profile_queue: RefCell::new(Default::default()),
             profile_worker: Cell::new(false),
             auth_check: Cell::new(false),
+            auth_refusals: Cell::new((0, None)),
+            auth_recheck_due: Cell::new(false),
             metered: Cell::new(false),
             receive_drain: Cell::new(false),
             receive_generation: Cell::new(0),

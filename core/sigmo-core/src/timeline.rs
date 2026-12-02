@@ -1400,14 +1400,15 @@ impl Timeline {
     }
 
     /// Takes the scheduled messages due until `until` out of the list (their files stay; the message that is
-    /// sent from it owns them). Returns (id, thread, message), earliest first.
-    pub fn scheduled_take_due(&self, until: i64) -> Result<Vec<(i64, String, Value)>> {
-        let mut stmt = self.conn.prepare("SELECT id, thread, message FROM scheduled WHERE at <= ?1 ORDER BY at, id")?;
+    /// made from it owns them). Returns (id, thread, time, message), earliest first.
+    pub fn scheduled_take_due(&self, until: i64) -> Result<Vec<(i64, String, i64, Value)>> {
+        let mut stmt =
+            self.conn.prepare("SELECT id, thread, at, message FROM scheduled WHERE at <= ?1 ORDER BY at, id")?;
         let due = stmt
-            .query_map([until], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?
-            .collect::<Result<Vec<(i64, String, String)>, _>>()?;
+            .query_map([until], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?)))?
+            .collect::<Result<Vec<(i64, String, i64, String)>, _>>()?;
         self.conn.execute("DELETE FROM scheduled WHERE at <= ?1", [until])?;
-        Ok(due.into_iter().map(|(id, t, m)| (id, t, serde_json::from_str(&m).unwrap_or_default())).collect())
+        Ok(due.into_iter().map(|(id, t, at, m)| (id, t, at, serde_json::from_str(&m).unwrap_or_default())).collect())
     }
 
     /// Time of the earliest scheduled message.

@@ -174,8 +174,11 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
   Anfang an still sind.
 - Entkoppelt das Telefon dieses Gerät (oder wird die Nummer anderswo neu registriert), schließt Signal die Verbindung
   und lehnt die Zugangsdaten ab. Der Kern prüft nach jedem Verbindungsabbruch mit Fehler, ob der Dienst das Gerät
-  noch annimmt, und wechselt sonst in den Zustand `unlinked`: keine Verbindungsversuche mehr, Tray und eine
-  Benachrichtigung sagen es. Wie bei Signal Desktop bleiben Chatliste und Verläufe lesbar (`Sigmo.hasAccount`, auch
+  noch annimmt (`whoami`). Weil danach nichts mehr gesendet wird, braucht `unlinked` einen Beweis: drei Ablehnungen
+  (nur HTTP 401) über mindestens 10 min ohne Annahme dazwischen; 403, Ratenbegrenzung, Serverfehler, Netzprobleme
+  zählen nicht. Dann: keine Verbindungsversuche mehr, Tray und eine Benachrichtigung sagen es; was in der
+  Warteschlange stand und geplante Nachrichten, die in dem Zustand fällig werden, gehen nie mehr hinaus (`failed`,
+  Hinweiszeile im Chat). Wie bei Signal Desktop bleiben Chatliste und Verläufe lesbar (`Sigmo.hasAccount`, auch
   während des erneuten Einrichtens), Senden und andere Aktionen mit Netz sind gesperrt (`Sigmo.registered`); ein
   Hinweis über der Chatliste bietet neu koppeln (bzw. als Hauptgerät neu registrieren) und "Chats entfernen" an, im
   Chat steht er an der Stelle des Eingabefelds. Koppeln und Registrieren laufen als Ebene über den Chats und
@@ -189,7 +192,7 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
 |---|---|---|
 | Konto | Hauptgerät (SMS oder Anruf wählbar, Anruf erst nach einem SMS-Versuch der Sitzung, Festnetz: SMS abgelehnt, sofort Anruf; Captcha), Zweitgerät per QR-Code, als Hauptgerät Geräte koppeln (`link_device`, noch ohne Oberfläche), Geräteliste, Abmelden; keine Signal-PIN (siehe unten) | presage Registration/Linking, eigener Ablauf für Sitzungswiederverwendung |
 | Profil | Name, Info, Bild setzen und ändern, Benutzername | presage `update_profile`, AccountManager |
-| Chats | Text mit Erwähnungen und Textstilen, Antworten (Zitat), Reaktionen, Bearbeiten, Löschen für mich/alle (auch durch Gruppenadmins), Umfragen (anlegen, abstimmen, beenden), Einmal-Ansicht (einmal öffnen), Storys als Eintrag im Chat (24 h, nur lesen), Kontaktkarten, Hinweise für Zahlungen, Geschenke, angeheftete Nachrichten, Gruppenanrufe und neuere Protokollversionen, Lesebestätigungen, Tippanzeige, verschwindende Nachrichten, Entwürfe, geplante Nachrichten (nur auf diesem Gerät, Versand auch aus dem Schlaf), Suche, Stummschalten, Archiv; Stummschalten, Archiv, Blockieren und Löschen für mich mit den eigenen Geräten abgeglichen | DataMessage, EditMessage, ReceiptMessage, TypingMessage, Storage Service, SyncMessage (DeleteForMe, MessageRequestResponse) |
+| Chats | Text mit Erwähnungen und Textstilen, Antworten (Zitat), Reaktionen, Bearbeiten, Löschen für mich/alle (auch durch Gruppenadmins), Umfragen (anlegen, abstimmen, beenden), Einmal-Ansicht (einmal öffnen), Storys als Eintrag im Chat (24 h, nur lesen), Kontaktkarten, Hinweise für Zahlungen, Geschenke, angeheftete Nachrichten, Gruppenanrufe und neuere Protokollversionen, Lesebestätigungen, Tippanzeige, verschwindende Nachrichten, Entwürfe, geplante Nachrichten (nur auf diesem Gerät, Versand auch aus dem Schlaf, höchstens 15 min zu spät), Suche, Stummschalten, Archiv; Stummschalten, Archiv, Blockieren und Löschen für mich mit den eigenen Geräten abgeglichen | DataMessage, EditMessage, ReceiptMessage, TypingMessage, Storage Service, SyncMessage (DeleteForMe, MessageRequestResponse) |
 | Anhänge | Bilder, Dateien, Sprachnachrichten (abspielen, aufnehmen), Sticker anzeigen und aus installierten Paketen senden, Pakete installieren | AttachmentPointer, CDN |
 | Gruppen | Erstellen, Namen/Bild/Beschreibung ändern, Mitglieder einladen/entfernen, Rollen, Verlassen, aus dem Verlauf löschen; per Einladungslink beitreten oder anfragen (Links aus Nachrichten, Browser, `sgnl://`), Anfragen als Admin beantworten; Einladungslink anzeigen und kopieren (verwalten noch nicht) | libsignal-service GroupsManager (presage hat dafür keine API) |
 | Kontakte | neue Chats per Nummer (CDSI, Fremde über ihre PNI bis zur ersten Antwort) oder Benutzername, optional Telefonbuch (KPeople) | presage `discover_contacts_by_phone_number`, `lookup_username` |
@@ -314,6 +317,10 @@ Vorschläge unten sind nur Ausgangspunkte.
   lädt Abhängigkeiten, für das Debian-Paket werden sie vendort.
 - Abhängigkeiten: Qt 6 (Quick, DBus, Network, Svg, Multimedia), KF6 (Kirigami, KirigamiAddons, Notifications,
   StatusNotifierItem, I18n, CoreAddons, DBusAddons, Config, People optional), protobuf-compiler, Rust >= 1.94.
+- Tests (`ctest`) laufen mit den QML-, Plugin- und Bibliothekspfaden der Umgebung, in der CMake konfiguriert wurde
+  (`QML_IMPORT_PATH`, `QT_PLUGIN_PATH`, `LD_LIBRARY_PATH`, `tests/CMakeLists.txt`), egal aus welcher Shell: liegen
+  die Frameworks außerhalb des Systempräfixes (lokaler Sysroot), lädt ein Test sonst die QML-Module des Systems in
+  anderer Version als die gelinkten Bibliotheken.
 
 ## Lizenz
 
