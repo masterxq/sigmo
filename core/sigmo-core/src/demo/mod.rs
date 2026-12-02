@@ -513,6 +513,14 @@ impl Server {
             .collect()
     }
 
+    /// `link_device` on the demo primary: a new device "Sigmo" appears in the list.
+    pub fn link_device(&self) -> Result<()> {
+        let mut devices = self.devices.borrow_mut();
+        let id = devices.iter().map(|d| d.id).max().unwrap_or(1) + 1;
+        devices.push(crate::net::Device { id, name: "Sigmo".into(), created: now_ms(), last_seen: now_ms() });
+        Ok(())
+    }
+
     pub fn unlink_device(&self, id: u32) -> Result<()> {
         if id == self.account.borrow().device_id {
             bail!("cannot unlink this device");
@@ -819,8 +827,10 @@ impl Server {
     }
 
     /// A text from a person of `thread`, delivered like a real incoming message.
-    pub fn incoming_text(&self, thread: &str, body: &str) -> Result<()> {
-        let (from, mk) = self.sender_of(thread)?;
+    /// A text from a member of `thread`, or from the person `from` (a demo person's key, member or not).
+    pub fn incoming_text(&self, thread: &str, body: &str, from: Option<&str>) -> Result<()> {
+        let (member, mk) = self.sender_of(thread)?;
+        let from = from.map_or(member, |key| self.person_by_key(key).aci);
         let ts = now_ms() as u64;
         let profile_key = self.person(from.into()).map(|p| p.profile_key.get_bytes().to_vec());
         let dm = DataMessage {
@@ -937,7 +947,7 @@ async fn simulate(server: Rc<Server>) {
         let thread = &threads[n % threads.len()];
         let _ = server.typing(thread, true);
         tokio::time::sleep(Duration::from_secs(3)).await;
-        let _ = server.incoming_text(thread, LINES[n % LINES.len()]);
+        let _ = server.incoming_text(thread, LINES[n % LINES.len()], None);
     }
 }
 
@@ -997,7 +1007,7 @@ pub async fn command(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     core.require_registered()?;
     let thread = cmd["thread"].as_str().unwrap_or_default();
     match cmd["action"].as_str().unwrap_or_default() {
-        "receive" => server.incoming_text(thread, cmd["body"].as_str().unwrap_or("Hallo! 👋"))?,
+        "receive" => server.incoming_text(thread, cmd["body"].as_str().unwrap_or("Hallo! 👋"), cmd["from"].as_str())?,
         "typing" => server.typing(thread, cmd["started"].as_bool().unwrap_or(true))?,
         "call" => server.call(thread, cmd["video"].as_bool().unwrap_or(false))?,
         "send_captcha" => *server.challenge.borrow_mut() = Some(format!("demo-{}", Uuid::new_v4())),

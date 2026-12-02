@@ -2002,6 +2002,13 @@ async fn upsert_group<S: Store>(
                     error!(%error, "failed to save group");
                 }
             }
+            // Sigmo: the group server refuses a group we were removed from; remember that we are no member.
+            Err(libsignal_service::prelude::ServiceError::Unauthorized) => {
+                debug!("no longer a member of the group");
+                if let Err(error) = store.mark_group_left(master_key_bytes.try_into()?).await {
+                    error!(%error, "failed to mark the group as left");
+                }
+            }
             Err(error) => {
                 warn!(%error, "failed to fetch encrypted group")
             }

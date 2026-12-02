@@ -257,6 +257,15 @@ impl Net {
         }
     }
 
+    /// As the primary device, links the new device whose QR code shows `url` (`sgnl://linkdevice?uuid=…&pub_key=…`).
+    pub async fn link_device(&mut self, url: &str) -> Result<()> {
+        let url = url::Url::parse(url).map_err(|_| anyhow::anyhow!("invalid_link"))?;
+        match self {
+            Net::Signal(m) => Ok(m.link_secondary(url).await?),
+            Net::Demo(d) => d.link_device(),
+        }
+    }
+
     pub async fn unlink_device(&self, id: u32) -> Result<()> {
         match self {
             Net::Signal(m) => Ok(m.unlink_secondary(id).await?),

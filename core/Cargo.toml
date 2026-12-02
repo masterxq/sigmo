@@ -77,7 +77,7 @@ libsqlite3-sys = { path = "third_party/libsqlite3-sys" }
 # storage service (reading and writing) are left to the client; contact syncs are handed out
 # (`Received::Contacts.contacts`); debug logs without message content; `groups_manager` is public and
 # all groups managers of an account share one credentials cache (`SharedCredentialsCache`); group messages carry
-# the own profile key; each send logs the devices of every recipient and whether sealed sender was used. The patch also applies to
+# the own profile key; each send logs the devices of every recipient and whether sealed sender was used; a group the group server refuses to us is marked as left. The patch also applies to
 # presage-store-sqlite, which depends on presage by path inside the same repository.
 [patch."https://github.com/whisperfish/presage"]
 presage = { path = "vendor/presage" }

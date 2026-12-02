@@ -183,16 +183,28 @@ pub(crate) fn check_message(core: &Core, cmd: &Value) -> Result<String> {
     if body.trim().is_empty() && outgoing_files(&cmd["attachments"]).is_empty() {
         bail!("empty message");
     }
-    if matches!(tref, ThreadRef::Group(_)) && !core.db.borrow().thread_exists(&thread)? {
-        bail!("unknown group");
-    }
+    check_group(core, &thread, &tref)?;
     Ok(thread)
+}
+
+/// A message to a group needs the group, and us as its member.
+fn check_group(core: &Core, thread: &str, tref: &ThreadRef) -> Result<()> {
+    if matches!(tref, ThreadRef::Group(_)) {
+        if !core.db.borrow().thread_exists(thread)? {
+            bail!("unknown group");
+        }
+        if core.db.borrow().group_left(thread)? {
+            bail!("not_member");
+        }
+    }
+    Ok(())
 }
 
 /// A message of `send` (fields as there, the sticker resolved) into the timeline and the queue. `end_draft`: the
 /// user sent it from the input field, which ends the draft (a scheduled message going out does not).
 pub(crate) fn queue_message(core: &Rc<Core>, cmd: &Value, sticker: Option<crate::stickers::Outgoing>, end_draft: bool) -> Result<Value> {
     let (thread, tref) = thread_arg(cmd)?;
+    check_group(core, &thread, &tref)?;
     let (body, ranges) = mentions_to_wire(s(cmd, "body"), &cmd["mentions"])?;
     let mut files = outgoing_files(&cmd["attachments"]);
     if let Some(st) = &sticker {

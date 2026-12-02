@@ -268,6 +268,23 @@ fn a_landline_asked_for_a_call_first_is_offered_one() {
 }
 
 #[test]
+fn group_messages_need_membership() {
+    let d = Demo::start(json!({}));
+    d.connect();
+    let hike = d.thread_of("Wandergruppe Harz")["id"].as_str().unwrap().to_owned();
+    let before = d.q(json!({"q": "messages", "thread": hike, "limit": 500})).as_array().unwrap().len();
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "receive", "thread": hike, "body": "von außen", "from": "paula"}))["ok"], true);
+    d.cmd(json!({"cmd": "demo", "action": "receive", "thread": hike, "body": "von innen"}));
+    d.wait("member message", |e| e["ev"] == "message_new" && e["message"]["body"] == "von innen");
+    let bodies: Vec<String> = d.q(json!({"q": "messages", "thread": hike, "limit": 500})).as_array().unwrap()[before..]
+        .iter().map(|m| m["body"].as_str().unwrap_or_default().to_owned()).collect();
+    assert_eq!(bodies, ["von innen"]);
+    assert_eq!(d.cmd(json!({"cmd": "group_leave", "group": hike}))["ok"], true);
+    assert_eq!(d.q(json!({"q": "thread", "thread": hike}))["left"], true);
+    assert_eq!(d.cmd(json!({"cmd": "send", "thread": hike, "body": "noch da?"}))["error"], "not_member");
+}
+
+#[test]
 fn linking_can_be_cancelled() {
     let d = Demo::start(json!({"state": "unregistered", "link_delay_ms": 60000}));
     let id = d.core.command(&json!({"cmd": "link_secondary"}).to_string());

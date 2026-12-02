@@ -600,6 +600,13 @@ pub async fn devices(core: &Rc<Core>) -> Result<Value> {
     Ok(json!({"devices": devices}))
 }
 
+/// As the primary device: links a new device from the address in its QR code.
+pub async fn link_device(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    let mut net = core.net()?;
+    net.link_device(cmd["url"].as_str().unwrap_or_default()).await?;
+    Ok(json!({}))
+}
+
 pub async fn unlink_device(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let net = core.net()?;
     let id = cmd["device_id"].as_u64().ok_or_else(|| anyhow!("missing device_id"))?;

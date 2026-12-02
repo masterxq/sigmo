@@ -1139,6 +1139,28 @@ impl Timeline {
     }
 
     /// Group revision of a thread (None for unknown threads).
+    /// Whether we are no member of the group `id` (left, removed, or only asked to join).
+    pub fn group_left(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT left_group FROM threads WHERE id = ?1", [id], |r| r.get::<_, bool>(0))
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Whether `aci` is a full member of the group `id`. Unknown when the member list was never read (`None`).
+    pub fn group_member(&self, id: &str, aci: &str) -> Result<Option<bool>> {
+        let members: Option<String> =
+            self.conn.query_row("SELECT members FROM threads WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+        let Some(list) = members.and_then(|m| serde_json::from_str::<Vec<serde_json::Value>>(&m).ok()) else {
+            return Ok(None);
+        };
+        if list.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(list.iter().any(|m| m["aci"].as_str() == Some(aci))))
+    }
+
     pub fn thread_revision(&self, id: &str) -> Result<Option<i64>> {
         Ok(self.conn.query_row("SELECT revision FROM threads WHERE id = ?1", [id], |r| r.get(0)).optional()?)
     }

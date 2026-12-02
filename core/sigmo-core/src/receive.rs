@@ -275,6 +275,9 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 return Ok(());
             }
             let group_timer = refresh_group(core, &thread, dm).await;
+            if !from_member(core, &thread, &sender, &self_aci) && !dm.group_v2.as_ref().is_some_and(|g| g.group_change.is_some()) {
+                return Ok(());
+            }
             if dm.profile_key.is_some() && sender != self_aci {
                 crate::profile::schedule_profile_fetch(core, &sender);
             }
@@ -287,6 +290,9 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
         ContentBody::EditMessage(em) => {
             let Some(thread) = thread_of(core, content) else { return Ok(()) };
             if is_blocked(core, &thread, &sender) {
+                return Ok(());
+            }
+            if !from_member(core, &thread, &sender, &self_aci) {
                 return Ok(());
             }
             edit_message(core, &thread, &sender, em)?;
@@ -507,6 +513,21 @@ fn expire_typing(core: &Rc<Core>, thread: String, author: String) {
             core.emit.emit("typing", json!({"thread": thread, "author": author, "started": false}));
         }
     });
+}
+
+/// Whether `sender` may post in `thread`: always in chats with a person; in a group only a full member (as the
+/// group server last told us), like the Signal apps. A group change itself is checked by the group server.
+fn from_member(core: &Core, thread: &str, sender: &str, self_aci: &str) -> bool {
+    if sender == self_aci || !matches!(ids::parse_thread(thread), Ok(ids::ThreadRef::Group(_))) {
+        return true;
+    }
+    match core.db.borrow().group_member(thread, sender) {
+        Ok(Some(false)) => {
+            info!("dropping a group message from someone who is no member");
+            false
+        }
+        _ => true,
+    }
 }
 
 fn queue_delivery_receipt(core: &Core, sender: &str, ts: Option<u64>) {

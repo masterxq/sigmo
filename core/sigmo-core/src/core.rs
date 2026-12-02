@@ -413,6 +413,7 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "confirm_code" => account::confirm_code(core, cmd).await,
         "logout" => account::logout(core).await,
         "devices" => account::devices(core).await,
+        "link_device" => account::link_device(core, cmd).await,
         "unlink_device" => account::unlink_device(core, cmd).await,
         "connect" => receive::connect(core, cmd),
         "disconnect" => receive::disconnect(core).await,
