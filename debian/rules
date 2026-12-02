@@ -12,6 +12,10 @@ export CARGO_HOME = $(CURDIR)/debian/cargo-home
 # time. opt-level stays 3 (crypto, SQLCipher key derivation). Symbols are removed by dh_strip.
 export CARGO_PROFILE_RELEASE_LTO = fat
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS = 1
+# bindgen (boring-sys, libsqlite3-sys) loads the newest libclang it finds. Other packages can pull in a newer
+# libclang1-N without its headers (libclang-common-N-dev), and then stddef.h is missing. Use the libclang of the
+# installed libclang-dev, whose package brings the headers.
+export LIBCLANG_PATH := $(patsubst %/libclang.so,%,$(firstword $(wildcard /usr/lib/llvm-*/lib/libclang.so)))
 # cargo starts one job per CPU by default, besides the jobs of ninja: follow parallel=N of DEB_BUILD_OPTIONS
 JOBS := $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
 ifneq (,$(JOBS))
