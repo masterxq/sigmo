@@ -169,8 +169,10 @@ RowLayout {
 
             onPressed: mouse => {
                 origin = scenePoint(mouse);
-                pressedAt = Date.now();
                 recorder.start();
+                // Measured from the running recording: the first start in a process blocks for the audio device
+                // setup (about 250 ms on a phone), and a release queued meanwhile must stay a tap.
+                pressedAt = Date.now();
                 holding = recorder.active;
             }
             onPositionChanged: mouse => {
