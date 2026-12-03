@@ -211,7 +211,8 @@ int32_t sigmo_calls_set_ice_servers(SigmoCallsEngine *engine, const SigmoCallsIc
 int32_t sigmo_calls_start(SigmoCallsEngine *engine, const char *peer_id, int32_t media_type,
                           uint32_t local_device_id, uint64_t *call_id_out);
 /* Continues a call after SIGMO_CALLS_STATE_OUTGOING or _INCOMING with the ICE servers set before. hide_ip: only
- * relayed connections (the IP address stays hidden from the remote). audio_levels_interval_ms: 0 = no levels. */
+ * relayed connections (the IP address stays hidden from the remote). audio_levels_interval_ms: 0 = no levels,
+ * else at least 200 (RingRTC's tick, in whose steps the levels come). */
 int32_t sigmo_calls_proceed(SigmoCallsEngine *engine, uint64_t call_id, bool hide_ip, int32_t data_mode,
                             uint32_t audio_levels_interval_ms);
 /* Accepts the ringing incoming call. */

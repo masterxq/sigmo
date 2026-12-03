@@ -1,0 +1,68 @@
+diff --git a/src/rust/Cargo.toml b/src/rust/Cargo.toml
+index 04b500b..e2c0f1d 100644
+--- a/src/rust/Cargo.toml
++++ b/src/rust/Cargo.toml
+@@ -12,7 +12,8 @@ description = "A Rust interface for WebRTC"
+ license = "AGPL-3.0-only"
+ 
+ [lib]
+-crate-type = ["cdylib", "staticlib", "lib"]
++# Sigmo: only the Rust library; as a dependency cargo would also link the shared and the static library.
++crate-type = ["lib"]
+ 
+ [[bin]]
+ name = "direct"
+diff --git a/src/rust/build.rs b/src/rust/build.rs
+index 7cc018b..1cda429 100644
+--- a/src/rust/build.rs
++++ b/src/rust/build.rs
+@@ -61,17 +61,20 @@ fn main() {
+     }
+ 
+     if cfg!(feature = "native") {
+-        let webrtc_dir =
+-            if cfg!(feature = "prebuilt_webrtc") || cfg!(feature = "prebuilt_webrtc_sim") {
+-                if let Err(e) = fs::create_dir_all(&out_dir) {
+-                    panic!("Failed to create webrtc out directory: {:?}", e);
+-                }
+-                fetch_webrtc_artifact(&target_os, &target_arch, &out_dir).unwrap();
+-                // Ignore build type since we only have release prebuilts
+-                format!("{}/release/obj/", out_dir)
+-            } else {
+-                format!("{}/{}/obj", out_dir, build_type)
+-            };
++        // Sigmo: WEBRTC_LIB_DIR names the directory of a libwebrtc.a built elsewhere, whatever the profile.
++        println!("cargo:rerun-if-env-changed=WEBRTC_LIB_DIR");
++        let webrtc_dir = if let Ok(dir) = env::var("WEBRTC_LIB_DIR") {
++            dir
++        } else if cfg!(feature = "prebuilt_webrtc") || cfg!(feature = "prebuilt_webrtc_sim") {
++            if let Err(e) = fs::create_dir_all(&out_dir) {
++                panic!("Failed to create webrtc out directory: {:?}", e);
++            }
++            fetch_webrtc_artifact(&target_os, &target_arch, &out_dir).unwrap();
++            // Ignore build type since we only have release prebuilts
++            format!("{}/release/obj/", out_dir)
++        } else {
++            format!("{}/{}/obj", out_dir, build_type)
++        };
+         println!("cargo:rerun-if-changed={}", webrtc_dir);
+         println!("cargo:rerun-if-changed={}", config_dir());
+         println!("cargo:rustc-link-search=native={}", webrtc_dir);
+@@ -106,6 +109,17 @@ fn main() {
+                 println!("cargo:rustc-link-lib=libcpmt");
+             }
+         } else {
++            // Sigmo: a libwebrtc built against system libraries (gn desc ... libs) needs them after it.
++            println!("cargo:rerun-if-env-changed=WEBRTC_SYSTEM_LIBS");
++            if let Ok(libs) = env::var("WEBRTC_SYSTEM_LIBS") {
++                for arg in libs.split_whitespace() {
++                    if let Some(dir) = arg.strip_prefix("-L") {
++                        println!("cargo:rustc-link-search=native={}", dir);
++                    } else if let Some(lib) = arg.strip_prefix("-l") {
++                        println!("cargo:rustc-link-lib={}", lib);
++                    }
++                }
++            }
+             println!("cargo:rustc-link-lib=stdc++");
+         }
+     } else if target_os == "android" {

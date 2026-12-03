@@ -1,0 +1,218 @@
+diff --git a/src/rust/src/bin/call_sim-cli/main.rs b/src/rust/src/bin/call_sim-cli/main.rs
+index 2aa772f..67250bd 100644
+--- a/src/rust/src/bin/call_sim-cli/main.rs
++++ b/src/rust/src/bin/call_sim-cli/main.rs
+@@ -318,6 +318,7 @@ fn main() -> Result<()> {
+             aec_enabled: args.aec,
+             ns_enabled: args.ns,
+             agc_enabled: args.agc,
++            ..Default::default()
+         },
+         audio_encoder_config: AudioEncoderConfig {
+             initial_packet_size_ms: args
+diff --git a/src/rust/src/webrtc/audio_device_module.rs b/src/rust/src/webrtc/audio_device_module.rs
+index 8b954d1..4215fb8 100644
+--- a/src/rust/src/webrtc/audio_device_module.rs
++++ b/src/rust/src/webrtc/audio_device_module.rs
+@@ -10,12 +10,12 @@ use std::{
+     fmt::Display,
+     sync::{
+         Arc, Mutex,
+-        atomic::{AtomicBool, Ordering},
++        atomic::{AtomicBool, AtomicUsize, Ordering},
+         mpsc,
+     },
+     thread,
+     thread::JoinHandle,
+-    time::Duration,
++    time::{Duration, Instant},
+ };
+ 
+ use anyhow::{Context as AnyhowContext, anyhow, bail};
+@@ -34,7 +34,9 @@ use crate::{
+     webrtc,
+     webrtc::{
+         audio_device_module_utils::{DeviceCollectionWrapper, do_cubeb_redactions},
+-        peer_connection_factory::{AudioDevice, AudioDeviceList, AudioDeviceObserver},
++        peer_connection_factory::{
++            AudioDevice, AudioDeviceList, AudioDeviceObserver, DefaultAudioDevice,
++        },
+     },
+ };
+ 
+@@ -1211,6 +1213,103 @@ impl Worker {
+     }
+ }
+ 
++/// Sigmo: the worker of an ADM without devices (`AudioDeviceModule::new_tone`). It takes the events of `Worker`;
++/// a clock thread hands WebRTC 10 ms of a sine tone as recorded audio and pulls 10 ms of playout audio, which it
++/// discards, while recording and playout are started.
++struct ToneWorker {
++    callback: Arc<AtomicUsize>,
++    recording: Arc<AtomicBool>,
++    playing: Arc<AtomicBool>,
++    stop: Arc<AtomicBool>,
++}
++
++impl ToneWorker {
++    fn spawn(
++        tone_hz: u32,
++        receiver: mpsc::Receiver<Event>,
++        playout_delay_sender: mpsc::Sender<anyhow::Result<u16>>,
++    ) -> JoinHandle<()> {
++        thread::spawn(move || {
++            let worker = ToneWorker {
++                callback: Arc::new(AtomicUsize::new(0)),
++                recording: Arc::new(AtomicBool::new(false)),
++                playing: Arc::new(AtomicBool::new(false)),
++                stop: Arc::new(AtomicBool::new(false)),
++            };
++            let clock = worker.spawn_clock(tone_hz);
++            for event in receiver {
++                match event {
++                    Event::SetCallbackIndirect(data) => worker.callback.store(data, Ordering::SeqCst),
++                    Event::StartRecording => worker.recording.store(true, Ordering::SeqCst),
++                    Event::StopRecording => worker.recording.store(false, Ordering::SeqCst),
++                    Event::StartPlayout => worker.playing.store(true, Ordering::SeqCst),
++                    Event::StopPlayout => worker.playing.store(false, Ordering::SeqCst),
++                    Event::PlayoutDelay => {
++                        let _ = playout_delay_sender.send(Ok(10));
++                    }
++                    Event::Terminate => break,
++                    // No devices to choose, open or observe.
++                    _ => {}
++                }
++            }
++            worker.stop.store(true, Ordering::SeqCst);
++            if clock.join().is_err() {
++                error!("tone audio clock panicked");
++            }
++        })
++    }
++
++    fn spawn_clock(&self, tone_hz: u32) -> JoinHandle<()> {
++        let (callback, recording, playing, stop) = (
++            self.callback.clone(),
++            self.recording.clone(),
++            self.playing.clone(),
++            self.stop.clone(),
++        );
++        thread::spawn(move || {
++            let step = std::f64::consts::TAU * tone_hz as f64 / SAMPLE_FREQUENCY as f64;
++            let mut phase = 0f64;
++            let start = Instant::now();
++            let mut tick = 0u32;
++            while !stop.load(Ordering::SeqCst) {
++                tick += 1;
++                let due = start + Duration::from_millis(10) * tick;
++                if let Some(wait) = due.checked_duration_since(Instant::now()) {
++                    thread::sleep(wait);
++                }
++                let data = callback.load(Ordering::SeqCst);
++                if data == 0 {
++                    continue;
++                }
++                if recording.load(Ordering::SeqCst) {
++                    // About -12 dBFS.
++                    let samples = (0..WEBRTC_WINDOW)
++                        .map(|_| {
++                            let v = (phase.sin() * 8192.0) as i16;
++                            phase = (phase + step) % std::f64::consts::TAU;
++                            v
++                        })
++                        .collect();
++                    Worker::recorded_data_is_available(
++                        data,
++                        samples,
++                        NUM_CHANNELS,
++                        SAMPLE_FREQUENCY,
++                        Duration::ZERO,
++                        0,
++                        0,
++                        false,
++                        None,
++                    );
++                }
++                if playing.load(Ordering::SeqCst) {
++                    Worker::need_more_play_data(data, WEBRTC_WINDOW, NUM_CHANNELS, SAMPLE_FREQUENCY);
++                }
++            }
++        })
++    }
++}
++
+ #[derive(Debug)]
+ pub struct AudioDeviceModule {
+     backend_name: String,
+@@ -1358,6 +1457,33 @@ impl AudioDeviceModule {
+         })
+     }
+ 
++    /// Sigmo: an ADM without audio devices, for tests and a simulated remote in the same process: the microphone is
++    /// a sine tone of `tone_hz` (0 = silence), received audio is pulled at the real-time rate and discarded.
++    pub fn new_tone(tone_hz: u32) -> anyhow::Result<Self> {
++        let device = AudioDevice {
++            name: "tone".to_string(),
++            unique_id: "tone".to_string(),
++        };
++        let devices = AudioDeviceList {
++            list: vec![device.clone()],
++            default: DefaultAudioDevice::NonWindows(Some(device)),
++        };
++        let (sender, receiver) = mpsc::channel();
++        let (playout_delay_sender, playout_delay_receiver) = mpsc::channel();
++        Ok(AudioDeviceModule {
++            backend_name: "tone".to_string(),
++            input_device_names: Arc::new(Mutex::new(devices.clone())),
++            output_device_names: Arc::new(Mutex::new(devices)),
++            attempted_playout_init: false,
++            attempted_recording_init: false,
++            attempted_playout_start: false,
++            attempted_recording_start: false,
++            cubeb_worker: Some(ToneWorker::spawn(tone_hz, receiver, playout_delay_sender)),
++            mpsc_sender: sender,
++            playout_delay_receiver,
++        })
++    }
++
+     pub fn active_audio_layer(&self, _audio_layer: webrtc::ptr::Borrowed<AudioLayer>) -> i32 {
+         -1
+     }
+diff --git a/src/rust/src/webrtc/peer_connection_factory.rs b/src/rust/src/webrtc/peer_connection_factory.rs
+index c28280d..dec8b48 100644
+--- a/src/rust/src/webrtc/peer_connection_factory.rs
++++ b/src/rust/src/webrtc/peer_connection_factory.rs
+@@ -257,6 +257,10 @@ pub struct AudioConfig {
+     pub aec_enabled: bool,
+     pub ns_enabled: bool,
+     pub agc_enabled: bool,
++    /// Sigmo: no audio device. The microphone is a sine tone of this frequency in Hz (0 = silence) and received
++    /// audio is pulled and discarded, see `AudioDeviceModule::new_tone`.
++    #[cfg(feature = "native")]
++    pub tone_hz: Option<u32>,
+ }
+ 
+ impl Default for AudioConfig {
+@@ -266,6 +270,8 @@ impl Default for AudioConfig {
+             aec_enabled: true,
+             ns_enabled: true,
+             agc_enabled: true,
++            #[cfg(feature = "native")]
++            tone_hz: None,
+         }
+     }
+ }
+@@ -305,7 +311,12 @@ impl AudioConfig {
+         mut audio_device_observer: Option<Box<dyn AudioDeviceObserver>>,
+     ) -> Result<RffiAudioConfigWrapper> {
+         #[cfg(feature = "native")]
+-        let (adm_borrowed, adm_arc) = match AudioDeviceModule::new() {
++        let adm = match self.tone_hz {
++            Some(tone_hz) => AudioDeviceModule::new_tone(tone_hz),
++            None => AudioDeviceModule::new(),
++        };
++        #[cfg(feature = "native")]
++        let (adm_borrowed, adm_arc) = match adm {
+             Ok(mut adm) => {
+                 if let Some(observer) = audio_device_observer.take() {
+                     adm.register_audio_device_callback(observer)?;

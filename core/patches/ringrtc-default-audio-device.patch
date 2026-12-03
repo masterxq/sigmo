@@ -1,0 +1,21 @@
+diff --git a/src/rust/src/webrtc/audio_device_module.rs b/src/rust/src/webrtc/audio_device_module.rs
+index 2078d4f..8b954d1 100644
+--- a/src/rust/src/webrtc/audio_device_module.rs
++++ b/src/rust/src/webrtc/audio_device_module.rs
+@@ -325,6 +325,16 @@ impl Worker {
+     ///
+     /// Refreshes the cache and retries once if the first attempt fails.
+     fn preferred_devid_for(&mut self, device_type: DeviceType) -> Option<DeviceId> {
++        // Sigmo: without a chosen device open the sound server's default one (null devid), which leaves routing
++        // to the sound server: cubeb's PulseAudio backend sets DONT_MOVE only for a named device.
++        let preference = match device_type {
++            DeviceType::Input => &self.preferred_recording_device,
++            DeviceType::Output => &self.preferred_playout_device,
++        };
++        if preference.is_none() {
++            return Some(std::ptr::null());
++        }
++
+         fn query_device(worker: &Worker, device_type: DeviceType) -> Option<DeviceId> {
+             let (cache, device_pref) = match device_type {
+                 DeviceType::Input => (

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Sources of Signal's WebRTC fork for RingRTC (fetch.sh). The fork is the tag named in RingRTC's
+# config/version.properties (webrtc.version); the other git revisions are the ones in its DEPS. Only what RingRTC's
+# libwebrtc needs on Linux is fetched: third_party and tools partly (sparse), no gclient, no toolchains, no
+# bundled libraries that Debian provides.
+#
+# <path in the tree> git <url> <commit> [sparse spec]
+# <path in the tree> tarball <url> <sha256>
+#
+# webrtc.version 8037h
+.                git     https://github.com/signalapp/webrtc.git                          f2db8554511feb807770f774df97ec6c4b1698c8
+build            git     https://chromium.googlesource.com/chromium/src/build             8a8d38839a9cfa81823701f32d67d66343d70876
+buildtools       git     https://chromium.googlesource.com/chromium/src/buildtools        4277578aa9c45906e51ad33cac1a5a7ad5288010
+testing          git     https://chromium.googlesource.com/chromium/src/testing           b96dbc743d8b46742aed1bedf3e015eaeb9b2b09
+third_party      git     https://chromium.googlesource.com/chromium/src/third_party       8f1da83155caaa0d454042bffcbcdb7f1fcae844 third_party.sparse
+tools            git     https://chromium.googlesource.com/chromium/src/tools             cb56cfe8ee79eb6941be2be94b34bb222ff1b68f tools.sparse
+ringrtc/opus/src git     https://github.com/xiph/opus.git                                 212d66c20944d0a0db91132f826a27dd0d5edd5d
+# Opus DNN weights (DRED, deep PLC), as dnn/download_model.sh would fetch them (hook download_opus_models_linux)
+ringrtc/opus/src tarball https://media.xiph.org/opus/models/opus_data-a5177ec6fb7d15058e99e57029746100121f68e4890b1467d4094aa336b6013e.tar.gz a5177ec6fb7d15058e99e57029746100121f68e4890b1467d4094aa336b6013e

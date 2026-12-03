@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# GN arguments of Sigmo's libwebrtc, written by core/webrtc/CMakeLists.txt.
+
+# As RingRTC's bin/build-desktop (release)
+target_os = "linux"
+target_cpu = "@SIGMO_WEBRTC_CPU@"
+is_debug = false
+symbol_level = @SIGMO_WEBRTC_SYMBOL_LEVEL@
+rtc_build_examples = false
+rtc_build_tools = false
+rtc_use_x11 = false
+rtc_enable_sctp = false
+rtc_libvpx_build_vp9 = true
+rtc_disable_trace_events = true
+rtc_opus_support_dred = true
+rtc_video_psnr = false
+rtc_include_tests = false
+rtc_enable_protobuf = false
+rtc_disable_metrics = true
+
+# Debian's toolchain instead of Chromium's
+use_siso = false
+is_clang = true
+clang_base_path = "@SIGMO_WEBRTC_CLANG_BASE@"
+clang_version = "@SIGMO_WEBRTC_CLANG_VERSION@"
+clang_use_chrome_plugins = false
+use_custom_libcxx = false
+use_sysroot = false
+use_lld = false
+treat_warnings_as_errors = false
+enable_rust = false
+enable_rust_cxx = false
+enable_chromium_prelude = false
+rtc_rust = false
+cc_wrapper = "@SIGMO_WEBRTC_CC_WRAPPER@"
+
+# System libraries instead of bundled ones (core/webrtc/prepare.sh)
+rtc_build_ssl = false
+rtc_build_libsrtp = true   # the target is a shim for libsrtp2
+rtc_build_libvpx = true    # the target is Chromium's unbundle shim for libvpx
+rtc_build_json = true      # the target is Chromium's unbundle shim for jsoncpp
+
+# Not needed by RingRTC
+rtc_use_h264 = false
+rtc_use_h265 = false
+proprietary_codecs = false
+rtc_use_pipewire = false
+use_glib = false
+use_system_libjpeg = true  # only referenced by test targets
+use_llvm_libatomic = false

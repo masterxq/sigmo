@@ -842,7 +842,7 @@ impl Engine {
     }
 
     /// Continues a call after `Outgoing` or `Incoming`. `hide_ip`: relayed connections only. `audio_levels`:
-    /// interval of [`Event::AudioLevels`], `None` for none.
+    /// interval of [`Event::AudioLevels`] (at least 200 ms, RingRTC's tick), `None` for none.
     pub fn proceed(
         &self,
         call_id: CallId,

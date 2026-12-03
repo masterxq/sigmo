@@ -48,6 +48,15 @@ add_library(sigmo_common INTERFACE)
 target_include_directories(sigmo_common INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(sigmo_common INTERFACE Qt6::Core sigmo_log)
 
+# Voice and video calls: builds Signal's WebRTC (core/webrtc) and RingRTC into libsigmo_calls.so, a private
+# library next to the program. Without it the core answers every call command with calls_unavailable.
+option(SIGMO_CALLS "Calls (builds WebRTC and RingRTC)" ON)
+add_feature_info(Calls SIGMO_CALLS "Voice and video calls through RingRTC and Signal's WebRTC")
+if(SIGMO_CALLS)
+    set(SIGMO_PRIVATE_LIBDIR "${KDE_INSTALL_LIBDIR}/sigmo")
+    list(APPEND CMAKE_INSTALL_RPATH "${KDE_INSTALL_FULL_LIBDIR}/sigmo")
+endif()
+
 find_package(Corrosion REQUIRED)
 add_subdirectory(core)
 

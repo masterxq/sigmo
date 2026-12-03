@@ -1,0 +1,44 @@
+diff --git a/config/compiler/BUILD.gn b/config/compiler/BUILD.gn
+index 79cdf3d..31aa372 100644
+--- a/config/compiler/BUILD.gn
++++ b/config/compiler/BUILD.gn
+@@ -590,7 +590,7 @@ config("compiler") {
+     cflags += [ "-fcolor-diagnostics" ]
+     if (!is_wasm) {
+       if (!is_win) {
+-        cflags += [ "-fdiagnostics-show-inlining-chain" ]
++        # webrtc-bau: not in clang 21
+       } else {
+         # Combine after https://github.com/llvm/llvm-project/pull/192241
+         cflags += [ "/clang:-fdiagnostics-show-inlining-chain" ]
+@@ -630,7 +630,7 @@ config("compiler") {
+     # https://crbug.com/484082200 for background and https://crrev.com/c/7593035
+     # for discussion.
+     if (!is_wasm) {
+-      cflags += [ "-fno-lifetime-dse" ]
++      # webrtc-bau: not in clang 21
+     }
+ 
+     # TODO(hans): Remove this once Clang generates better optimized debug info
+@@ -1702,7 +1702,7 @@ config("runtime_library") {
+   # can be replaced by the C++ symbols. This config ensures the C++ symbols
+   # exist and are strong in order to cause that replacement to occur by
+   # explicitly linking in clang's compiler-rt library.
+-  if (is_clang && !(is_a_target_toolchain && is_cronet_build)) {
++  if (is_clang && toolchain_has_rust && !(is_a_target_toolchain && is_cronet_build)) {  # webrtc-bau
+     configs += [ "//build/config/clang:compiler_builtins" ]
+   }
+ 
+diff --git a/config/sanitizers/sanitizers.gni b/config/sanitizers/sanitizers.gni
+index aaee2ad..a8c209c 100644
+--- a/config/sanitizers/sanitizers.gni
++++ b/config/sanitizers/sanitizers.gni
+@@ -549,7 +549,7 @@ template("ubsan_hardening") {
+         # be usable even in release builds, i.e. as widely as possible.
+         # It's important not to have full-on UBSan workarounds activate
+         # just because we built support for a specific sanitizer.
+-        "-fsanitize-ignore-for-ubsan-feature=${invoker.sanitizer}",
++        # webrtc-bau: not in clang 21
+       ]
+       if (defined(invoker.cflags)) {
+         cflags += invoker.cflags

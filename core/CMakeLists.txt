@@ -38,11 +38,43 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(sigmo_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
 
-# Calling library (sigmo-calls/include/sigmo_calls.h) for the C++ side (video frames). Code using it compiles the
-# calls to the library only with SIGMO_HAVE_CALLS=1, which the target carries once the library is part of the build.
-add_library(sigmo_calls INTERFACE)
+# The core links BoringSSL (libsignal) statically, which uses OpenSSL's symbol names. A program must not export
+# them: GNU ld exports symbols of the program that a linked shared library needs, and libsigmo_calls.so would then
+# call BoringSSL instead of the system's OpenSSL.
+target_link_options(sigmo_core INTERFACE "LINKER:--exclude-libs,libsigmo_ffi.a")
+
+# Calling library libsigmo_calls.so (option SIGMO_CALLS of the top-level CMakeLists.txt), target sigmo_calls with
+# sigmo-calls/include/sigmo_calls.h for the C++ side (video frames). Code calling into it is compiled only with
+# SIGMO_HAVE_CALLS=1, which the target carries when the library is built.
+if(SIGMO_CALLS)
+    add_subdirectory(webrtc)
+    corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml CRATES sigmo-calls LOCKED)
+    # RingRTC's build script links libwebrtc.a of core/webrtc and the system libraries it needs.
+    corrosion_set_env_vars(sigmo_calls "WEBRTC_LIB_DIR=${SIGMO_WEBRTC_LIB_DIR}"
+                           "WEBRTC_SYSTEM_LIBS=${SIGMO_WEBRTC_SYSTEM_LIBS}" "PROTOC=$ENV{PROTOC}")
+    if(SIGMO_SCCACHE)
+        corrosion_set_env_vars(sigmo_calls "RUSTC_WRAPPER=${SIGMO_SCCACHE}" "SCCACHE_DIR=$ENV{SCCACHE_DIR}")
+    endif()
+    add_dependencies(_cargo-build_sigmo_calls sigmo_webrtc)
+    target_compile_definitions(sigmo_calls INTERFACE SIGMO_HAVE_CALLS=1)
+    install(FILES $<TARGET_FILE:sigmo_calls-shared> DESTINATION ${SIGMO_PRIVATE_LIBDIR})
+else()
+    add_library(sigmo_calls INTERFACE)
+endif()
 target_include_directories(sigmo_calls INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/sigmo-calls/include)
 
 if(BUILD_TESTING)
     add_subdirectory(ffi-test)
+    if(SIGMO_CALLS)
+        add_test(NAME sigmo_calls_exports
+                 COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIBRARY=$<TARGET_FILE:sigmo_calls-shared>
+                         -P ${CMAKE_CURRENT_SOURCE_DIR}/sigmo-calls/check-exports.cmake)
+        # Two engines in one process call each other with tones (sigmo-calls-sys/tests/two_engines.rs).
+        add_test(NAME sigmo_calls_two_engines
+                 COMMAND ${CMAKE_COMMAND} -E env SIGMO_CALLS_LIBRARY=$<TARGET_FILE:sigmo_calls-shared>
+                         "LD_LIBRARY_PATH=$ENV{LD_LIBRARY_PATH}" $<TARGET_FILE:Rust::Cargo> test --locked
+                         --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml -p sigmo-calls-sys --test two_engines
+                         --target-dir ${CMAKE_CURRENT_BINARY_DIR}/cargo-test)
+        set_tests_properties(sigmo_calls_two_engines PROPERTIES TIMEOUT 300)
+    endif()
 endif()

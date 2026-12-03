@@ -1,0 +1,38 @@
+diff --git a/libcubeb/src/cubeb-pulse-rs/src/backend/stream.rs b/libcubeb/src/cubeb-pulse-rs/src/backend/stream.rs
+index c3d339f..d61cb18 100644
+--- a/libcubeb/src/cubeb-pulse-rs/src/backend/stream.rs
++++ b/libcubeb/src/cubeb-pulse-rs/src/backend/stream.rs
+@@ -925,10 +925,18 @@ impl PulseStream<'_> {
+         // When set, create the stream with the restore id as a proplist
+         // property so module-stream-restore uses it as the key for this
+         // stream's remembered volume.
+-        let stream = match restore_id {
+-            Some(id) => match pulse::OwnedProplist::new() {
++        // Sigmo: voice streams carry media.role "phone", which sound servers
++        // use to route calls (PipeWire maps it to the role "Communication").
++        let voice = stream_params.prefs().contains(StreamPrefs::VOICE);
++        let stream = if restore_id.is_some() || voice {
++            match pulse::OwnedProplist::new() {
+                 Some(mut pl) => {
+-                    pl.sets("module-stream-restore.id", id.to_bytes());
++                    if let Some(id) = restore_id {
++                        pl.sets("module-stream-restore.id", id.to_bytes());
++                    }
++                    if voice {
++                        pl.sets("media.role", "phone");
++                    }
+                     // PulseAudio copies the proplist; `pl` is freed on drop
+                     // at the end of this scope.
+                     pulse::Stream::new_with_proplist(
+@@ -940,8 +948,9 @@ impl PulseStream<'_> {
+                     )
+                 }
+                 None => pulse::Stream::new(context, stream_name.unwrap(), &ss, cm.as_ref()),
+-            },
+-            None => pulse::Stream::new(context, stream_name.unwrap(), &ss, cm.as_ref()),
++            }
++        } else {
++            pulse::Stream::new(context, stream_name.unwrap(), &ss, cm.as_ref())
+         };
+ 
+         match stream {

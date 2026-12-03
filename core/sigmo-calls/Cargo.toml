@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# libsigmo_calls.so: RingRTC with Signal's WebRTC behind the C interface include/sigmo_calls.h. Built by CMake
+# after core/webrtc (option SIGMO_CALLS), which sets WEBRTC_LIB_DIR and WEBRTC_SYSTEM_LIBS for RingRTC's build
+# script; not a default member of the workspace, so that plain cargo runs do not need WebRTC.
+[package]
+name = "sigmo-calls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# RingRTC at the tag of core/patches/prepare.sh (AGPL-3.0-only), with the patches there
+ringrtc = { path = "../third_party/ringrtc/src/rust", features = ["native"] }
+log = "0.4"
+anyhow.workspace = true

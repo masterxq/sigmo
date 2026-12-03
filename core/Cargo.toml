@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [workspace]
-members = ["sigmo-core", "sigmo-ffi", "sigmo-cli", "sigmo-calls-sys"]
-exclude = ["vendor"]
+members = ["sigmo-core", "sigmo-ffi", "sigmo-cli", "sigmo-calls-sys", "sigmo-calls"]
+# sigmo-calls needs the WebRTC build of CMake (option SIGMO_CALLS); cargo without -p leaves it out.
+default-members = ["sigmo-core", "sigmo-ffi", "sigmo-cli", "sigmo-calls-sys"]
+# third_party: crates prepared by patches/prepare.sh; RingRTC there is a workspace of its own.
+exclude = ["vendor", "third_party"]
 resolver = "2"
 
 [workspace.package]
@@ -82,6 +85,11 @@ opt-level = 3
 [profile.dev.package.cipher]
 opt-level = 3
 
+# RingRTC redacts IP addresses in its logs only without debug assertions (core::util::redact_string); libsigmo_calls
+# uses that for all log lines, also in debug builds.
+[profile.dev.package.ringrtc]
+debug-assertions = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
@@ -90,6 +98,8 @@ codegen-units = 4
 [patch.crates-io]
 # whisperfish/rusqlite rev 2a42b33 with the fixes in patches/, prepared by patches/prepare.sh (see there).
 libsqlite3-sys = { path = "third_party/libsqlite3-sys" }
+# RingRTC's audio through cubeb: voice streams marked as phone calls (patches/cubeb-sys-media-role.patch).
+cubeb-sys = { path = "third_party/cubeb-sys" }
 
 # presage at the rev above (AGPL-3.0-only, https://github.com/whisperfish/presage), vendored with changes marked
 # "Sigmo:": link previews can be switched off (src/model/previews.rs); a data message with `expire_timer_version`

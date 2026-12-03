@@ -1,0 +1,2 @@
+# Parts of chromium/src/tools that the build uses (sparse checkout).
+/generate_shim_headers/

@@ -1,0 +1,42 @@
+diff --git a/call/rtp_config.cc b/call/rtp_config.cc
+index 560ec09..3a64d86 100644
+--- a/call/rtp_config.cc
++++ b/call/rtp_config.cc
+@@ -251,7 +251,7 @@ RtpStreamConfig RtpConfig::GetStreamConfig(size_t index) const {
+   stream_config.raw_payload = raw_payload;
+   if (!rtx.ssrcs.empty()) {
+     RTC_DCHECK_EQ(ssrcs.size(), rtx.ssrcs.size());
+-    auto& stream_config_rtx = stream_config.rtx.emplace();
++    auto& stream_config_rtx = stream_config.rtx.emplace(RtpStreamConfig::Rtx{});  // libstdc++: NSDMI + incomplete class
+     stream_config_rtx.ssrc = rtx.ssrcs[index];
+     stream_config_rtx.payload_type = rtx.payload_type;
+   }
+diff --git a/experiments/BUILD.gn b/experiments/BUILD.gn
+index 4cbd99c..15fa602 100644
+--- a/experiments/BUILD.gn
++++ b/experiments/BUILD.gn
+@@ -22,8 +22,7 @@ action("registered_field_trials_header") {
+ rtc_library("registered_field_trials") {
+   visibility = [ "*" ]
+   sources = get_target_outputs(":registered_field_trials_header")
+-  deps = [
+-    ":registered_field_trials_header",
+-    "//third_party/abseil-cpp/absl/strings:string_view",
+-  ]
++  # Public so that dependents wait for the generated header (missing order dependency upstream).
++  public_deps = [ ":registered_field_trials_header" ]
++  deps = [ "//third_party/abseil-cpp/absl/strings:string_view" ]
+ }
+diff --git a/rtc_base/ssl_stream_adapter.h b/rtc_base/ssl_stream_adapter.h
+index 0568bd0..a6df194 100644
+--- a/rtc_base/ssl_stream_adapter.h
++++ b/rtc_base/ssl_stream_adapter.h
+@@ -129,7 +129,7 @@ class SSLStreamAdapter : public StreamInterface {
+   static std::unique_ptr<SSLStreamAdapter> Create(
+       std::unique_ptr<StreamInterface> stream,
+       absl::AnyInvocable<void(SSLHandshakeError)> handshake_error,
+-      nullptr_t /*field_trials*/) {
++      std::nullptr_t /*field_trials*/) {
+     return Create(std::move(stream), std::move(handshake_error));
+   }
+ 
