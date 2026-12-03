@@ -63,8 +63,12 @@ pub struct Calls {
     send_lock: tokio::sync::Mutex<()>,
     /// Signaling messages of unit tests, which never reach the network.
     #[cfg(test)]
-    pub(crate) sent: RefCell<Vec<(String, u64, Option<u32>, Signal)>>,
+    pub(crate) sent: RefCell<Vec<SentSignal>>,
 }
+
+/// A signaling message as unit tests see it: peer, call id, device, signal.
+#[cfg(test)]
+pub(crate) type SentSignal = (String, u64, Option<u32>, Signal);
 
 /// The call in progress.
 #[derive(Debug, Clone)]
@@ -433,6 +437,10 @@ pub async fn on_message(core: &Rc<Core>, content: &Content, cm: &CallMessage) {
     }
 }
 
+/// How long an offer is remembered for the history while RingRTC decides about it (it drops offers older than a
+/// minute itself).
+const OFFER_KEPT_MS: i64 = 5 * 60 * 1000;
+
 /// An incoming offer: the rules decide whether it may ring, then RingRTC checks it.
 async fn offer(core: &Rc<Core>, call: history::Call, opaque: Vec<u8>, sender_device: u32, device: u32, sent: i64) {
     let call_id = call.call_id;
@@ -464,7 +472,12 @@ async fn offer(core: &Rc<Core>, call: history::Call, opaque: Vec<u8>, sender_dev
     info!(call_id, age_s = age.as_secs(), video = call.video, "incoming call");
     let peer = call.peer.clone();
     let video = call.video;
-    core.calls.offers.borrow_mut().insert(call_id, call.clone());
+    {
+        // Offers RingRTC neither started nor rejected are not kept forever.
+        let mut offers = core.calls.offers.borrow_mut();
+        offers.retain(|_, o| now_ms() - o.ts < OFFER_KEPT_MS);
+        offers.insert(call_id, call.clone());
+    }
     let offer = engine::Offer { video, opaque, age, sender_device, receiver_device: device, sender_identity: theirs, receiver_identity: ours };
     if let Err(err) = e.received_offer(&peer, call_id, offer) {
         warn!(call_id, error = %err, "offer not taken");

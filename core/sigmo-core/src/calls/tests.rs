@@ -151,7 +151,7 @@ impl Calls {
         self.f.query(json!({"q": "calls"})).as_array().unwrap().clone()
     }
 
-    fn sent(&self) -> Vec<(String, u64, Option<u32>, Signal)> {
+    fn sent(&self) -> Vec<super::SentSignal> {
         std::mem::take(&mut *self.f.core.calls.sent.borrow_mut())
     }
 

@@ -64,10 +64,12 @@ mod imp {
     /// The tone of the demo people's microphone.
     const TONE_HZ: u32 = 440;
 
+    /// Call messages of this device to a person, handled in order.
+    type Inbound = UnboundedSender<(Aci, CallMessage)>;
+
     struct Running {
         engine: Rc<dyn Engine>,
-        /// Call messages of this device to a person, handled in order.
-        inbound: UnboundedSender<(Aci, CallMessage)>,
+        inbound: Inbound,
     }
 
     /// The engine of the demo people, created at the first demo call.
@@ -79,7 +81,7 @@ mod imp {
     }
 
     impl Peer {
-        fn ensure(&self, server: &Rc<Server>) -> Result<(Rc<dyn Engine>, UnboundedSender<(Aci, CallMessage)>)> {
+        fn ensure(&self, server: &Rc<Server>) -> Result<(Rc<dyn Engine>, Inbound)> {
             if let Some(r) = self.running.borrow().as_ref() {
                 return Ok((r.engine.clone(), r.inbound.clone()));
             }
