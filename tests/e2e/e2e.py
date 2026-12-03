@@ -259,7 +259,7 @@ def video_a_to_b():
 
 @scenario
 def video_b_to_a_relayed():
-    """A has "Always relay calls" on: its media only go through its TURN allocation."""
+    """A has "Calls through Signal servers" on: its media only go through its TURN allocation."""
     A.ev('Sigmo.setOptions({calls_relay: true})')
     A.wait('Sigmo.options.calls_relay === true', 10)
     try:

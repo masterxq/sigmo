@@ -266,7 +266,7 @@ Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; 
   nicht an und trägt ihn als verpasst ein. Den Kontowert stellt Sigmo unter Einstellungen > Benachrichtigungen
   ("Anrufe in stummgeschalteten Chats", Option `calls_when_muted`) und schreibt ihn wie den Chatzustand in den
   Kontoeintrag des Storage Service (`storage_pending`, Feld `calls_when_muted`).
-- Datenschutz: "Anrufe immer weiterleiten" (Einstellungen > Datenschutz, Option `calls_relay`, nur dieses Gerät wie
+- Datenschutz: "Anrufe über Signal-Server" (Einstellungen > Datenschutz, Option `calls_relay`, nur dieses Gerät wie
   bei Signal) gibt RingRTC `hide_ip`: WebRTC sammelt nur Relay-Kandidaten (`PeerConnection` mit `kRelay`), die
   Medien laufen über Signals TURN-Server, die Gegenseite sieht die IP-Adresse nicht. Gruppenanrufe gehen ohnehin
   über den SFU.

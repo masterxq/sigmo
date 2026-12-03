@@ -3303,17 +3303,24 @@ msgstr "Vorschauen für Links laden, die du sendest."
 #: pages/SettingsPage.qml:214
 #, kde-format
 msgctxt "@option:check"
-msgid "Always relay calls"
-msgstr "Anrufe immer weiterleiten"
+msgid "Calls through Signal servers"
+msgstr "Anrufe über Signal-Server"
 
 #: pages/SettingsPage.qml:215
 #, kde-format
 msgid ""
-"Calls go through a Signal server, so that the other side does not see your "
-"IP address. The call quality may be lower."
+"A one-to-one call normally connects the two devices directly. The other side "
+"then sees your IP address, which tells roughly where you are and which "
+"provider you use. With this on, the call goes through a Signal server and the "
+"other side sees only the server. The call may then have a little more delay "
+"or lower quality. Group calls always go through Signal servers."
 msgstr ""
-"Anrufe laufen über einen Signal-Server, damit die Gegenseite deine IP-"
-"Adresse nicht sieht. Die Anrufqualität kann darunter leiden."
+"Ein Anruf zu zweit verbindet die beiden Geräte normalerweise direkt. Die "
+"Gegenseite sieht dann deine IP-Adresse und damit ungefähr, wo du bist und "
+"welchen Anbieter du nutzt. Ist der Schalter an, läuft der Anruf über einen "
+"Signal-Server, und die Gegenseite sieht nur den Server. Der Anruf kann dann "
+"etwas mehr Verzögerung oder eine schlechtere Qualität haben. Gruppenanrufe "
+"laufen immer über Signal-Server."
 
 #: pages/SettingsPage.qml:223
 #, kde-format

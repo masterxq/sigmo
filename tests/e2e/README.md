@@ -2,7 +2,7 @@
 # End-to-end call tests
 
 Two Sigmo GUIs with two real, registered Signal accounts call each other on one machine: 1:1 voice and video,
-declined, unanswered, "Always relay calls", a group video call with the participants' pictures, and "Call back" in a
+declined, unanswered, "Calls through Signal servers", a group video call with the participants' pictures, and "Call back" in a
 group (joins only a running call, else opens the group's chat). Not part of the CI or of `ctest`: they need real
 accounts and the Signal servers.
 

@@ -386,7 +386,7 @@ Gespeichert in `sigmo.db` (bleiben nach `logout`), Vorgaben `read_receipts:true`
 `link_previews:false`, `auto_download_max_bytes:2097152` (Bilder, Sticker und Sprachnachrichten bis zu dieser Größe
 werden beim Empfang geladen; 0 = nie; bei `network {metered:true}` nur Sprachnachrichten), `calls_relay:false`,
 `calls_when_muted:false`. Anrufe (wie Signal):
-- `calls_relay` ("Anrufe immer weiterleiten"): 1:1-Anrufe laufen nur über die TURN-Server von Signal (RingRTCs
+- `calls_relay` ("Anrufe über Signal-Server"): 1:1-Anrufe laufen nur über die TURN-Server von Signal (RingRTCs
   `hide_ip`, WebRTC sammelt nur Relay-Kandidaten), die Gegenseite sieht die IP-Adresse dieses Geräts nicht. Nur auf
   diesem Gerät, wie bei Signal Android und Desktop. Gruppenanrufe laufen ohnehin über den SFU. Im Demo-Modus
   wirkungslos (dort gibt es keine Relays).
