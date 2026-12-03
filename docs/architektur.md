@@ -197,7 +197,7 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
 | Gruppen | Erstellen, Namen/Bild/Beschreibung ändern, Mitglieder einladen/entfernen, Rollen, Verlassen, aus dem Verlauf löschen; per Einladungslink beitreten oder anfragen (Links aus Nachrichten, Browser, `sgnl://`), Anfragen als Admin beantworten; Einladungslink anzeigen und kopieren (verwalten noch nicht) | libsignal-service GroupsManager (presage hat dafür keine API) |
 | Kontakte | neue Chats per Nummer (CDSI, Fremde über ihre PNI bis zur ersten Antwort) oder Benutzername, optional Telefonbuch (KPeople) | presage `discover_contacts_by_phone_number`, `lookup_username` |
 | Sicherheit | Sicherheitsnummer prüfen, Identitätswechsel anzeigen, Blockieren | libsignal IdentityKeyStore |
-| Anrufe | Platzhalter: Knöpfe und Anrufliste vorhanden, eingehende Anrufe als Hinweis | später RingRTC |
+| Anrufe | 1:1-Sprach- und Videoanrufe (annehmen, ablehnen, besetzt, an anderem Gerät angenommen), Anrufliste mit Sync zu den eigenen Geräten, Blockierte und Nachrichtenanfragen klingeln nicht; keine Gruppenanrufe | RingRTC in `libsigmo-calls.so` mit selbst gebautem WebRTC (Signals Fork, Debian-Werkzeuge), CallMessage, CallEvent, CallLogEvent, TURN |
 
 ## Sprachnachrichten aufnehmen
 

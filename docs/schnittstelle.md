@@ -123,8 +123,8 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `call_decline` | `call_id` | eingehenden Anruf ablehnen (`call_state` `ended`, `reason:"declined_local"`) |
 | `call_hangup` | `call_id` | auflegen bzw. ausgehenden Anruf abbrechen |
 | `call_set` | `call_id`, `mic` (bool), `video` (bool), je optional | Mikrofon stumm bzw. eigene Kamera an/aus; die Gegenseite erfährt es; `call_state` |
-| `call_log_delete` | `call_ids` `[call_id]` | Einträge aus der Anrufliste löschen (`message_removed`), geht an die eigenen Geräte |
-| `call_log_clear` | | ganze Anrufliste löschen, geht an die eigenen Geräte |
+| `call_log_delete` | `call_ids` `[call_id]` | Einträge aus der Anrufliste löschen (`message_removed`), geht an die eigenen Geräte; `data {removed}` |
+| `call_log_clear` | | ganze Anrufliste löschen, geht an die eigenen Geräte; `data {removed}` |
 | `demo` | `action`, `thread`, ... | nur im Demo-Modus (sonst `unknown_command`), siehe Demo-Modus |
 | `network` | `metered` (bool) | Laufzeitzustand, nicht gespeichert: bei Volumentarif lädt der Kern nur noch Sprachnachrichten automatisch; `data {metered}` |
 
@@ -471,6 +471,8 @@ Regeln:
   Plattform. Videobilder laufen nicht über diese Schnittstelle, sondern direkt zwischen der C++-Seite und
   `libsigmo-calls.so` (`core/sigmo-calls/include/sigmo_calls.h`).
 - Ohne Anrufunterstützung im Bau liefern alle `call_*`-Befehle `calls_unavailable`.
+- Tests ohne Audiogeräte: Umgebung `SIGMO_CALLS_AUDIO=tone` ersetzt Mikrofon und Lautsprecher durch einen Ton bzw.
+  verwirft den empfangenen Ton.
 - Demo-Modus: Die Demo-Gegenstelle ist eine zweite RingRTC-Instanz im selben Prozess, ihr Mikrofon ist ein Sinuston.
   Ausgehende Anrufe an Demo-Personen klingeln 2 s und werden angenommen; `demo {action:"call"}` lässt eine
   Demo-Person anrufen, `demo {action:"call_end"}` legt dort auf.
