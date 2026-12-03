@@ -59,7 +59,8 @@ prepare libsqlite3-sys $RUSQLITE https://codeload.github.com/whisperfish/rusqlit
 
 # RingRTC at the release tag v2.77.0 (WebRTC 8037h, see core/webrtc/sources.txt), as a Rust library only, linked
 # with the libwebrtc of core/webrtc and its system libraries; the sound server's default devices unless one is
-# chosen, with Sigmo as application name; a tone instead of audio devices; rotated camera frames
+# chosen, with Sigmo as application name; a tone instead of audio devices; rotated camera frames; the libsignal tag
+# of presage instead of its own (see ringrtc-libsignal.patch)
 RINGRTC=c7bb55a71a65e1711b7c76c31ec31c6f69ae96e3
 unpack_ringrtc() {
 	tar -xzf "$work/archive" -C "$work"
@@ -70,7 +71,8 @@ unpack_ringrtc() {
 	mv "$top" "$work/out/ringrtc"
 }
 prepare ringrtc $RINGRTC https://codeload.github.com/signalapp/ringrtc/tar.gz/$RINGRTC \
-	"ringrtc-system-webrtc.patch ringrtc-default-audio-device.patch ringrtc-tone-audio.patch ringrtc-video-rotation.patch"
+	"ringrtc-system-webrtc.patch ringrtc-default-audio-device.patch ringrtc-tone-audio.patch ringrtc-video-rotation.patch \
+	ringrtc-libsignal.patch"
 
 # cubeb-sys (RingRTC's audio devices through cubeb's PulseAudio backend): voice streams with media.role "phone"
 CUBEB_SYS=0.38.0

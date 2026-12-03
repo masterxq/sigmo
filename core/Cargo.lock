@@ -238,7 +238,7 @@ dependencies = [
  "hex",
  "libc",
  "libcrux-ml-kem",
- "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "libsignal-core",
  "log",
  "prost",
  "prost-build",
@@ -2504,7 +2504,7 @@ dependencies = [
  "displaydoc",
  "hkdf",
  "hmac 0.13.0",
- "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "libsignal-core",
  "libsignal-protocol",
  "partial-default",
  "password-hash",
@@ -2521,32 +2521,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libsignal-account-keys"
-version = "0.1.0"
-source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
-dependencies = [
- "argon2",
- "derive_more",
- "displaydoc",
- "hkdf",
- "hmac 0.13.0",
- "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.99.1)",
- "partial-default",
- "password-hash",
- "protobuf 3.7.2",
- "protobuf-codegen",
- "rand 0.9.5",
- "rand_core 0.9.5",
- "serde",
- "sha2 0.11.1",
- "signal-crypto 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.99.1)",
- "static_assertions",
- "subtle",
- "thiserror 2.0.21",
- "zerocopy",
-]
-
-[[package]]
 name = "libsignal-core"
 version = "0.1.0"
 source = "git+https://github.com/signalapp/libsignal?tag=v0.106.2#850942581c06fa65c0323fd52029afa02fa1a1ba"
@@ -2554,26 +2528,7 @@ dependencies = [
  "curve25519-dalek",
  "derive_more",
  "displaydoc",
- "libsignal-debug 0.1.0",
- "log",
- "rand 0.9.5",
- "sha2 0.11.1",
- "subtle",
- "thiserror 2.0.21",
- "uuid",
- "x25519-dalek",
- "zerocopy",
-]
-
-[[package]]
-name = "libsignal-core"
-version = "0.1.0"
-source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
-dependencies = [
- "curve25519-dalek",
- "derive_more",
- "displaydoc",
- "libsignal-debug 0.99.1",
+ "libsignal-debug",
  "log",
  "rand 0.9.5",
  "sha2 0.11.1",
@@ -2588,14 +2543,6 @@ dependencies = [
 name = "libsignal-debug"
 version = "0.1.0"
 source = "git+https://github.com/signalapp/libsignal?tag=v0.106.2#850942581c06fa65c0323fd52029afa02fa1a1ba"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
-name = "libsignal-debug"
-version = "0.99.1"
-source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
 dependencies = [
  "cfg-if",
 ]
@@ -2643,8 +2590,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "itertools 0.15.0",
- "libsignal-account-keys 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
- "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "libsignal-account-keys",
+ "libsignal-core",
  "libsignal-keytrans",
  "libsignal-net-infra",
  "libsignal-protocol",
@@ -2663,7 +2610,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "signal-crypto 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "signal-crypto",
  "static_assertions",
  "strum 0.28.0",
  "subtle",
@@ -2704,7 +2651,7 @@ dependencies = [
  "hyper-util",
  "indexmap 2.14.2",
  "itertools 0.15.0",
- "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "libsignal-core",
  "log",
  "nonzero_ext",
  "once_cell",
@@ -2752,8 +2699,8 @@ dependencies = [
  "indexmap 2.14.2",
  "itertools 0.15.0",
  "libcrux-ml-kem",
- "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
- "libsignal-debug 0.1.0",
+ "libsignal-core",
+ "libsignal-debug",
  "log",
  "prost",
  "prost-build",
@@ -2761,7 +2708,7 @@ dependencies = [
  "rayon",
  "serde",
  "sha2 0.11.1",
- "signal-crypto 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "signal-crypto",
  "spqr",
  "subtle",
  "thiserror 2.0.21",
@@ -2788,8 +2735,8 @@ dependencies = [
  "hex",
  "hkdf",
  "hmac 0.13.0",
- "libsignal-account-keys 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
- "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "libsignal-account-keys",
+ "libsignal-core",
  "libsignal-net",
  "libsignal-net-infra",
  "libsignal-protocol",
@@ -2803,7 +2750,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "signal-crypto 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "signal-crypto",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2811,7 +2758,7 @@ dependencies = [
  "url",
  "usernames",
  "uuid",
- "zkgroup 0.9.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "zkgroup",
 ]
 
 [[package]]
@@ -3399,16 +3346,6 @@ dependencies = [
 name = "poksho"
 version = "0.7.0"
 source = "git+https://github.com/signalapp/libsignal?tag=v0.106.2#850942581c06fa65c0323fd52029afa02fa1a1ba"
-dependencies = [
- "curve25519-dalek",
- "hmac 0.13.0",
- "sha2 0.11.1",
-]
-
-[[package]]
-name = "poksho"
-version = "0.7.0"
-source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
 dependencies = [
  "curve25519-dalek",
  "hmac 0.13.0",
@@ -4134,7 +4071,7 @@ dependencies = [
  "thiserror 2.0.21",
  "windows 0.62.2",
  "x25519-dalek",
- "zkgroup 0.9.0 (git+https://github.com/signalapp/libsignal?tag=v0.99.1)",
+ "zkgroup",
 ]
 
 [[package]]
@@ -4633,34 +4570,8 @@ dependencies = [
  "hmac 0.13.0",
  "hpke-rs",
  "hpke-rs-crypto",
- "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
- "libsignal-debug 0.1.0",
- "rand_chacha",
- "rand_core 0.9.5",
- "sha1 0.11.0",
- "sha2 0.11.1",
- "subtle",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "signal-crypto"
-version = "0.1.0"
-source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
-dependencies = [
- "aes 0.9.4",
- "cbc 0.2.1",
- "ctr 0.10.1",
- "derive_more",
- "displaydoc",
- "ghash",
- "hkdf",
- "hmac 0.13.0",
- "hpke-rs",
- "hpke-rs-crypto",
- "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.99.1)",
- "libsignal-debug 0.99.1",
+ "libsignal-core",
+ "libsignal-debug",
  "rand_chacha",
  "rand_core 0.9.5",
  "sha1 0.11.0",
@@ -5729,12 +5640,12 @@ dependencies = [
  "hkdf",
  "hmac 0.13.0",
  "log",
- "poksho 0.7.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "poksho",
  "prost",
  "prost-build",
  "rand 0.9.5",
  "sha2 0.11.1",
- "signal-crypto 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "signal-crypto",
  "subtle",
  "thiserror 2.0.21",
 ]
@@ -6465,25 +6376,7 @@ dependencies = [
  "derive-where",
  "displaydoc",
  "partial-default",
- "poksho 0.7.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
- "rayon",
- "serde",
- "sha2 0.11.1",
- "subtle",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "zkcredential"
-version = "0.1.0"
-source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
-dependencies = [
- "cfg-if",
- "curve25519-dalek",
- "derive-where",
- "displaydoc",
- "partial-default",
- "poksho 0.7.0 (git+https://github.com/signalapp/libsignal?tag=v0.99.1)",
+ "poksho",
  "rayon",
  "serde",
  "sha2 0.11.1",
@@ -6506,10 +6399,10 @@ dependencies = [
  "displaydoc",
  "hex",
  "hkdf",
- "libsignal-account-keys 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
- "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "libsignal-account-keys",
+ "libsignal-core",
  "partial-default",
- "poksho 0.7.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
+ "poksho",
  "rand 0.9.5",
  "rayon",
  "serde",
@@ -6519,37 +6412,7 @@ dependencies = [
  "subtle",
  "thiserror 2.0.21",
  "uuid",
- "zkcredential 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.106.2)",
-]
-
-[[package]]
-name = "zkgroup"
-version = "0.9.0"
-source = "git+https://github.com/signalapp/libsignal?tag=v0.99.1#97801d22dcf9f5bf714f7b8fa3212cdc973ae1c8"
-dependencies = [
- "aes 0.9.4",
- "aes-gcm-siv 0.11.1",
- "bincode",
- "const-str",
- "curve25519-dalek",
- "derive-where",
- "derive_more",
- "displaydoc",
- "hex",
- "hkdf",
- "libsignal-account-keys 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.99.1)",
- "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.99.1)",
- "partial-default",
- "poksho 0.7.0 (git+https://github.com/signalapp/libsignal?tag=v0.99.1)",
- "rand 0.9.5",
- "rayon",
- "serde",
- "sha2 0.11.1",
- "static_assertions",
- "subtle",
- "thiserror 2.0.21",
- "uuid",
- "zkcredential 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.99.1)",
+ "zkcredential",
 ]
 
 [[package]]

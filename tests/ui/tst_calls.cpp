@@ -229,7 +229,9 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(call->remoteVideo(), 5000);
         QVERIFY(call->remoteVideoSink());
         QTRY_VERIFY_WITH_TIMEOUT(call->remoteVideoSink()->videoFrame().isValid(), 5000);
-        QCOMPARE(call->remoteVideoSink()->videoFrame().size(), QSize(640, 360));
+        // WebRTC starts small and scales with the bandwidth; the picture keeps its 4:3.
+        const QSize remote = call->remoteVideoSink()->videoFrame().size();
+        QCOMPARE(remote.width() * 3, remote.height() * 4);
         QVERIFY(callItem(u"remoteVideo"_s)->isVisible());
         QVERIFY(call->frontCamera());
         tap(callItem(u"switchCameraButton"_s));

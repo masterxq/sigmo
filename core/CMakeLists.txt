@@ -9,6 +9,9 @@ execute_process(COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/patches/prepare.sh RESULT_VA
 if(NOT _sigmo_prepare EQUAL 0)
     message(FATAL_ERROR "core/patches/prepare.sh failed")
 endif()
+# A changed patch prepares its crate again at the next build (configure runs again).
+file(GLOB _sigmo_patches CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/patches/prepare.sh ${_sigmo_patches})
 
 # 1:1 calls (option SIGMO_CALLS): the core loads libsigmo_calls.so at run time; without it calls are unavailable.
 if(SIGMO_CALLS)

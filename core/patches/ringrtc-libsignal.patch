@@ -1,0 +1,20 @@
+RingRTC takes the libsignal of the rest of Sigmo (presage's tag): one copy of zkgroup and libsignal-core in the
+build, and cargo vendor (Debian package) cannot hold two git checkouts whose crates have the same versions.
+
+--- a/src/rust/Cargo.toml
++++ b/src/rust/Cargo.toml
+@@ -71,7 +71,7 @@
+ # libsignal-client.
+ bincode = { version = "1.3.3" }
+ uuid = { version = "1.19.0", optional = true }
+-zkgroup = { git = "https://github.com/signalapp/libsignal", tag = "v0.99.1" }
++zkgroup = { git = "https://github.com/signalapp/libsignal", tag = "v0.106.2" }
+ 
+ # Optional, needed by the "electron" feature
+ neon = { version = "1.1.1", optional = true, default-features = false, features = ["napi-6"] }
+@@ -143,4 +143,4 @@
+ uuid = { version = "1.19.0" }
+ env_logger = { version = "0.11.8" }
+ rand = { version = "0.10.2", features = ["sys_rng", "chacha"] }
+-libsignal-core = { git = "https://github.com/signalapp/libsignal", tag = "v0.99.1" }
++libsignal-core = { git = "https://github.com/signalapp/libsignal", tag = "v0.106.2" }

@@ -50,9 +50,9 @@ const MAX_VIDEO_WIDTH: u16 = 960;
 const MAX_VIDEO_HEIGHT: u16 = 720;
 const MAX_VIDEO_FPS: u8 = 30;
 
-// The test picture of SIGMO_CALLS_CAMERA_PATTERN: size and frame interval (15 frames per second).
+// The test picture of SIGMO_CALLS_CAMERA_PATTERN: size (4:3 as calls send it) and frame interval (15 per second).
 const PATTERN_WIDTH: u32 = 640;
-const PATTERN_HEIGHT: u32 = 360;
+const PATTERN_HEIGHT: u32 = 480;
 const PATTERN_INTERVAL: Duration = Duration::from_millis(66);
 
 #[repr(C)]
