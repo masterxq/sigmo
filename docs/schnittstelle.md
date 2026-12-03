@@ -480,7 +480,10 @@ Regeln:
   `calls_when_muted`, sonst nein).
   Sonst wird er nicht angekündigt, erscheint als verpasst, und die Gegenseite erfährt nichts.
 - Ist Sigmo ein Zweitgerät, klingelt es zusammen mit den anderen Geräten. Wird anderswo angenommen oder abgelehnt,
-  endet es hier mit `accepted_elsewhere` bzw. `declined_elsewhere`.
+  endet es hier mit `accepted_elsewhere` bzw. `declined_elsewhere`, sobald die erste von zwei Nachrichten ankommt:
+  das Auflegen, das der Anrufer allen Geräten schickt (wie bei Signal), oder das Ergebnis (`SyncMessage.CallEvent`),
+  das das annehmende eigene Gerät synchronisiert (damit das Klingeln auch endet, wenn die Nachricht des Anrufers
+  spät oder gar nicht kommt). Legt der Anrufer auf, endet es mit `missed`; ohne jede Nachricht nach 60 s (RingRTC).
 - Jeder Anruf hinterlässt genau eine Nachricht der Art `call` im Chat (`message.call`), die auch die Anrufliste
   bildet (Abfrage `calls`). Sie kommt mit `message_new`, Änderungen (z. B. Ergebnis, Dauer) mit `message_updated`.
   Ergebnisse anderer eigener Geräte (`SyncMessage.CallEvent`) und Löschungen (`CallLogEvent`) werden übernommen,

@@ -466,6 +466,80 @@ fn history_follows_the_other_devices() {
 }
 
 #[test]
+fn a_result_of_another_device_of_ours_stops_the_ringing_here() {
+    run(async {
+        let c = Calls::new().await;
+        c.bob_is_known();
+        let bob = c.bob();
+        let now = crate::timeline::now_ms() as u64;
+        let me = c.f.me;
+        // A CallEvent of our device 3 about the call `call_id` with Bob.
+        let sync = |call_id: u64, direction: call_event::Direction, event: call_event::Event| {
+            let e = CallEvent {
+                conversation_id: Some(c.f.bob.as_bytes().to_vec()),
+                call_id: Some(call_id),
+                timestamp: Some(now + call_id),
+                r#type: Some(call_event::Type::AudioCall.into()),
+                direction: Some(direction.into()),
+                event: Some(event.into()),
+            };
+            let m = SyncMessage { content: Some(presage::libsignal_service::proto::sync_message::Content::CallEvent(e)), ..Default::default() };
+            let mut content = c.f.content(me, now + 1000 + call_id, ContentBody::SynchronizeMessage(m));
+            content.metadata.sender_device = 3u8.try_into().unwrap();
+            content
+        };
+        let ring = |call_id: u64| {
+            c.event(Event::Start { peer: bob.clone(), call_id, outgoing: false, video: false });
+            c.event(Event::State { call_id, state: State::Ringing });
+        };
+
+        // Accepted on our device 3: the engine ends the call here as on the caller's hangup, which may come late
+        // or not at all; nothing goes out.
+        c.receive(c.f.bob, now + 30, offer(30, false)).await;
+        ring(30);
+        c.settle().await;
+        c.engine.take();
+        crate::receive::ingest(&c.f.core, &sync(30, call_event::Direction::Incoming, call_event::Event::Accepted)).await.unwrap();
+        assert_eq!(c.engine.take(), vec![format!("hangup {bob} 30 from=1 AcceptedOnAnotherDevice(3)")]);
+        assert!(c.sent().is_empty());
+        c.event(Event::Ended { call_id: 30, reason: EndReason::AcceptedElsewhere });
+        assert_eq!(c.states().pop().unwrap()["reason"], "accepted_elsewhere");
+        assert_eq!(c.call_messages()[0]["call"]["outcome"], "accepted");
+        // The caller's hangup arriving afterwards changes nothing.
+        let hangup = signaling::to_proto(30, &Signal::Hangup(HangupKind::AcceptedOnAnotherDevice(3)), None);
+        c.receive(c.f.bob, now + 31, hangup).await;
+        c.engine.take();
+        assert!(c.states().is_empty());
+
+        // Declined there.
+        c.receive(c.f.bob, now + 40, offer(40, false)).await;
+        ring(40);
+        c.settle().await;
+        c.engine.take();
+        crate::receive::ingest(&c.f.core, &sync(40, call_event::Direction::Incoming, call_event::Event::NotAccepted)).await.unwrap();
+        assert_eq!(c.engine.take(), vec![format!("hangup {bob} 40 from=1 DeclinedOnAnotherDevice(3)")]);
+        c.event(Event::Ended { call_id: 40, reason: EndReason::DeclinedElsewhere });
+        assert_eq!(c.states().pop().unwrap()["reason"], "declined_elsewhere");
+        assert!(c.call_events().is_empty(), "news from the other devices are not sent back");
+
+        // Not for a call that does not ring here: another call, one accepted here, an outgoing one.
+        c.receive(c.f.bob, now + 50, offer(50, false)).await;
+        ring(50);
+        c.settle().await;
+        c.engine.take();
+        crate::receive::ingest(&c.f.core, &sync(51, call_event::Direction::Incoming, call_event::Event::Accepted)).await.unwrap();
+        crate::receive::ingest(&c.f.core, &sync(50, call_event::Direction::Outgoing, call_event::Event::Accepted)).await.unwrap();
+        assert!(c.engine.take().is_empty());
+        let fifty = c.call_messages().into_iter().find(|m| m["call"]["call_id"] == "50").unwrap();
+        assert_eq!(fifty["call"]["direction"], "incoming", "a call event of the other direction is not about it");
+        super::accept(&c.f.core, &json!({"call_id": "50"})).unwrap();
+        c.engine.take();
+        crate::receive::ingest(&c.f.core, &sync(50, call_event::Direction::Incoming, call_event::Event::Accepted)).await.unwrap();
+        assert!(c.engine.take().is_empty(), "accepted here meanwhile");
+    });
+}
+
+#[test]
 fn deleting_and_clearing_the_history_reaches_the_other_devices() {
     run(async {
         let c = Calls::new().await;

@@ -872,6 +872,18 @@ private Q_SLOTS:
         QCOMPARE(server.shown.size(), 13);
         call(u"9"_s, u"ended"_s, u"accepted_elsewhere"_s);
 
+        // Declined or busy on another device of ours: the ringing goes, nothing is missed here (the chat is not on
+        // screen, a missed call would show). Also when the call ends before the server has shown the ringing one.
+        for (const QString &reason : {u"declined_elsewhere"_s, u"busy_elsewhere"_s, u"accepted_elsewhere"_s}) {
+            const int before = server.shown.size();
+            call(reason, u"incoming"_s);
+            call(reason, u"ended"_s, reason);
+            QTRY_COMPARE(server.shown.size(), before + 1);
+            QTRY_VERIFY(server.closed.contains(server.shown[before].id));
+            QTest::qWait(100);
+            QCOMPARE(server.shown.size(), before + 1);
+        }
+
         bus.unregisterService(u"org.freedesktop.Notifications"_s);
         bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
     }

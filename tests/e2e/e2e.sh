@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # tests/e2e/e2e.sh [SCENARIO...]: end-to-end call test of two Sigmo GUIs with two real Signal accounts A and B
-# (see README.md). Both run offscreen, each on a session bus of its own with its own XDG folders; sound only through
-# a private PulseAudio started here: per account a sine source as microphone (A 440 Hz, B 660 Hz) and a null sink
-# as speaker, no device of the machine. e2e.py drives them through the sigmotest plugin. Without arguments every
-# scenario runs.
+# (see README.md), optionally with a third GUI C, a linked second device of account A. All run offscreen, each on a
+# session bus of its own with its own XDG folders and a notification server of the test (notifd.py); sound only
+# through a private PulseAudio started here: per app a sine source as microphone (A 440 Hz, B 660 Hz, C 880 Hz) and
+# a null sink as speaker, which also gets the ringtone; no device of the machine. e2e.py drives them through the
+# sigmotest plugin. Without arguments every scenario runs.
 #
 # Environment:
 #   E2E_A, E2E_B   data folders of the two accounts (registered Sigmo accounts with database.key, run with
 #                  --no-wallet); each account must not be used by another process meanwhile
+#   E2E_A2         optional: data folder of a second device linked to account A, for the scenarios with three
+#                  apps (a call answered on another device)
 #   E2E_OUT        folder for the results (a subfolder per run: logs, screenshots, received pictures)
 #   E2E_GROUP      a group of both accounts for the group call scenarios: its title or its thread id ("g:…")
 #   E2E_LOCK       optional lock file; the run refuses to start while it exists, creates it and removes it at the end
@@ -36,7 +39,7 @@ fi
 PIDS=()
 cleanup() {
 	# the apps first (SIGTERM stops the core cleanly), then their buses and the sound server
-	for n in a b; do [ -s "$R/app-$n/pid" ] && kill "$(cat "$R/app-$n/pid")" 2> /dev/null; done
+	for n in a b c; do [ -s "$R/app-$n/pid" ] && kill "$(cat "$R/app-$n/pid")" 2> /dev/null; done
 	sleep 4
 	for p in "${PIDS[@]}"; do kill "$p" 2> /dev/null; done
 	sleep 2
@@ -63,7 +66,7 @@ PIDS+=($!)
 export PULSE_SERVER=unix:$SOCK
 for _ in $(seq 50); do pactl info > /dev/null 2>&1 && break; sleep 0.2; done
 pactl info > /dev/null 2>&1 || { echo "the private PulseAudio did not start, see $R/pulse.log"; exit 4; }
-for k in a:440 b:660; do
+for k in a:440 b:660 c:880; do
 	n=${k%%:*}
 	pactl load-module module-null-sink sink_name=sink-$n > /dev/null
 	pactl load-module module-sine-source source_name=mic-$n frequency=${k##*:} > /dev/null
@@ -88,21 +91,30 @@ EOF
 # ALSA without devices, for anything that tries it
 printf 'pcm.!default { type null }\nctl.!default { type hw card 99 }\n' > "$R/asound-null.conf"
 
-start() { # a|b data-folder
+start() { # a|b|c data-folder
 	local n=$1 data=$2 S=$R/app-$1
 	mkdir -p "$S"/{cfg,data,cache,state,run}
 	chmod 700 "$S/run"
-	printf '[Sounds]\nEnable=false\n[Icons]\nTheme=breeze\n' > "$S/cfg/kdeglobals"
+	# the app's notification events (as installed), sounds on: the ringtone plays through canberra into the app's
+	# null sink
+	mkdir -p "$S/data/knotifications6"
+	cp "$HERE/../../data/sigmo.notifyrc" "$S/data/knotifications6/"
+	printf '[Sounds]\nEnable=true\nTheme=ocean\n[Icons]\nTheme=breeze\n' > "$S/cfg/kdeglobals"
 	dbus-run-session --config-file="$R/bus.conf" -- env -u WAYLAND_DISPLAY -u DISPLAY bash -c "echo \$DBUS_SESSION_BUS_ADDRESS > $S/bus; echo \$\$ > $S/pid; exec env \
 		QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=kde QT_PLUGIN_PATH=\${QT_PLUGIN_PATH:+\$QT_PLUGIN_PATH:}$PLUGIN/plugins QT_QPA_GENERIC_PLUGINS=sigmotest \
 		DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent XDG_RUNTIME_DIR=$S/run XDG_CONFIG_HOME=$S/cfg XDG_DATA_HOME=$S/data \
 		XDG_CACHE_HOME=$S/cache XDG_STATE_HOME=$S/state SIGMO_CAMERA_SOURCE=test SIGMO_LOG=${SIGMO_LOG:-info} \
-		PULSE_SERVER=unix:$SOCK PULSE_SINK=sink-$n PULSE_SOURCE=mic-$n ALSA_CONFIG_PATH=$R/asound-null.conf CANBERRA_DRIVER=null \
+		PULSE_SERVER=unix:$SOCK PULSE_SINK=sink-$n PULSE_SOURCE=mic-$n ALSA_CONFIG_PATH=$R/asound-null.conf CANBERRA_DRIVER=pulse \
 		$BIN --data-dir $data --no-wallet" > "$S/app.log" 2>&1 &
+	PIDS+=($!)
+	# the notification server on the app's bus, before the app's first notification
+	for _ in $(seq 50); do [ -s "$S/bus" ] && break; sleep 0.1; done
+	python3 -I -B "$HERE/notifd.py" "$S/bus" "$S/notifications.jsonl" 2> "$S/notifd.log" &
 	PIDS+=($!)
 }
 start a "$E2E_A"
 start b "$E2E_B"
+[ -n "${E2E_A2:-}" ] && start c "$E2E_A2"
 sleep 2
 python3 -I -B "$HERE/e2e.py" "$R" "$@" 2>&1 | tee "$R/e2e.log"
 rc=${PIPESTATUS[0]}

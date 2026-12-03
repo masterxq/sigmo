@@ -138,6 +138,20 @@ private Q_SLOTS:
         QVERIFY(!call->keepScreenOn());
         QCOMPARE(call->state(), u"ended"_s);
         QCOMPARE(call->stateText(), u"Call ended"_s);
+
+        // Rang here and was taken, turned down or busy on another device of ours: over at once, saying where.
+        const QList<std::pair<QString, QString>> elsewhere{{u"accepted_elsewhere"_s, u"Answered on another device"_s},
+                                                           {u"declined_elsewhere"_s, u"Declined on another device"_s},
+                                                           {u"busy_elsewhere"_s, u"Busy on another device"_s}};
+        for (const auto &[reason, text] : elsewhere) {
+            core->emitEvent(u"call_state"_s, callState(u"incoming"_s));
+            QVERIFY(call->active());
+            core->emitEvent(u"call_state"_s, callState(u"ended"_s, u"incoming"_s, reason));
+            QVERIFY(!call->active());
+            QVERIFY(!call->keepAwake());
+            QCOMPARE(call->reason(), reason);
+            QCOMPARE(call->stateText(), text);
+        }
     }
 
     void commandsCarryTheCallId()

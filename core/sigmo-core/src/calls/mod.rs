@@ -61,8 +61,8 @@ pub struct Calls {
     engine: RefCell<Option<Rc<dyn Engine>>>,
     active: RefCell<Option<Active>>,
     /// Offers handed to the engine that did not start a call yet: what the history needs if the engine rejects
-    /// them (busy, too old).
-    offers: RefCell<HashMap<u64, history::Call>>,
+    /// them (busy, too old), and the caller's device.
+    offers: RefCell<HashMap<u64, (history::Call, u32)>>,
     /// Signaling messages go out one after another, in the order RingRTC made them.
     send_lock: tokio::sync::Mutex<()>,
     pub(crate) group: group::State,
@@ -100,6 +100,8 @@ struct Active {
     accepted: bool,
     /// The user declined it here (an incoming call ended by our hangup before accepting).
     declined: bool,
+    /// The caller's device of an incoming call (0: unknown, or an outgoing call).
+    caller_device: u32,
 }
 
 impl Active {
@@ -229,6 +231,7 @@ pub fn start(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         announced: true,
         accepted: false,
         declined: false,
+        caller_device: 0,
     });
     emit(core);
     history::local_event(core, &call, HistoryEvent::Started, Detail::None, None);
@@ -559,8 +562,8 @@ async fn offer(core: &Rc<Core>, call: history::Call, opaque: Vec<u8>, sender_dev
     {
         // Offers RingRTC neither started nor rejected are not kept forever.
         let mut offers = core.calls.offers.borrow_mut();
-        offers.retain(|_, o| now_ms() - o.ts < OFFER_KEPT_MS);
-        offers.insert(call_id, call.clone());
+        offers.retain(|_, (o, _)| now_ms() - o.ts < OFFER_KEPT_MS);
+        offers.insert(call_id, (call.clone(), sender_device));
     }
     let offer = engine::Offer { video, opaque, age, sender_device, receiver_device: device, sender_identity: theirs, receiver_identity: ours };
     if let Err(err) = e.received_offer(&peer, call_id, offer) {
@@ -592,7 +595,28 @@ fn hangup_without_engine(core: &Rc<Core>, peer: &str, call_id: u64, h: HangupKin
     history::local_event(core, &call, event, Detail::None, None);
 }
 
+/// Another device of ours reports (`CallEvent` sync) that it accepted or declined the incoming call that rings here
+/// (`device`: that device). The caller tells all our devices the same with a hangup, but only once its connection
+/// to the answering device stands, and only if its message gets through; this word comes from our own device. The
+/// engine ends the call as on that hangup, without sending anything; the hangup arriving later finds no call.
+pub(crate) fn answered_elsewhere(core: &Rc<Core>, peer: &str, call_id: u64, accepted: bool, device: u32) {
+    let caller_device = match core.calls.active.borrow().as_ref() {
+        Some(a) if a.call.call_id == call_id && a.call.peer == peer && a.call.incoming && a.state == "incoming" => a.caller_device,
+        _ => return,
+    };
+    let e = core.calls.engine.borrow().clone();
+    let Some(e) = e.filter(|_| caller_device != 0) else { return };
+    info!(call_id, accepted, device, "the call that rings here was answered on another device of ours");
+    let hangup = if accepted { HangupKind::AcceptedOnAnotherDevice(device) } else { HangupKind::DeclinedOnAnotherDevice(device) };
+    if let Err(err) = e.received_hangup(peer, call_id, caller_device, hangup) {
+        debug!(call_id, error = %err, "hangup not taken");
+    }
+}
+
 // ------------------------------------------------------------------------------------------------- sending
+
+/// How long a signaling message that failed for a connection error waits before its second try.
+const SEND_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// Sends a signaling message to the peer (to one device or all). `report`: tell the engine how it went.
 fn send_signal(core: &Rc<Core>, peer: String, call_id: u64, device: Option<u32>, signal: Signal, report: bool) {
@@ -606,9 +630,20 @@ fn send_signal(core: &Rc<Core>, peer: String, call_id: u64, device: Option<u32>,
         let _order = core.calls.send_lock.lock().await;
         let kind = signal.name();
         let result = async {
-            let aci = Uuid::parse_str(&peer).map_err(|_| anyhow!("invalid peer"))?;
+            let to = ServiceId::Aci(Aci::from(Uuid::parse_str(&peer).map_err(|_| anyhow!("invalid peer"))?));
             let cm = signaling::to_proto(call_id, &signal, device);
-            crate::send::send_to_contact(&core, ServiceId::Aci(Aci::from(aci)), cm, now_ms() as u64).await
+            let ts = now_ms() as u64;
+            let first = crate::send::send_to_contact(&core, to, cm.clone(), ts).await;
+            // A failed message ends the call (RingRTC). Signal's clients send again over the REST API when the
+            // websocket fails; here one more try a moment later, so that a closing websocket does not end it.
+            match first {
+                Err(e) if matches!(crate::send::classify(&e), crate::send::Failure::Network) => {
+                    debug!(call_id, kind, error = %e, "call signaling not sent, trying again");
+                    tokio::time::sleep(SEND_RETRY_DELAY).await;
+                    crate::send::send_to_contact(&core, to, cm, ts).await
+                }
+                other => other,
+            }
         }
         .await;
         match &result {
@@ -665,8 +700,9 @@ pub(crate) fn on_event(core: &Rc<Core>, ev: Event) {
 /// the TURN servers of the account.
 fn started(core: &Rc<Core>, peer: String, call_id: u64, outgoing: bool, video: bool) {
     if !outgoing {
-        let call = core.calls.offers.borrow_mut().remove(&call_id);
-        let call = call.unwrap_or(history::Call { call_id, peer, incoming: true, video, ts: now_ms() });
+        let offered = core.calls.offers.borrow_mut().remove(&call_id);
+        let (call, caller_device) =
+            offered.unwrap_or((history::Call { call_id, peer, incoming: true, video, ts: now_ms() }, 0));
         let mut active = core.calls.active.borrow_mut();
         if active.is_some() {
             warn!(call_id, "a second call started while one is active");
@@ -685,6 +721,7 @@ fn started(core: &Rc<Core>, peer: String, call_id: u64, outgoing: bool, video: b
             announced: false,
             accepted: false,
             declined: false,
+            caller_device,
         });
         drop(active);
         if let Some(e) = core.calls.engine.borrow().clone() {
@@ -826,7 +863,7 @@ fn ended(core: &Rc<Core>, call_id: u64, reason: EndReason) {
         // An offer the engine rejected (busy, too old, glare) never became the active call.
         let offer = core.calls.offers.borrow_mut().remove(&call_id);
         match offer {
-            Some(call) => {
+            Some((call, _)) => {
                 info!(call_id, reason = ?reason, "incoming call rejected");
                 history::local_event(core, &call, HistoryEvent::Missed, Detail::None, None);
             }

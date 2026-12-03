@@ -255,7 +255,10 @@ Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; 
   gespiegelt. `SIGMO_CAMERA_SOURCE=test` (zwei erzeugte Kameras) bzw. `none` für Tests.
 - Klingeln: `Notifier` zeigt für `state:"incoming"` eine KNotification `call` (eigenes Ereignis mit
   `phone-incoming-call` in Schleife, Kategorie `call.incoming`, kritisch, "Annehmen"/"Ablehnen", `resident`), auch
-  bei ausgeschalteten Nachrichten-Benachrichtigungen, wie Signals eigene Anruf-Kategorie. Ein unbeantworteter Anruf
+  bei ausgeschalteten Nachrichten-Benachrichtigungen, wie Signals eigene Anruf-Kategorie. Endet das Klingeln (auch
+  angenommen oder abgelehnt an einem anderen Gerät), schließt `Notifier` die Benachrichtigung; KNotifications bricht
+  dabei den Klingelton ab (canberra im Prozess, `ca_context_cancel`), der Benachrichtigungsserver spielt keinen Ton.
+  Ein unbeantworteter Anruf
   wird zur Benachrichtigung `callMissed` mit "Zurückrufen", die wie eine Nachricht behandelt wird (nicht bei
   ausgeschalteten Benachrichtigungen oder offenem Chat). "Zurückrufen" (`CallSession::callBack`, auch in der
   Anrufliste und "Beitreten" der Benachrichtigung `groupCall`) ruft eine Person wieder an; in einer Gruppe tritt es
@@ -290,10 +293,13 @@ Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; 
   Kamera); im Demo-Modus nimmt auch die Hauptengine einen Ton statt der Audiogeräte (`SIGMO_CALLS_AUDIO`).
   Ein Demo-SFU spielt RingRTCs Gruppen-Client nach (Teilnehmer, Sprecherwechsel, Klingeln, Testbilder je Teilnehmer;
   kein Ton). `SIGMO_CALLS_CAMERA=pattern` sendet das Testbild der Bibliothek statt der Kamera.
-- Echte Ende-zu-Ende-Tests mit zwei Signal-Konten: `tests/e2e/` (zwei GUIs offscreen, eigener Testbus je App,
-  private PulseAudio mit Sinusquellen und Null-Senken, Treiber-Plugin `sigmotest`; 1:1 Ton/Video, abgelehnt,
-  verpasst, Relay, Gruppenanruf mit Teilnehmerbild, "Zurückrufen" in Gruppen). Nicht in CI und ctest, Konten und
-  Datenordner gibt man beim Aufruf an (`tests/e2e/README.md`).
+- Echte Ende-zu-Ende-Tests mit zwei Signal-Konten: `tests/e2e/` (zwei GUIs offscreen, eigener Testbus je App mit
+  einem Benachrichtigungsserver des Tests, private PulseAudio mit Sinusquellen und Null-Senken, in die auch der
+  Klingelton geht, Treiber-Plugin `sigmotest`; 1:1 Ton/Video, abgelehnt, verpasst, Relay, Gruppenanruf mit
+  Teilnehmerbild, "Zurückrufen" in Gruppen). Mit einem dritten GUI als Zweitgerät des ersten Kontos: angenommen,
+  abgelehnt an einem anderen Gerät, Anrufer legt auf, Video, Gruppenklingeln, Annahme am Zweitgerät; gemessen wird,
+  wann Anruf, Benachrichtigung, Klingelton und Anrufseite enden. Nicht in CI und ctest, Konten und Datenordner gibt
+  man beim Aufruf an (`tests/e2e/README.md`).
 - Paket: Laufzeit braucht `gstreamer1.0-pipewire` und `gstreamer1.0-plugins-base` (Kamera), empfohlen
   `xdg-desktop-portal` (Kamera-Portal) und `gstreamer1.0-plugins-good` (MJPEG-Kameras); Build-Depends für WebRTC
   siehe `debian/control`, die WebRTC-Quellen liegen im Quellpaket.

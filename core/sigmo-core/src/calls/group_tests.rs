@@ -611,7 +611,7 @@ fn group_call_events_from_other_devices() {
             event: Some(e.into()),
         };
         // Another device of ours started and joined the call.
-        super::history::remote_event(&g.f.core, &event(call_event::Event::Accepted, call_event::Direction::Outgoing));
+        super::history::remote_event(&g.f.core, &event(call_event::Event::Accepted, call_event::Direction::Outgoing), 2);
         let calls = g.calls();
         assert_eq!(calls.len(), 1);
         let c = &calls[0]["call"];
@@ -619,14 +619,14 @@ fn group_call_events_from_other_devices() {
         assert_eq!(c["creator"], g.f.me.to_string());
         assert!(g.call_events().is_empty(), "nothing goes back");
         // Not accepted does not apply to group calls; delete removes it everywhere here.
-        super::history::remote_event(&g.f.core, &event(call_event::Event::NotAccepted, call_event::Direction::Incoming));
+        super::history::remote_event(&g.f.core, &event(call_event::Event::NotAccepted, call_event::Direction::Incoming), 2);
         assert_eq!(g.calls()[0]["call"]["outcome"], "accepted");
-        super::history::remote_event(&g.f.core, &event(call_event::Event::Delete, call_event::Direction::Outgoing));
+        super::history::remote_event(&g.f.core, &event(call_event::Event::Delete, call_event::Direction::Outgoing), 2);
         assert!(g.calls().is_empty());
 
         // Deleting a group call here tells the other devices with the group's id.
         let g = Groups::new().await;
-        super::history::remote_event(&g.f.core, &event(call_event::Event::Accepted, call_event::Direction::Incoming));
+        super::history::remote_event(&g.f.core, &event(call_event::Event::Accepted, call_event::Direction::Incoming), 2);
         super::history::delete(&g.f.core, &json!({"call_ids": [call_id.to_string()]})).unwrap();
         let e = g.call_events().pop().unwrap();
         assert_eq!((e.r#type(), e.event()), (call_event::Type::GroupCall, call_event::Event::Delete));

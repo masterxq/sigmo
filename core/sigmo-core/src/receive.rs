@@ -395,7 +395,9 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 Some(sync_message::Content::Request(r)) => crate::sync::answer_request(core, r.r#type()),
                 Some(sync_message::Content::MessageRequestResponse(r)) => crate::deletes::apply_request_response(core, r),
                 Some(sync_message::Content::DeleteForMe(d)) => crate::deletes::apply_sync(core, d),
-                Some(sync_message::Content::CallEvent(e)) => crate::calls::history::remote_event(core, e),
+                Some(sync_message::Content::CallEvent(e)) => {
+                    crate::calls::history::remote_event(core, e, u32::from(meta.sender_device))
+                }
                 Some(sync_message::Content::CallLogEvent(e)) => crate::calls::history::remote_log_event(core, e),
                 Some(sync_message::Content::Sent(_)) | None => {}
                 Some(other) => trace!(kind = sync_kind(other), "sync message not handled"),

@@ -173,9 +173,14 @@ fn apply(core: &Core, call: &Call, event: Event, detail: Detail, duration_ms: Op
     }
     let thread = call.thread();
     let row = db.call_message(&call_id)?;
-    // A call message belongs to the chat of its peer; an event naming another chat is not about this call.
+    // A call message belongs to the chat of its peer; an event naming another chat or the other direction is not
+    // about this call (Android ignores such sync messages too).
     if row.as_ref().is_some_and(|r| r.thread != thread) {
         bail!("call id of another chat");
+    }
+    let direction = if call.incoming { "incoming" } else { "outgoing" };
+    if row.as_ref().is_some_and(|r| r.call["direction"] != direction) {
+        bail!("call id of a call in the other direction");
     }
     let prev = row.as_ref().and_then(|r| Status::parse(r.call["_status"].as_str().unwrap_or_default()));
     let status = transition(prev, event, call.incoming);
@@ -188,7 +193,7 @@ fn apply(core: &Core, call: &Call, event: Event, detail: Detail, duration_ms: Op
     let duration = duration_ms.or_else(|| row.as_ref().and_then(|r| r.call["duration_ms"].as_i64())).unwrap_or(0);
     let value = json!({
         "call_id": call_id,
-        "direction": if call.incoming { "incoming" } else { "outgoing" },
+        "direction": direction,
         "video": call.video,
         "outcome": outcome(status, call.incoming, detail),
         "duration_ms": duration,
@@ -275,8 +280,9 @@ fn queue_direct_event(core: &Core, call: &Call, event: call_event::Event) {
     queue_call_event(core, peer.as_bytes().to_vec(), call.call_id, call.ts, kind, call.incoming, event);
 }
 
-/// A `CallEvent` from another device of ours: its result of a call, or the call deleted there.
-pub fn remote_event(core: &Rc<Core>, ce: &sync_message::CallEvent) {
+/// A `CallEvent` from another device of ours (`device`): its result of a call, or the call deleted there. A result
+/// for the call that rings here also ends the ringing.
+pub fn remote_event(core: &Rc<Core>, ce: &sync_message::CallEvent, device: u32) {
     let kind = ce.r#type();
     if kind == call_event::Type::GroupCall {
         return remote_group_event(core, ce);
@@ -320,6 +326,9 @@ pub fn remote_event(core: &Rc<Core>, ce: &sync_message::CallEvent) {
     debug!(call_id, event = ?event, "call event from another device");
     if let Err(e) = apply(core, &call, event, Detail::None, None) {
         warn!(call_id, error = %e, "cannot apply a call event");
+    }
+    if incoming {
+        super::answered_elsewhere(core, &call.peer, call_id, event == Event::RemoteAccepted, device);
     }
 }
 
