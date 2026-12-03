@@ -1,0 +1,30 @@
+--- a/src/rust/src/webrtc/audio_device_module.rs
++++ b/src/rust/src/webrtc/audio_device_module.rs
+@@ -526,7 +526,12 @@
+                 written as isize
+             })
+             .state_callback(|state| {
+-                warn!("Playout state: {:?}", state);
++                // Sigmo: starting and stopping are routine, only an error is worth a warning.
++                if matches!(state, cubeb::State::Error) {
++                    warn!("Playout state: {:?}", state);
++                } else {
++                    info!("Playout state: {:?}", state);
++                }
+             });
+         match builder.init(&self.ctx) {
+             Ok(stream) => {
+@@ -669,7 +674,12 @@
+                 input.len() as isize
+             })
+             .state_callback(|state| {
+-                warn!("recording state: {:?}", state);
++                // Sigmo: starting and stopping are routine, only an error is worth a warning.
++                if matches!(state, cubeb::State::Error) {
++                    warn!("recording state: {:?}", state);
++                } else {
++                    info!("recording state: {:?}", state);
++                }
+             });
+         match builder.init(&self.ctx) {
+             Ok(stream) => {

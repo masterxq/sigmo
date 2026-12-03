@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Storage service records as Sigmo sees them: which chat a record belongs to and the chat state it carries
-//! (muted, archived, blocked), and the same state written back into a record without touching anything else.
+//! (muted, archived, blocked; calls in muted chats), and the same state written back into a record without touching
+//! anything else.
 
 use anyhow::{bail, Result};
 use presage::libsignal_service::prelude::ProtobufMessage;
@@ -50,6 +51,9 @@ pub struct ChatState {
     pub muted_until: i64,
     pub archived: bool,
     pub blocked: bool,
+    /// `notifyForCallsIfMuted` set to enabled (unset counts as disabled). Sigmo writes it only for the account
+    /// record, where it is the account's setting for all chats.
+    pub calls_when_muted: bool,
 }
 
 /// Fields of the chat state (`storage_pending.field`).
@@ -58,16 +62,18 @@ pub enum Field {
     Muted,
     Archived,
     Blocked,
+    CallsWhenMuted,
 }
 
 impl Field {
-    pub const ALL: [Field; 3] = [Field::Muted, Field::Archived, Field::Blocked];
+    pub const ALL: [Field; 4] = [Field::Muted, Field::Archived, Field::Blocked, Field::CallsWhenMuted];
 
     pub fn name(self) -> &'static str {
         match self {
             Field::Muted => "muted",
             Field::Archived => "archived",
             Field::Blocked => "blocked",
+            Field::CallsWhenMuted => "calls_when_muted",
         }
     }
 
@@ -86,6 +92,8 @@ impl Field {
             (GROUP_V2, Field::Muted) => Some(6),
             // The note to self: `noteToSelfArchived`.
             (ACCOUNT, Field::Archived) => Some(5),
+            // The account's `notifyForCallsIfMuted` (an `OptionalBool`, see `notify_for_calls_if_muted`).
+            (ACCOUNT, Field::CallsWhenMuted) => Some(NOTIFY_FOR_CALLS_IF_MUTED_ACCOUNT),
             _ => None,
         }
     }
@@ -118,6 +126,7 @@ fn outer_number(kind: i32) -> Result<u32> {
 /// Decodes a record (plaintext `StorageRecord`).
 pub fn parse(plain: &[u8]) -> Result<Parsed> {
     let record = StorageRecord::decode(plain)?;
+    let calls_when_muted = |kind| notify_for_calls_if_muted(kind, plain) == Some(true);
     Ok(match record.record {
         Some(storage_record::Record::Contact(c)) => {
             let thread = ids::aci_of(Some(&c.aci), Some(&c.aci_binary)).map(|a| ids::contact_thread(&a));
@@ -125,6 +134,7 @@ pub fn parse(plain: &[u8]) -> Result<Parsed> {
                 muted_until: muted_from_storage(c.muted_until_timestamp),
                 archived: c.archived,
                 blocked: c.blocked,
+                calls_when_muted: calls_when_muted(CONTACT),
             };
             Parsed { thread, state, contact: Some(c), group: None, keep_muted_archived: None }
         }
@@ -134,12 +144,13 @@ pub fn parse(plain: &[u8]) -> Result<Parsed> {
                 muted_until: muted_from_storage(g.muted_until_timestamp),
                 archived: g.archived,
                 blocked: g.blocked,
+                calls_when_muted: calls_when_muted(GROUP_V2),
             };
             Parsed { thread: mk.as_ref().map(ids::group_thread), state, contact: None, group: mk, keep_muted_archived: None }
         }
         Some(storage_record::Record::Account(a)) => Parsed {
             thread: Some(ids::SELF_THREAD.to_owned()),
-            state: ChatState { archived: a.note_to_self_archived, ..Default::default() },
+            state: ChatState { archived: a.note_to_self_archived, calls_when_muted: calls_when_muted(ACCOUNT), ..Default::default() },
             contact: None,
             group: None,
             keep_muted_archived: Some(a.keep_muted_chats_archived),
@@ -157,6 +168,9 @@ pub fn mentions_notify_when_muted(plain: &[u8]) -> bool {
     }
 }
 
+/// Field number of `notifyForCallsIfMuted` in the account record.
+const NOTIFY_FOR_CALLS_IF_MUTED_ACCOUNT: u32 = 56;
+
 /// `notifyForCallsIfMuted` of a record (an `OptionalBool`, not in the protobuf files of this build): of a contact
 /// or group record whether calls ring in the muted chat (None: unset, the account's setting counts), of the
 /// account record that setting.
@@ -164,7 +178,7 @@ pub fn notify_for_calls_if_muted(kind: i32, plain: &[u8]) -> Option<bool> {
     let number = match kind {
         CONTACT => 28,
         GROUP_V2 => 14,
-        ACCOUNT => 56,
+        ACCOUNT => NOTIFY_FOR_CALLS_IF_MUTED_ACCOUNT,
         _ => return None,
     };
     let outer = wire::Message::parse(plain).ok()?;
@@ -188,6 +202,8 @@ pub fn patch(kind: i32, plain: &[u8], fields: &[Field], state: &ChatState) -> Re
             Field::Muted => inner.set_varint(n, muted_to_storage(state.muted_until)),
             Field::Archived => inner.set_bool(n, state.archived),
             Field::Blocked => inner.set_bool(n, state.blocked),
+            // OptionalBool: 1 enabled, 2 disabled
+            Field::CallsWhenMuted => inner.set_varint(n, if state.calls_when_muted { 1 } else { 2 }),
         }
     }
     outer.set_bytes(outer_n, &inner.encode());
@@ -200,6 +216,7 @@ pub fn holds(kind: i32, record: &ChatState, fields: &[Field], state: &ChatState,
         Field::Muted => same_mute(record.muted_until, state.muted_until, now),
         Field::Archived => record.archived == state.archived,
         Field::Blocked => record.blocked == state.blocked,
+        Field::CallsWhenMuted => record.calls_when_muted == state.calls_when_muted,
     })
 }
 
@@ -236,13 +253,13 @@ mod tests {
         }));
         let p = parse(&plain).unwrap();
         assert_eq!(p.thread.as_deref(), Some(ids::group_thread(&mk).as_str()));
-        assert_eq!(p.state, ChatState { muted_until: -1, archived: false, blocked: false });
+        assert_eq!(p.state, ChatState { muted_until: -1, archived: false, blocked: false, ..Default::default() });
 
-        let state = ChatState { muted_until: 0, archived: true, blocked: true };
+        let state = ChatState { muted_until: 0, archived: true, blocked: true, ..Default::default() };
         let out = patch(GROUP_V2, &plain, &[Field::Muted, Field::Archived], &state).unwrap();
         let p = parse(&out).unwrap();
         // Blocked was not among the fields.
-        assert_eq!(p.state, ChatState { muted_until: 0, archived: true, blocked: false });
+        assert_eq!(p.state, ChatState { muted_until: 0, archived: true, blocked: false, ..Default::default() });
         let StorageRecord { record: Some(storage_record::Record::GroupV2(g)) } = StorageRecord::decode(out.as_slice()).unwrap() else {
             panic!("not a group record")
         };
@@ -279,13 +296,18 @@ mod tests {
     }
 
     #[test]
-    fn account_record_only_archives() {
+    fn account_record_archives_and_lets_calls_through() {
         let plain = encoded(storage_record::Record::Account(AccountRecord { given_name: "A".into(), ..Default::default() }));
-        let state = ChatState { muted_until: -1, archived: true, blocked: true };
+        let state = ChatState { muted_until: -1, archived: true, blocked: true, calls_when_muted: true };
         let out = patch(ACCOUNT, &plain, &Field::ALL, &state).unwrap();
         let p = parse(&out).unwrap();
         assert_eq!(p.thread.as_deref(), Some(ids::SELF_THREAD));
-        assert_eq!(p.state, ChatState { muted_until: 0, archived: true, blocked: false });
+        assert_eq!(p.state, ChatState { muted_until: 0, archived: true, blocked: false, calls_when_muted: true });
+        assert_eq!(notify_for_calls_if_muted(ACCOUNT, &out), Some(true));
         assert!(holds(ACCOUNT, &p.state, &Field::ALL, &state, 0));
+        let off = ChatState { calls_when_muted: false, ..state };
+        assert!(!holds(ACCOUNT, &p.state, &[Field::CallsWhenMuted], &off, 0));
+        let out = patch(ACCOUNT, &out, &[Field::CallsWhenMuted], &off).unwrap();
+        assert_eq!(notify_for_calls_if_muted(ACCOUNT, &out), Some(false));
     }
 }

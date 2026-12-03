@@ -334,6 +334,49 @@ private Q_SLOTS:
         QCOMPARE(api->errorText(u"call_start"_s, u"not_member"_s), u"Call failed: you are not a member of this group"_s);
     }
 
+    // "Call back" calls a person again; in a group it only joins a running call, else the group's chat opens.
+    void groupCallBack()
+    {
+        CallSession *call = api->call();
+        QVERIFY(!call->active());
+        const auto peekAnswer = [this](bool ok, const QJsonValue &groupCall) {
+            QCOMPARE(lastCommand().value(u"cmd").toString(), u"group_call_peek"_s);
+            core->emitEvent(u"result"_s, QJsonObject{{u"id"_s, core->commands.size()}, {u"cmd"_s, u"group_call_peek"_s}, {u"ok"_s, ok},
+                                                     {u"error"_s, ok ? QString() : u"offline"_s},
+                                                     {u"data"_s, QJsonObject{{u"group_call"_s, groupCall}}}});
+        };
+        QSignalSpy opened(api, &SigmoApi::openThreadRequested);
+        QSignalSpy failed(api, &SigmoApi::commandFailed);
+
+        call->callBack(u"c:peer"_s, true);
+        QCOMPARE(lastCommand().value(u"cmd").toString(), u"call_start"_s);
+        QCOMPARE(lastCommand().value(u"thread").toString(), u"c:peer"_s);
+        QVERIFY(lastCommand().value(u"video").toBool());
+
+        // No call runs: the chat opens, nothing is started.
+        call->callBack(u"g:group"_s, false);
+        peekAnswer(true, QJsonValue());
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened[0][0].toString(), u"g:group"_s);
+        QCOMPARE(lastCommand().value(u"cmd").toString(), u"group_call_peek"_s);
+        // Full, or the peek failed: the chat as well, quietly.
+        call->callBack(u"g:group"_s, false);
+        peekAnswer(true, QJsonObject{{u"call_id"_s, u"5"_s}, {u"count"_s, 8}, {u"full"_s, true}});
+        call->callBack(u"g:group"_s, false);
+        peekAnswer(false, QJsonValue());
+        QCOMPARE(opened.size(), 3);
+        QCOMPARE(failed.size(), 0);
+
+        // A call runs: joined, without ringing.
+        call->callBack(u"g:group"_s, true);
+        peekAnswer(true, QJsonObject{{u"call_id"_s, u"5"_s}, {u"count"_s, 2}, {u"full"_s, false}});
+        QCOMPARE(opened.size(), 3);
+        QCOMPARE(lastCommand().value(u"cmd").toString(), u"call_start"_s);
+        QCOMPARE(lastCommand().value(u"thread").toString(), u"g:group"_s);
+        QVERIFY(lastCommand().value(u"video").toBool());
+        QCOMPARE(lastCommand().value(u"ring").toBool(true), false);
+    }
+
     // Frames of the other side come from a thread of the call library and are drawn in the Qt thread.
     void remoteFrames()
     {

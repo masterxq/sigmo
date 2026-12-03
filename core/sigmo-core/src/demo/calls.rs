@@ -215,7 +215,7 @@ mod imp {
                 if let Err(e) = engine.set_video(video) {
                     debug!(error = %e, "demo call partner");
                 }
-                if let Err(e) = engine.proceed(call_id, Vec::new(), false) {
+                if let Err(e) = engine.proceed(call_id, Vec::new(), false, false) {
                     warn!(call_id, error = %e, "demo call partner cannot proceed");
                 }
             }

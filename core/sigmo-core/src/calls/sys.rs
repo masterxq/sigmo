@@ -372,14 +372,14 @@ impl Engine for SysEngine {
         self.0.start(peer, media(video), local_device).map_err(error)
     }
 
-    fn proceed(&self, call_id: u64, ice: Vec<IceServer>, low_data: bool) -> Result<()> {
+    fn proceed(&self, call_id: u64, ice: Vec<IceServer>, low_data: bool, relay_only: bool) -> Result<()> {
         let servers: Vec<sys::IceServer> = ice
             .into_iter()
             .map(|s| sys::IceServer { username: s.username, password: s.password, hostname: s.hostname, urls: s.urls })
             .collect();
         self.0.set_ice_servers(&servers).map_err(error)?;
         let mode = if low_data { sys::DataMode::Low } else { sys::DataMode::Normal };
-        self.0.proceed(call_id, false, mode, None).map_err(error)
+        self.0.proceed(call_id, relay_only, mode, None).map_err(error)
     }
 
     fn accept(&self, call_id: u64) -> Result<()> {

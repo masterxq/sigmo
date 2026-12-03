@@ -167,9 +167,20 @@ FormCard.FormCardPage {
             enabled: notifySwitch.checked
             text: i18nc("@option:check", "Reply from notifications")
         }
+        FormCard.FormDelegateSeparator { visible: callsWhenMuted.visible }
+        // The account's setting in the storage service, shared with the other devices.
+        FormCard.FormSwitchDelegate {
+            id: callsWhenMuted
+            objectName: "callsWhenMutedSwitch"
+            visible: Sigmo.call.available
+            text: i18nc("@option:check", "Calls in muted chats")
+            description: i18n("Calls ring even in chats you muted.")
+            checked: !!Sigmo.options.calls_when_muted
+            onToggled: Sigmo.setOptions({ calls_when_muted: checked })
+        }
     }
 
-    // ---- privacy (account options of the core; synced with the other devices)
+    // ---- privacy (account options of the core; synced with the other devices, call relay excepted)
     FormCard.FormHeader {
         title: i18nc("@title:group", "Privacy")
     }
@@ -193,6 +204,17 @@ FormCard.FormCardPage {
             description: i18n("Load previews for links you send.")
             checked: Sigmo.options.link_previews !== undefined ? Sigmo.options.link_previews : false
             onToggled: Sigmo.setOptions({ link_previews: checked })
+        }
+        FormCard.FormDelegateSeparator { visible: callsRelay.visible }
+        // Only on this device, like in Signal.
+        FormCard.FormSwitchDelegate {
+            id: callsRelay
+            objectName: "callsRelaySwitch"
+            visible: Sigmo.call.available
+            text: i18nc("@option:check", "Always relay calls")
+            description: i18n("Calls go through a Signal server, so that the other side does not see your IP address. The call quality may be lower.")
+            checked: !!Sigmo.options.calls_relay
+            onToggled: Sigmo.setOptions({ calls_relay: checked })
         }
     }
 

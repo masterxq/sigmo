@@ -45,7 +45,7 @@ impl Engine for Recorder {
     fn start(&self, _peer: &str, _video: bool, _local_device: u32) -> anyhow::Result<u64> {
         Ok(1)
     }
-    fn proceed(&self, _call_id: u64, _ice: Vec<IceServer>, _low_data: bool) -> anyhow::Result<()> {
+    fn proceed(&self, _call_id: u64, _ice: Vec<IceServer>, _low_data: bool, _relay_only: bool) -> anyhow::Result<()> {
         Ok(())
     }
     fn accept(&self, _call_id: u64) -> anyhow::Result<()> {

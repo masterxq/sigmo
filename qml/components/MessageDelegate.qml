@@ -167,44 +167,8 @@ Item {
 
     // "Missed video call", "Outgoing call · 3:24", "Mia started a group call", ...
     function callText(c) {
-        const incoming = c.direction === "incoming";
-        if (c.group)
-            return groupCallText(c, incoming);
-        let text;
-        switch (c.outcome) {
-        case "accepted":
-            text = incoming ? (c.video ? i18n("Incoming video call") : i18n("Incoming call"))
-                            : (c.video ? i18n("Outgoing video call") : i18n("Outgoing call"));
-            return c.duration_ms > 0 ? i18nc("kind of call · duration", "%1 · %2", text, Style.formatDuration(c.duration_ms)) : text;
-        case "missed":
-            if (incoming)
-                return c.video ? i18n("Missed video call") : i18n("Missed call");
-            return c.video ? i18n("Unanswered video call") : i18n("Unanswered call");
-        case "declined":
-            if (incoming)
-                return c.video ? i18n("Declined video call") : i18n("Declined call");
-            return c.video ? i18n("Video call declined") : i18n("Call declined");
-        case "busy":
-            return incoming ? i18n("Missed call while you were in another call") : i18n("Line busy");
-        case "failed":
-            return c.video ? i18n("Video call failed") : i18n("Call failed");
-        }
-        return c.video ? i18n("Unanswered video call") : i18n("Unanswered call");
-    }
-    function groupCallText(c, incoming) {
-        switch (c.outcome) {
-        case "missed":
-            return i18n("Missed group call");
-        case "declined":
-            return i18n("Declined group call");
-        case "accepted": {
-            const text = incoming ? i18n("Group call") : i18n("You started a group call");
-            return c.duration_ms > 0 ? i18nc("kind of call · duration", "%1 · %2", text, Style.formatDuration(c.duration_ms)) : text;
-        }
-        }
-        if (!c.creator)
-            return i18n("Group call");
-        return c.creator === Sigmo.aci ? i18n("You started a group call") : i18n("%1 started a group call", Sigmo.contactName(c.creator));
+        const text = Style.callText(c);
+        return c.outcome === "accepted" && c.duration_ms > 0 ? i18nc("kind of call · duration", "%1 · %2", text, Style.formatDuration(c.duration_ms)) : text;
     }
 
     function flash() {

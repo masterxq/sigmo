@@ -132,7 +132,7 @@ fn local_data(core: &Core) -> Result<(Vec<Contact>, Vec<Group>, Account)> {
             Ok(Group {
                 thread: r.get(0)?,
                 master_key: r.get(1)?,
-                state: ChatState { muted_until: r.get(2)?, archived: r.get(3)?, blocked: r.get(4)? },
+                state: ChatState { muted_until: r.get(2)?, archived: r.get(3)?, blocked: r.get(4)?, ..Default::default() },
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

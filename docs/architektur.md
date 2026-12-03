@@ -229,7 +229,8 @@ Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; 
 
 - Bibliothek: `libsigmo_calls.so` (Crate `core/sigmo-calls`, privat unter `/usr/lib/<triplet>/sigmo/`) enthält
   RingRTC und Signals WebRTC, aus den Quellen mit Debian-Werkzeugen gebaut (`core/webrtc/`, CMake-Option
-  `SIGMO_CALLS`), gegen OpenSSL, libvpx, libyuv, libsrtp2, abseil und libpulse des Systems; exportiert nur
+  `SIGMO_CALLS`), gegen OpenSSL, libvpx, libyuv, libsrtp2, abseil und libpulse des Systems (WebRTC ohne sein
+  eigenes Audiogeräte-Modul für ALSA/PulseAudio: RingRTC bringt seins über cubeb mit); exportiert nur
   `sigmo_calls_*`. Getrennt, weil der Kern über libsignal BoringSSL mit denselben Symbolnamen enthält wie OpenSSL
   (`--exclude-libs` am Kern, die Bibliothek bindet an libssl.so.3). Der Kern lädt sie per dlopen
   (`sigmo-calls-sys`), C++ linkt sie für die Videofunktionen. Ohne sie meldet die Abfrage `calls_available` false
@@ -255,9 +256,19 @@ Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; 
   `phone-incoming-call` in Schleife, Kategorie `call.incoming`, kritisch, "Annehmen"/"Ablehnen", `resident`), auch
   bei ausgeschalteten Nachrichten-Benachrichtigungen, wie Signals eigene Anruf-Kategorie. Ein unbeantworteter Anruf
   wird zur Benachrichtigung `callMissed` mit "Zurückrufen", die wie eine Nachricht behandelt wird (nicht bei
-  ausgeschalteten Benachrichtigungen oder offenem Chat). Stummgeschaltete Chats: wie Signal Android und Desktop
-  klingelt ein Anruf dort nur, wenn `notifyForCallsIfMuted` (Chat, sonst Konto, Storage Service) es erlaubt; der
-  Kern kündigt ihn sonst gar nicht an und trägt ihn als verpasst ein.
+  ausgeschalteten Benachrichtigungen oder offenem Chat). "Zurückrufen" (`CallSession::callBack`, auch in der
+  Anrufliste und "Beitreten" der Benachrichtigung `groupCall`) ruft eine Person wieder an; in einer Gruppe tritt es
+  nur einem laufenden Anruf bei (frischer Peek, `call_start` mit `ring:false`), läuft keiner (oder ist er voll),
+  öffnet es den Gruppenchat: kein neuer Anruf, der bei allen klingelt (Nutzerentscheid 03.12.2026). Neue
+  Gruppenanrufe beginnt man im Chat. Stummgeschaltete Chats: wie Signal Android und Desktop klingelt ein Anruf dort
+  nur, wenn `notifyForCallsIfMuted` (Chat, sonst Konto, Storage Service) es erlaubt; der Kern kündigt ihn sonst gar
+  nicht an und trägt ihn als verpasst ein. Den Kontowert stellt Sigmo unter Einstellungen > Benachrichtigungen
+  ("Anrufe in stummgeschalteten Chats", Option `calls_when_muted`) und schreibt ihn wie den Chatzustand in den
+  Kontoeintrag des Storage Service (`storage_pending`, Feld `calls_when_muted`).
+- Datenschutz: "Anrufe immer weiterleiten" (Einstellungen > Datenschutz, Option `calls_relay`, nur dieses Gerät wie
+  bei Signal) gibt RingRTC `hide_ip`: WebRTC sammelt nur Relay-Kandidaten (`PeerConnection` mit `kRelay`), die
+  Medien laufen über Signals TURN-Server, die Gegenseite sieht die IP-Adresse nicht. Gruppenanrufe gehen ohnehin
+  über den SFU.
 - Gruppenanrufe: Der Kern holt das Gruppen-Token (`/v1/groups/token`) und führt die HTTP-Anfragen der SFU über den
   HTTP-Stack von libsignal-service aus (Signals eigene CA für sfu.voip.signal.org ist dort hinterlegt; ein Stack für
   alle Signal-Server, die Bibliothek braucht kein eigenes TLS). Peek beim Öffnen eines Gruppenchats und auf
@@ -267,7 +278,8 @@ Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; 
   Gerät, Zeilen bleiben stabil, damit Kacheln ihre Videoausgabe behalten), `CallTile` im Raster der Anrufseite,
   `GroupCallBar` mit "Beitreten" im Gruppenchat; sichtbare Kachelgrößen gehen als `call_video_request` an die SFU.
 - Anrufseite (`qml/pages/CallPage.qml`) über dem ganzen Fenster, nach Zurück die Leiste `CallBar` über der
-  Chatliste, Knöpfe in der Chat-Kopfleiste, `CallLogPage` aus dem Menü.
+  Chatliste, Knöpfe in der Chat-Kopfleiste, `CallLogPage` aus dem Menü. Chatzeile und Anrufliste benennen einen
+  Anruf mit demselben Text (`Style.callText`).
 - Ton: WebRTC macht Echo-, Rauschunterdrückung und Pegel; die Ströme gehen über die PulseAudio-Schnittstelle
   (PipeWire) an die Standardgeräte und tragen `media.role` = `phone` (PipeWire: `Communication`). Nutzerentscheid
   (03.12.2026): Hörmuschel/Lautsprecher/Headset, Annäherungssensor, Klingeln über dem Sperrbildschirm und leisere
@@ -277,6 +289,10 @@ Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; 
   Kamera); im Demo-Modus nimmt auch die Hauptengine einen Ton statt der Audiogeräte (`SIGMO_CALLS_AUDIO`).
   Ein Demo-SFU spielt RingRTCs Gruppen-Client nach (Teilnehmer, Sprecherwechsel, Klingeln, Testbilder je Teilnehmer;
   kein Ton). `SIGMO_CALLS_CAMERA=pattern` sendet das Testbild der Bibliothek statt der Kamera.
+- Echte Ende-zu-Ende-Tests mit zwei Signal-Konten: `tests/e2e/` (zwei GUIs offscreen, eigener Testbus je App,
+  private PulseAudio mit Sinusquellen und Null-Senken, Treiber-Plugin `sigmotest`; 1:1 Ton/Video, abgelehnt,
+  verpasst, Relay, Gruppenanruf mit Teilnehmerbild, "Zurückrufen" in Gruppen). Nicht in CI und ctest, Konten und
+  Datenordner gibt man beim Aufruf an (`tests/e2e/README.md`).
 - Paket: Laufzeit braucht `gstreamer1.0-pipewire` und `gstreamer1.0-plugins-base` (Kamera), empfohlen
   `xdg-desktop-portal` (Kamera-Portal) und `gstreamer1.0-plugins-good` (MJPEG-Kameras); Build-Depends für WebRTC
   siehe `debian/control`, die WebRTC-Quellen liegen im Quellpaket.

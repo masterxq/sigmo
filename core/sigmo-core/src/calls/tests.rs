@@ -38,8 +38,8 @@ impl Engine for Recorder {
         self.log(format!("start {peer} video={video} device={local_device} -> {call_id}"));
         Ok(call_id)
     }
-    fn proceed(&self, call_id: u64, ice: Vec<IceServer>, low_data: bool) -> anyhow::Result<()> {
-        self.log(format!("proceed {call_id} servers={} low_data={low_data}", ice.len()));
+    fn proceed(&self, call_id: u64, ice: Vec<IceServer>, low_data: bool, relay_only: bool) -> anyhow::Result<()> {
+        self.log(format!("proceed {call_id} servers={} low_data={low_data} relay_only={relay_only}", ice.len()));
         Ok(())
     }
     fn accept(&self, call_id: u64) -> anyhow::Result<()> {
@@ -208,7 +208,7 @@ fn incoming_call_rings_is_accepted_and_ends_with_one_history_entry() {
         // RingRTC starts the call; the interface learns about it only once it rings.
         c.event(Event::Start { peer: bob.clone(), call_id: 77, outgoing: false, video: true });
         c.settle().await;
-        assert_eq!(c.engine.take(), vec!["mic true".to_owned(), "video false".to_owned(), "proceed 77 servers=0 low_data=false".to_owned()]);
+        assert_eq!(c.engine.take(), vec!["mic true".to_owned(), "video false".to_owned(), "proceed 77 servers=0 low_data=false relay_only=false".to_owned()]);
         assert!(c.states().is_empty());
         assert_eq!(c.active(), Value::Null);
         c.event(Event::State { call_id: 77, state: State::Ringing });
@@ -576,6 +576,17 @@ fn muted_chats_ring_only_when_calls_may_break_through() {
         put("account", crate::storage::records::ACCOUNT, crate::ids::SELF_THREAD, account.encode());
         c.receive(c.f.bob, now + 20, offer(13, false)).await;
         assert_eq!(c.engine.take().len(), 1, "the account setting lets it ring");
+        assert_eq!(crate::options::current(&c.f.core).calls_when_muted, true);
+
+        // Switched off here: the local value counts until it is written to the account record.
+        let o = crate::options::set_options(&c.f.core, &json!({"calls_when_muted": false})).await.unwrap();
+        assert_eq!(o["calls_when_muted"], false);
+        assert!(crate::storage::is_pending(&c.f.core.db.borrow(), crate::ids::SELF_THREAD, crate::storage::Field::CallsWhenMuted));
+        c.receive(c.f.bob, now + 22, offer(15, false)).await;
+        assert!(c.engine.take().is_empty(), "the local setting wins over the record");
+        crate::options::set_options(&c.f.core, &json!({"calls_when_muted": true})).await.unwrap();
+        c.receive(c.f.bob, now + 24, offer(16, false)).await;
+        assert_eq!(c.engine.take().len(), 1, "switched on again");
 
         // The chat says no (ContactRecord.notifyForCallsIfMuted = DISABLED), which wins over the account.
         let mut inner = crate::storage::wire::Message::default();
@@ -585,5 +596,22 @@ fn muted_chats_ring_only_when_calls_may_break_through() {
         put("bob", crate::storage::records::CONTACT, &thread, contact.encode());
         c.receive(c.f.bob, now + 30, offer(14, false)).await;
         assert!(c.engine.take().is_empty(), "the chat's setting wins");
+    });
+}
+
+#[test]
+fn calls_go_only_through_the_relay_when_asked() {
+    run(async {
+        let c = Calls::new().await;
+        c.bob_is_known();
+        let bob = c.bob();
+        let o = crate::options::set_options(&c.f.core, &json!({"calls_relay": true})).await.unwrap();
+        assert_eq!(o["calls_relay"], true);
+        c.receive(c.f.bob, crate::timeline::now_ms() as u64, offer(21, false)).await;
+        c.engine.take();
+        c.event(Event::Start { peer: bob, call_id: 21, outgoing: false, video: false });
+        c.settle().await;
+        let log = c.engine.take();
+        assert!(log.contains(&"proceed 21 servers=0 low_data=false relay_only=true".to_owned()), "{log:?}");
     });
 }

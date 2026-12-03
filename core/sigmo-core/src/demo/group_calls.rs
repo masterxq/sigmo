@@ -291,8 +291,8 @@ impl Engine for DemoEngine {
     fn start(&self, peer: &str, video: bool, local_device: u32) -> Result<u64> {
         self.inner.start(peer, video, local_device)
     }
-    fn proceed(&self, call_id: u64, ice: Vec<IceServer>, low_data: bool) -> Result<()> {
-        self.inner.proceed(call_id, ice, low_data)
+    fn proceed(&self, call_id: u64, ice: Vec<IceServer>, low_data: bool, relay_only: bool) -> Result<()> {
+        self.inner.proceed(call_id, ice, low_data, relay_only)
     }
     fn accept(&self, call_id: u64) -> Result<()> {
         self.inner.accept(call_id)

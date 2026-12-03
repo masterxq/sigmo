@@ -356,7 +356,8 @@ fn privacy_options() {
         let f = Fixture::new().await;
         assert_eq!(
             f.query(json!({"q": "options"})),
-            json!({"read_receipts": true, "typing_indicators": true, "link_previews": false, "auto_download_max_bytes": 2097152})
+            json!({"read_receipts": true, "typing_indicators": true, "link_previews": false, "auto_download_max_bytes": 2097152,
+                   "calls_relay": false, "calls_when_muted": false})
         );
         crate::options::apply(&f.core);
         assert!(!presage::model::previews::link_previews_enabled());
@@ -367,7 +368,8 @@ fn privacy_options() {
             .unwrap();
         assert_eq!(
             o,
-            json!({"read_receipts": false, "typing_indicators": false, "link_previews": false, "auto_download_max_bytes": 2097152})
+            json!({"read_receipts": false, "typing_indicators": false, "link_previews": false, "auto_download_max_bytes": 2097152,
+                   "calls_relay": false, "calls_when_muted": false})
         );
         let o = crate::options::set_options(&f.core, &json!({"auto_download_max_bytes": 0})).await.unwrap();
         assert_eq!(o["auto_download_max_bytes"], 0);
@@ -413,7 +415,8 @@ fn privacy_options() {
         crate::receive::ingest(&f.core, &f.content(f.me, ts + 4, sync.into())).await.unwrap();
         assert_eq!(
             f.query(json!({"q": "options"})),
-            json!({"read_receipts": true, "typing_indicators": false, "link_previews": true, "auto_download_max_bytes": 0})
+            json!({"read_receipts": true, "typing_indicators": false, "link_previews": true, "auto_download_max_bytes": 0,
+                   "calls_relay": false, "calls_when_muted": false})
         );
         assert!(presage::model::previews::link_previews_enabled());
         crate::options::set_options(&f.core, &json!({"link_previews": false})).await.unwrap();

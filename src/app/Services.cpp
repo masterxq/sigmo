@@ -176,7 +176,7 @@ void Services::attachApi(SigmoApi *api)
     connect(m_notifier, &Notifier::callBackRequested, this, [this, call](const QString &thread, bool video, const QString &token) {
         useToken(token);
         m_app->showWindow();
-        call->start(thread, video);
+        call->callBack(thread, video);
     });
     publishSyncStatus();
 }

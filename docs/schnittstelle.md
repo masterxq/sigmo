@@ -116,7 +116,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `block` | `aci` oder `group`, `blocked` | `thread_updated`, `contacts_changed`; `data {blocked, synced}` (`synced`: Blocklisten-Sync an die eigenen Geräte liegt in der Warteschlange); außerdem in den Storage Service |
 | `verify_identity` | `aci`, `verified` | `data {safety_number, verified}` |
 | `submit_captcha` | `captcha` (Token aus `signalcaptcha://…`, Präfix wird entfernt), `token` (aus `captcha_required`, optional = der offene) | löst die Server-Prüfung, danach sendet die Warteschlange weiter; Fehler `no_challenge`, `captcha rejected: …` |
-| `set_options` | `read_receipts`, `typing_indicators`, `link_previews` (je bool), `auto_download_max_bytes` (Zahl, 0 = aus), je optional, fehlt = unverändert | `data` wie Abfrage `options`; bei Änderung Ereignis `options`; auf dem Hauptgerät Sync der Schalter an gekoppelte Geräte |
+| `set_options` | `read_receipts`, `typing_indicators`, `link_previews`, `calls_relay`, `calls_when_muted` (je bool), `auto_download_max_bytes` (Zahl, 0 = aus), je optional, fehlt = unverändert | `data` wie Abfrage `options`; bei Änderung Ereignis `options`; auf dem Hauptgerät Sync der ersten drei Schalter an gekoppelte Geräte, `calls_when_muted` über den Storage Service |
 | `request_sync` | `what` `contacts`/`blocked`/`config`/`groups` | fordert beim Hauptgerät erneut an (`contacts` liest zusätzlich den Storage Service) bzw. gleicht den Storage Service ab (`groups`); Ereignisse `sync`; nur auf gekoppelten Geräten (sonst `not_supported`). Ist Sigmo selbst das Hauptgerät, beantwortet es solche Anfragen seiner gekoppelten Geräte: Kontakte (Nummer, Adressbuchname, Timer), Blockliste, Einstellungen; die Schlüssel beantwortet presage |
 | `call_start` | `thread` (Einzel- oder Gruppenchat), `video` (bool), `ring` (bool, nur Gruppen, optional) | Anruf beginnen bzw. einem Gruppenanruf beitreten (siehe Anrufe, Gruppenanrufe): `data {call_id}`, danach `call_state`; Fehler `busy` (es läuft schon ein Anruf), `blocked`, `not_member` (Gruppe verlassen), `full` (Gruppenanruf voll), `not_supported` (`n:self`, Chat per Nummer), `calls_unavailable` |
 | `call_accept` | `call_id`, `video` (bool, eigene Kamera an) | eingehenden Anruf annehmen (Gruppe: beitreten); `data {call_id}`; Fehler `not_found` (Anruf schon vorbei) |
@@ -227,7 +227,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `identity_changed` | `aci` - der Sicherheitsschlüssel hat sich geändert; im Chat `c:<aci>` steht zusätzlich die Systemnachricht `identity_changed` |
 | `call_state` | siehe Anrufe |
 | `error` | `scope` (`account`, `send`), `message` - `send` nur für endgültig gescheiterte Aktionen des Nutzers (Nachricht, Reaktion, Bearbeiten, Löschen, Timer), nicht für Quittungen und Sync-Nachrichten |
-| `options` | `read_receipts`, `typing_indicators`, `link_previews`, `auto_download_max_bytes` - nach `set_options` oder Sync vom Hauptgerät |
+| `options` | `read_receipts`, `typing_indicators`, `link_previews`, `auto_download_max_bytes`, `calls_relay`, `calls_when_muted` - nach `set_options`, Sync vom Hauptgerät oder einem gelesenen Kontoeintrag des Storage Service |
 | `captcha_required` | `scope` (`send`), `token`, `options` (z. B. `["captcha","pushChallenge"]`) - der Server nimmt erst nach einer Prüfung wieder Nachrichten an (siehe unten) |
 | `scheduled` | `thread` (dessen geplante Nachrichten sich änderten; leer beim Start), `next` (Zeit der frühesten geplanten Nachricht aller Chats, 0 = keine) - kommt beim Start, nach jeder Änderung und wenn eine fällig wurde (siehe Geplante Nachrichten) |
 
@@ -384,8 +384,17 @@ einem anderen Gerät entstand, sie kommt mit denselben Ereignissen in der Oberfl
 
 Gespeichert in `sigmo.db` (bleiben nach `logout`), Vorgaben `read_receipts:true`, `typing_indicators:true`,
 `link_previews:false`, `auto_download_max_bytes:2097152` (Bilder, Sticker und Sprachnachrichten bis zu dieser Größe
-werden beim Empfang geladen; 0 = nie; bei `network {metered:true}` nur Sprachnachrichten). Wie bei Signal
-gegenseitig:
+werden beim Empfang geladen; 0 = nie; bei `network {metered:true}` nur Sprachnachrichten), `calls_relay:false`,
+`calls_when_muted:false`. Anrufe (wie Signal):
+- `calls_relay` ("Anrufe immer weiterleiten"): 1:1-Anrufe laufen nur über die TURN-Server von Signal (RingRTCs
+  `hide_ip`, WebRTC sammelt nur Relay-Kandidaten), die Gegenseite sieht die IP-Adresse dieses Geräts nicht. Nur auf
+  diesem Gerät, wie bei Signal Android und Desktop. Gruppenanrufe laufen ohnehin über den SFU. Im Demo-Modus
+  wirkungslos (dort gibt es keine Relays).
+- `calls_when_muted`: Anrufe klingeln auch in stummgeschalteten Chats (`notifyForCallsIfMuted` des Kontoeintrags im
+  Storage Service, siehe "Anrufe"). Änderungen hier werden in den Kontoeintrag geschrieben, Änderungen anderer
+  Geräte von dort übernommen (Ereignis `options`); bis zum Schreiben gilt der Wert von hier.
+
+Wie bei Signal gegenseitig:
 - `read_receipts:false`: `mark_read` schickt keine Lesebestätigungen an Absender (der Gelesen-Sync an eigene Geräte
   geht weiter); eingehende Lese-/Angesehen-Bestätigungen werden ignoriert (Status bleibt höchstens `delivered`).
   Zustellbestätigungen gehen immer.
@@ -465,7 +474,8 @@ Regeln:
   als verpasst (`need_permission` an die Gegenseite, wie Android). Ein weiterer Anruf während eines laufenden bekommt
   `busy` und erscheint als verpasst.
 - In einem stummgeschalteten Chat klingelt ein Anruf nur, wenn Anrufe die Stummschaltung durchbrechen dürfen (wie
-  Signal: `notifyForCallsIfMuted` des Chat-Eintrags im Storage Service, sonst der des Kontoeintrags, sonst nein).
+  Signal: `notifyForCallsIfMuted` des Chat-Eintrags im Storage Service, sonst der des Kontoeintrags, also die Option
+  `calls_when_muted`, sonst nein).
   Sonst wird er nicht angekündigt, erscheint als verpasst, und die Gegenseite erfährt nichts.
 - Ist Sigmo ein Zweitgerät, klingelt es zusammen mit den anderen Geräten. Wird anderswo angenommen oder abgelehnt,
   endet es hier mit `accepted_elsewhere` bzw. `declined_elsewhere`.
@@ -477,6 +487,8 @@ Regeln:
   `phone` (PulseAudio-Name, PipeWire führt die Rolle als `Communication`); Hörmuschel/Lautsprecher, Annäherungssensor und Klingeln über dem Sperrbildschirm regelt die
   Plattform. Videobilder laufen nicht über diese Schnittstelle, sondern direkt zwischen der C++-Seite und
   `libsigmo_calls.so` (`core/sigmo-calls/include/sigmo_calls.h`).
+- Mit der Option `calls_relay` gehen die Medien eines 1:1-Anrufs nur über TURN (`relayed` ist dann auf diesem
+  Gerät `true`); ohne erreichbaren TURN-Server kommt der Anruf nicht zustande.
 - Ohne Anrufunterstützung im Bau oder ohne ladbare Bibliothek liefern alle `call_*`-Befehle `calls_unavailable`; die
   Abfrage `calls_available` sagt es vorab.
 - Tests ohne Audiogeräte: Umgebung `SIGMO_CALLS_AUDIO=tone` ersetzt Mikrofon und Lautsprecher durch einen Ton bzw.

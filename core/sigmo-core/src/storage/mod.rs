@@ -61,6 +61,8 @@ const KV_MANIFEST: &str = "storage.manifest";
 const KV_VERSION: &str = "storage.version";
 const KV_KEY: &str = "storage.key";
 const KV_CHECKED: &str = "storage.checked";
+/// The account's `notifyForCallsIfMuted` as changed here, until written (see `account_calls_when_muted`).
+const KV_CALLS_WHEN_MUTED: &str = "opt.calls_when_muted";
 
 fn b64() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
@@ -360,6 +362,10 @@ async fn apply(core: &Rc<Core>, parsed: Vec<(i32, records::Parsed)>, first: bool
     if let Some(keep) = parsed.iter().find_map(|(_, p)| p.keep_muted_archived) {
         let _ = core.db.borrow().kv_set(crate::timeline::KV_KEEP_MUTED_ARCHIVED, if keep { "1" } else { "0" });
     }
+    // The account record carries the option `calls_when_muted`.
+    if parsed.iter().any(|(kind, _)| *kind == records::ACCOUNT) {
+        core.emit.emit("options", crate::options::current(core).to_json());
+    }
     let mut changed = 0usize;
     for (kind, p) in &parsed {
         let Some(thread) = &p.thread else { continue };
@@ -623,12 +629,14 @@ fn rows_of(conn: &Connection, thread: &str) -> Result<Vec<Row>> {
     )?;
     let rows = stmt
         .query_map([thread], |r| {
+            let (kind, record): (i32, Vec<u8>) = (r.get(1)?, r.get(2)?);
+            let calls_when_muted = records::notify_for_calls_if_muted(kind, &record) == Some(true);
             Ok(Row {
                 raw_id: r.get(0)?,
-                kind: r.get(1)?,
+                kind,
                 thread: Some(thread.to_owned()),
-                record: r.get(2)?,
-                state: ChatState { muted_until: r.get(3)?, archived: r.get(4)?, blocked: r.get(5)? },
+                record,
+                state: ChatState { muted_until: r.get(3)?, archived: r.get(4)?, blocked: r.get(5)?, calls_when_muted },
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -718,8 +726,11 @@ pub(crate) fn mark_pending(db: &Timeline, thread: &str, fields: &[Field]) -> Res
 
 /// Whether a local change of `field` of `thread` is not written yet.
 pub(crate) fn is_pending(db: &Timeline, thread: &str, field: Field) -> bool {
-    db.conn()
-        .query_row("SELECT 1 FROM storage_pending WHERE thread = ?1 AND field = ?2", params![thread, field.name()], |_| Ok(()))
+    pending_field(db.conn(), thread, field)
+}
+
+fn pending_field(conn: &Connection, thread: &str, field: Field) -> bool {
+    conn.query_row("SELECT 1 FROM storage_pending WHERE thread = ?1 AND field = ?2", params![thread, field.name()], |_| Ok(()))
         .optional()
         .ok()
         .flatten()
@@ -751,8 +762,36 @@ pub(crate) fn calls_ring_when_muted(db: &Timeline, thread: &str) -> bool {
     let kind = if thread.starts_with("g:") { records::GROUP_V2 } else { records::CONTACT };
     record(thread, kind)
         .and_then(|r| records::notify_for_calls_if_muted(kind, &r))
-        .or_else(|| record(crate::ids::SELF_THREAD, records::ACCOUNT).and_then(|r| records::notify_for_calls_if_muted(records::ACCOUNT, &r)))
-        .unwrap_or(false)
+        .unwrap_or_else(|| account_calls_when_muted(db.conn()))
+}
+
+/// The account's setting whether calls ring in muted chats (`notifyForCallsIfMuted` of the account record; changed
+/// here and not written yet: the local value, kept in `kv` as option `calls_when_muted`).
+pub(crate) fn account_calls_when_muted(conn: &Connection) -> bool {
+    if pending_field(conn, crate::ids::SELF_THREAD, Field::CallsWhenMuted) {
+        return crate::timeline::kv_get(conn, KV_CALLS_WHEN_MUTED).ok().flatten().as_deref() == Some("1");
+    }
+    conn.query_row(
+        "SELECT record FROM storage_records WHERE thread = ?1 AND kind = ?2",
+        params![crate::ids::SELF_THREAD, records::ACCOUNT],
+        |r| r.get::<_, Vec<u8>>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|r| records::notify_for_calls_if_muted(records::ACCOUNT, &r))
+    .unwrap_or(false)
+}
+
+/// Changes the account's setting whether calls ring in muted chats; the next write takes it to the account record.
+pub(crate) fn set_account_calls_when_muted(core: &Rc<Core>, on: bool) -> Result<()> {
+    {
+        let db = core.db.borrow();
+        db.kv_set(KV_CALLS_WHEN_MUTED, if on { "1" } else { "0" })?;
+        mark_pending(&db, crate::ids::SELF_THREAD, &[Field::CallsWhenMuted])?;
+    }
+    schedule_write(core);
+    Ok(())
 }
 
 /// The chat state of `thread` as stored here (a chat without thread row is neither muted nor archived).
@@ -768,7 +807,8 @@ pub(crate) fn local_state(db: &Timeline, thread: &str) -> Result<ChatState> {
         Some(aci) => db.contact_blocked(aci)?,
         None => thread_blocked,
     };
-    Ok(ChatState { muted_until, archived, blocked })
+    let calls_when_muted = thread == crate::ids::SELF_THREAD && account_calls_when_muted(db.conn());
+    Ok(ChatState { muted_until, archived, blocked, calls_when_muted })
 }
 
 #[cfg(test)]

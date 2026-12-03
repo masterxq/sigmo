@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Account options: read receipts, typing indicators, link previews and the size limit of automatic downloads.
-//! Stored in `kv` as `opt.*` (they survive logout). Read receipts and typing indicators are symmetric, like in
-//! other Signal clients: who does not send them does not see those of others either.
+//! Account options: read receipts, typing indicators, link previews, the size limit of automatic downloads, calls
+//! only through a relay, calls in muted chats. Stored in `kv` as `opt.*` (they survive logout). Read receipts and
+//! typing indicators are symmetric, like in other Signal clients: who does not send them does not see those of
+//! others either. Calls in muted chats is the account's setting in the storage service (`crate::storage`).
 
 use std::rc::Rc;
 
@@ -12,8 +13,9 @@ use serde_json::{json, Value};
 
 use crate::core::Core;
 
-/// Switches, their `kv` keys and defaults.
-const OPTIONS: [(&str, bool); 3] = [("read_receipts", true), ("typing_indicators", true), ("link_previews", false)];
+/// Switches, their `kv` keys and defaults. `calls_relay` stays on this device, like in Signal.
+const OPTIONS: [(&str, bool); 4] =
+    [("read_receipts", true), ("typing_indicators", true), ("link_previews", false), ("calls_relay", false)];
 /// Pictures, stickers and voice notes up to this size are downloaded on arrival (0 = never).
 const AUTO_DOWNLOAD_DEFAULT: u64 = 2 * 1024 * 1024;
 
@@ -23,6 +25,10 @@ pub struct Options {
     pub typing_indicators: bool,
     pub link_previews: bool,
     pub auto_download_max_bytes: u64,
+    /// 1:1 calls only through a TURN server, so that the other side does not learn this device's IP address.
+    pub calls_relay: bool,
+    /// Calls ring in muted chats (unless the chat says otherwise).
+    pub calls_when_muted: bool,
 }
 
 impl Options {
@@ -37,6 +43,8 @@ impl Options {
             typing_indicators: get("typing_indicators", OPTIONS[1].1),
             link_previews: get("link_previews", OPTIONS[2].1),
             auto_download_max_bytes,
+            calls_relay: get("calls_relay", OPTIONS[3].1),
+            calls_when_muted: crate::storage::account_calls_when_muted(conn),
         }
     }
 
@@ -46,6 +54,8 @@ impl Options {
             "typing_indicators": self.typing_indicators,
             "link_previews": self.link_previews,
             "auto_download_max_bytes": self.auto_download_max_bytes,
+            "calls_relay": self.calls_relay,
+            "calls_when_muted": self.calls_when_muted,
         })
     }
 }
@@ -80,8 +90,9 @@ fn flag(on: bool) -> String {
     (if on { "1" } else { "0" }).to_owned()
 }
 
-/// `set_options {read_receipts?, typing_indicators?, link_previews?, auto_download_max_bytes?}`: missing fields
-/// stay. Answers with all options. On a primary device the switches are synced to the linked devices.
+/// `set_options {read_receipts?, typing_indicators?, link_previews?, auto_download_max_bytes?, calls_relay?,
+/// calls_when_muted?}`: missing fields stay. Answers with all options. On a primary device the first three switches
+/// are synced to the linked devices; `calls_when_muted` goes to the account record of the storage service.
 pub async fn set_options(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let mut changes = Vec::new();
     for (name, _) in OPTIONS {
@@ -98,12 +109,23 @@ pub async fn set_options(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
             None => bail!("auto_download_max_bytes must be a number of bytes"),
         },
     }
-    let changed = store(core, &changes)?;
+    let calls_when_muted = match &cmd["calls_when_muted"] {
+        Value::Null => None,
+        Value::Bool(b) => Some(*b),
+        _ => bail!("calls_when_muted must be a boolean"),
+    };
+    let before = current(core);
+    store(core, &changes)?;
+    if let Some(on) = calls_when_muted.filter(|on| *on != before.calls_when_muted) {
+        crate::storage::set_account_calls_when_muted(core, on)?;
+    }
+    let after = current(core);
+    let synced = |o: &Options| (o.read_receipts, o.typing_indicators, o.link_previews);
     let primary = core.db.borrow().kv_get("primary")?.as_deref() == Some("1");
-    if changed && primary && core.registered() {
+    if synced(&before) != synced(&after) && primary && core.registered() {
         queue_config_sync(core)?;
     }
-    if changed {
+    if before != after {
         core.emit.emit("options", current(core).to_json());
     }
     Ok(current(core).to_json())

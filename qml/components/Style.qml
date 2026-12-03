@@ -2,6 +2,7 @@
 pragma Singleton
 import QtQuick
 import org.kde.kirigami as Kirigami
+import org.sigmo.models
 
 // Shared colors and sizes. Outgoing bubbles use a fixed blue so chats look the same in every color scheme;
 // everything else follows the Kirigami theme (light and dark).
@@ -33,6 +34,44 @@ QtObject {
         const m = Math.floor(s / 60);
         const ss = String(s % 60).padStart(2, "0");
         return m < 60 ? m + ":" + ss : Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0") + ":" + ss;
+    }
+    // What became of a call, the same in the chat and the call log: "Missed video call", "Call declined",
+    // "Mia started a group call", ... c: {direction, outcome, video, group, creator} as in message.call.
+    function callText(c) {
+        const incoming = c.direction === "incoming";
+        if (c.group)
+            return groupCallText(c, incoming);
+        switch (c.outcome) {
+        case "accepted":
+            return incoming ? (c.video ? i18n("Incoming video call") : i18n("Incoming call"))
+                            : (c.video ? i18n("Outgoing video call") : i18n("Outgoing call"));
+        case "missed":
+            if (incoming)
+                return c.video ? i18n("Missed video call") : i18n("Missed call");
+            return c.video ? i18n("Unanswered video call") : i18n("Unanswered call");
+        case "declined":
+            if (incoming)
+                return c.video ? i18n("Declined video call") : i18n("Declined call");
+            return c.video ? i18n("Video call declined") : i18n("Call declined");
+        case "busy":
+            return incoming ? i18n("Missed call while you were in another call") : i18n("Line busy");
+        case "failed":
+            return c.video ? i18n("Video call failed") : i18n("Call failed");
+        }
+        return c.video ? i18n("Unanswered video call") : i18n("Unanswered call");
+    }
+    function groupCallText(c, incoming) {
+        switch (c.outcome) {
+        case "missed":
+            return i18n("Missed group call");
+        case "declined":
+            return i18n("Declined group call");
+        case "accepted":
+            return incoming ? i18n("Group call") : i18n("You started a group call");
+        }
+        if (!c.creator)
+            return i18n("Group call");
+        return c.creator === Sigmo.aci ? i18n("You started a group call") : i18n("%1 started a group call", Sigmo.contactName(c.creator));
     }
     // A coming point in time (ms since epoch): "Today, 18:00", "Tomorrow, 08:00", else date and time.
     function formatDayTime(ms) {

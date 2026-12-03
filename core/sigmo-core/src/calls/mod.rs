@@ -686,8 +686,10 @@ fn started(core: &Rc<Core>, peer: String, call_id: u64, outgoing: bool, video: b
         }
         let e = core.calls.engine.borrow().clone();
         if let Some(e) = e {
-            debug!(call_id, servers = ice.len(), "call proceeds");
-            if let Err(err) = e.proceed(call_id, ice, core.metered.get()) {
+            // Signal's "always relay calls"; the demo has no relays, both ends are in this process.
+            let relay_only = crate::options::current(&core).calls_relay && core.demo.is_none();
+            debug!(call_id, servers = ice.len(), relay_only, "call proceeds");
+            if let Err(err) = e.proceed(call_id, ice, core.metered.get(), relay_only) {
                 warn!(call_id, error = %err, "call cannot proceed");
             }
         }

@@ -159,7 +159,7 @@ fn local_changes_are_written_and_keep_unknown_fields() {
 
         sync_now(&d.core).await;
         assert_eq!(d.pending_count(), 0);
-        assert_eq!(d.server_state(&hike), ChatState { muted_until: -1, archived: false, blocked: false });
+        assert_eq!(d.server_state(&hike), ChatState { muted_until: -1, archived: false, blocked: false, ..Default::default() });
         assert!(d.server_state(&mia).archived);
         assert!(d.server_state("n:self").archived);
         assert_eq!(records::parse(&d.record(&hike).2).unwrap().state.muted_until, -1);
@@ -237,7 +237,7 @@ fn concurrent_changes_of_phone_and_sigmo_both_stay() {
         // The phone's mute arrived, our archiving (newer here, not written yet) won over its unarchiving.
         assert_eq!(d.thread("Wandergruppe Harz")["muted_until"], -1);
         assert_eq!(d.thread("Wandergruppe Harz")["archived"], true);
-        assert_eq!(d.server_state(&hike), ChatState { muted_until: -1, archived: true, blocked: false });
+        assert_eq!(d.server_state(&hike), ChatState { muted_until: -1, archived: true, blocked: false, ..Default::default() });
         // The phone's version, then ours.
         assert_eq!(d.server().storage_records().unwrap().0.version, version + 2);
         assert_eq!(d.pending_count(), 0);

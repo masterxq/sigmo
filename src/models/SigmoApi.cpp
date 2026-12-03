@@ -661,7 +661,7 @@ void SigmoApi::fetchNow()
 qint64 SigmoApi::setOptions(const QVariantMap &changes)
 {
     QJsonObject f;
-    for (const char *key : {"read_receipts", "typing_indicators", "link_previews"}) {
+    for (const char *key : {"read_receipts", "typing_indicators", "link_previews", "calls_relay", "calls_when_muted"}) {
         const QString k = QString::fromLatin1(key);
         if (changes.contains(k))
             f.insert(k, changes.value(k).toBool());

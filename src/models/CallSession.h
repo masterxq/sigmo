@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
@@ -116,6 +117,9 @@ public:
     // Commands; each returns the command id (see SigmoApi), -1 when there is nothing to act on.
     // Calls the person of a one-to-one chat; in a group joins its call or starts one (ringing as the core decides).
     Q_INVOKABLE qint64 start(const QString &thread, bool video);
+    // "Call back" on a call that is over (notification, call log): calls the person again; in a group only joins
+    // the call that runs now (no new call that rings everybody), without one the group's chat opens.
+    Q_INVOKABLE qint64 callBack(const QString &thread, bool video);
     // Takes the ringing call, with the own camera on when video is true.
     Q_INVOKABLE qint64 accept(bool video);
     Q_INVOKABLE qint64 decline();
@@ -157,6 +161,7 @@ Q_SIGNALS:
 
 private:
     void onCoreEvent(const QString &type, const QJsonObject &payload);
+    void onCommandFinished(qint64 id, bool ok, const QVariantMap &data);
     void apply(const QJsonObject &state);
     void updatePeer();
 
@@ -168,5 +173,11 @@ private:
     // The last video sizes sent (requestVideo) and the call they were for.
     QJsonArray m_videoRequests;
     QString m_videoRequestsCall;
+    // callBack in a group: the peek (command id) that decides, and the chat and kind of call.
+    struct CallBack {
+        QString thread;
+        bool video;
+    };
+    QHash<qint64, CallBack> m_callBacks;
     bool m_available = false;
 };

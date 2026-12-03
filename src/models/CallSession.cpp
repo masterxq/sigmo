@@ -31,6 +31,9 @@ CallSession::CallSession(SigmoApi *api)
     if (CoreBackend *core = m_api->core())
         connect(core, &CoreBackend::event, this, &CallSession::onCoreEvent);
     connect(m_api, &SigmoApi::contactsChanged, this, &CallSession::updatePeer);
+    connect(m_api, &SigmoApi::commandFinished, this, [this](qint64 id, bool ok, const QString &, const QVariantMap &data) {
+        onCommandFinished(id, ok, data);
+    });
 }
 
 bool CallSession::active() const
@@ -216,6 +219,38 @@ qint64 CallSession::start(const QString &thread, bool video)
     }
     // The call page opens with the state "outgoing".
     return m_api->command(u"call_start"_s, {{u"thread"_s, thread}, {u"video"_s, video}});
+}
+
+qint64 CallSession::callBack(const QString &thread, bool video)
+{
+    if (!thread.startsWith("g:"_L1))
+        return start(thread, video);
+    if (active()) {
+        Q_EMIT showRequested();
+        return -1;
+    }
+    // Whether the group's call still runs: a fresh peek decides.
+    const qint64 id = m_api->command(u"group_call_peek"_s, {{u"thread"_s, thread}});
+    m_api->claim(id);
+    m_callBacks.insert(id, {thread, video});
+    return id;
+}
+
+void CallSession::onCommandFinished(qint64 id, bool ok, const QVariantMap &data)
+{
+    const auto it = m_callBacks.constFind(id);
+    if (it == m_callBacks.cend())
+        return;
+    const CallBack callBack = *it;
+    m_callBacks.erase(it);
+    const QVariantMap running = data.value(u"group_call"_s).toMap();
+    if (ok && !running.isEmpty() && !running.value(u"full"_s).toBool() && !active()) {
+        qCInfo(lcCall) << "call back: joining the running group call";
+        m_api->command(u"call_start"_s, {{u"thread"_s, callBack.thread}, {u"video"_s, callBack.video}, {u"ring"_s, false}});
+    } else {
+        qCInfo(lcCall) << "call back: no group call to join, opening the chat";
+        m_api->openThread(callBack.thread);
+    }
 }
 
 qint64 CallSession::accept(bool video)

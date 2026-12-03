@@ -92,7 +92,8 @@ class SigmoApi : public QObject
     Q_PROPERTY(QString activeThread READ activeThread WRITE setActiveThread NOTIFY activeThreadChanged)
     // Whether the main window is visible and active. Written by the UI.
     Q_PROPERTY(bool windowActive READ windowActive WRITE setWindowActive NOTIFY windowActiveChanged)
-    // Account options {read_receipts, typing_indicators, link_previews, auto_download_max_bytes}.
+    // Account options {read_receipts, typing_indicators, link_previews, auto_download_max_bytes, calls_relay,
+    // calls_when_muted}.
     Q_PROPERTY(QVariantMap options READ options NOTIFY optionsChanged)
     // Token of an open captcha challenge for sending ("" if none); messages stay pending until it is solved.
     Q_PROPERTY(QString sendCaptchaToken READ sendCaptchaToken NOTIFY sendCaptchaChanged)
@@ -269,7 +270,8 @@ public:
     // phone number (any format, completed with the default calling code) or username; result data {aci, name}
     Q_INVOKABLE qint64 lookupContact(const QString &phoneOrUsername);
     Q_INVOKABLE qint64 setVerified(const QString &aci, bool verified);
-    // changes: any of read_receipts, typing_indicators, link_previews (bool), auto_download_max_bytes (number)
+    // changes: any of read_receipts, typing_indicators, link_previews, calls_relay, calls_when_muted (bool),
+    // auto_download_max_bytes (number)
     Q_INVOKABLE qint64 setOptions(const QVariantMap &changes);
     // Solves the open send challenge with a "signalcaptcha://…" link or a bare token.
     Q_INVOKABLE qint64 submitCaptcha(const QString &captcha);

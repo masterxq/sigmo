@@ -65,8 +65,9 @@ pub trait Engine {
     /// Starts an outgoing call; returns its call id. `Event::Start` follows.
     fn start(&self, peer: &str, video: bool, local_device: u32) -> anyhow::Result<u64>;
     /// Lets a started call (incoming or outgoing) go on, with the TURN servers for it; `low_data`: mobile data
-    /// (lower bit rate).
-    fn proceed(&self, call_id: u64, ice: Vec<IceServer>, low_data: bool) -> anyhow::Result<()>;
+    /// (lower bit rate); `relay_only`: media only through the TURN servers, the other side does not learn this
+    /// device's IP address (RingRTC's `hide_ip`).
+    fn proceed(&self, call_id: u64, ice: Vec<IceServer>, low_data: bool, relay_only: bool) -> anyhow::Result<()>;
     fn accept(&self, call_id: u64) -> anyhow::Result<()>;
     /// Hangs up the active call (declines it when it is incoming and not accepted yet).
     fn hangup(&self) -> anyhow::Result<()>;
