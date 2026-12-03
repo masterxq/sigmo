@@ -36,6 +36,7 @@ Build-Depends:
  libssl-dev,
  libvpx-dev,
  libyuv-dev,
+ llvm,
  ninja-build,
  pkgconf,
  protobuf-compiler,
