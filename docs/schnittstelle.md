@@ -118,6 +118,13 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `submit_captcha` | `captcha` (Token aus `signalcaptcha://…`, Präfix wird entfernt), `token` (aus `captcha_required`, optional = der offene) | löst die Server-Prüfung, danach sendet die Warteschlange weiter; Fehler `no_challenge`, `captcha rejected: …` |
 | `set_options` | `read_receipts`, `typing_indicators`, `link_previews` (je bool), `auto_download_max_bytes` (Zahl, 0 = aus), je optional, fehlt = unverändert | `data` wie Abfrage `options`; bei Änderung Ereignis `options`; auf dem Hauptgerät Sync der Schalter an gekoppelte Geräte |
 | `request_sync` | `what` `contacts`/`blocked`/`config`/`groups` | fordert beim Hauptgerät erneut an (`contacts` liest zusätzlich den Storage Service) bzw. gleicht den Storage Service ab (`groups`); Ereignisse `sync`; nur auf gekoppelten Geräten (sonst `not_supported`). Ist Sigmo selbst das Hauptgerät, beantwortet es solche Anfragen seiner gekoppelten Geräte: Kontakte (Nummer, Adressbuchname, Timer), Blockliste, Einstellungen; die Schlüssel beantwortet presage |
+| `call_start` | `thread` (Einzelchat), `video` (bool) | Anruf beginnen (siehe Anrufe): `data {call_id}`, danach `call_state`; Fehler `busy` (es läuft schon ein Anruf), `blocked`, `not_supported` (Gruppen, `n:self`), `calls_unavailable` |
+| `call_accept` | `call_id`, `video` (bool, eigene Kamera an) | eingehenden Anruf annehmen; `data {call_id}`; Fehler `not_found` (Anruf schon vorbei) |
+| `call_decline` | `call_id` | eingehenden Anruf ablehnen (`call_state` `ended`, `reason:"declined_local"`) |
+| `call_hangup` | `call_id` | auflegen bzw. ausgehenden Anruf abbrechen |
+| `call_set` | `call_id`, `mic` (bool), `video` (bool), je optional | Mikrofon stumm bzw. eigene Kamera an/aus; die Gegenseite erfährt es; `call_state` |
+| `call_log_delete` | `call_ids` `[call_id]` | Einträge aus der Anrufliste löschen (`message_removed`), geht an die eigenen Geräte |
+| `call_log_clear` | | ganze Anrufliste löschen, geht an die eigenen Geräte |
 | `demo` | `action`, `thread`, ... | nur im Demo-Modus (sonst `unknown_command`), siehe Demo-Modus |
 | `network` | `metered` (bool) | Laufzeitzustand, nicht gespeichert: bei Volumentarif lädt der Kern nur noch Sprachnachrichten automatisch; `data {metered}` |
 
@@ -127,7 +134,7 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 `no_registration_session`, `wrong_code`, `registration_lock`, `session_expired`, `poll_ended`, `unknown group: …`,
 `invalid group: …`, `invalid thread id: …`, `message not found`, `empty message`, `missing seconds`,
 `invalid seconds: …`, `provisioning_expired`, `linking_failed: …`, `cancelled`, `invalid_link`, `link_inactive`,
-`invalid_time`. Andere Fehler sind freier Text.
+`invalid_time`, `busy`, `blocked`, `calls_unavailable`. Andere Fehler sind freier Text.
 Fehler von `sigmo_core_start` siehe Brücke.
 
 ## Demo-Modus
@@ -180,7 +187,8 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 |---|---|---|
 | `receive` | `thread`, `body` (optional), `from` (optional, Schlüssel einer Demo-Person, auch Nichtmitglied) | Nachricht der Person bzw. eines Gruppenmitglieds |
 | `typing` | `thread`, `started` (Vorgabe true) | Tippanzeige |
-| `call` | `thread`, `video` | eingehender Anruf (`call_incoming`) |
+| `call` | `thread`, `video` | die Demo-Person ruft an (echter Anruf mit der Demo-Gegenstelle, siehe Anrufe) |
+| `call_end` | | die Demo-Gegenstelle legt auf |
 | `send_captcha` | | der Dienst verlangt vor dem nächsten Senden eine Prüfung (`captcha_required`); `submit_captcha` mit beliebigem `captcha` löst sie |
 | `phone_state` | `thread`, `muted_until`, `archived` (je optional) | das Telefon schaltet den Chat stumm bzw. archiviert ihn: neuer Eintrag im Storage Service der Attrappe, `FetchLatest` an dieses Gerät; Fehler, wenn das Telefon keinen Eintrag für den Chat hat |
 | `unlink` | | das Telefon entkoppelt dieses Gerät: die Verbindung endet, der Dienst lehnt das Gerät ab (Zustand `unlinked` nach der dritten Ablehnung, etwa 2 x `auth_recheck_ms`); `link_secondary` koppelt wieder |
@@ -213,7 +221,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `profile_updated` | `profile` |
 | `group_updated` | `thread` (Thread-ID als Zeichenkette, kein Objekt; Objekt per Abfrage `thread`) |
 | `identity_changed` | `aci` - der Sicherheitsschlüssel hat sich geändert; im Chat `c:<aci>` steht zusätzlich die Systemnachricht `identity_changed` |
-| `call_incoming` | `thread`, `video` - Platzhalter, Anrufe noch nicht umgesetzt |
+| `call_state` | siehe Anrufe |
 | `error` | `scope` (`account`, `send`), `message` - `send` nur für endgültig gescheiterte Aktionen des Nutzers (Nachricht, Reaktion, Bearbeiten, Löschen, Timer), nicht für Quittungen und Sync-Nachrichten |
 | `options` | `read_receipts`, `typing_indicators`, `link_previews`, `auto_download_max_bytes` - nach `set_options` oder Sync vom Hauptgerät |
 | `captcha_required` | `scope` (`send`), `token`, `options` (z. B. `["captcha","pushChallenge"]`) - der Server nimmt erst nach einer Prüfung wieder Nachrichten an (siehe unten) |
@@ -430,6 +438,43 @@ eine gewöhnliche Nachricht den Timer, steht davor eine Systemnachricht `expire_
 der Timer ist Teil des Gruppenzustands (Gruppenänderung am Server); Timer in Gruppennachrichten zählen nicht. Ein
 Kontakt-Sync vom Hauptgerät übernimmt Timer neuerer Version ohne Systemnachricht.
 
+### Anrufe
+
+1:1-Sprach- und Videoanrufe über RingRTC (Plan und Architektur in `docs/architektur.md`). Es gibt höchstens einen
+Anruf zur Zeit. `call_id` ist RingRTCs 64-Bit-Kennung als Dezimal-Zeichenkette.
+
+Ereignis `call_state` (nach jeder Änderung, vollständig):
+`{call_id, thread, direction:"incoming|outgoing", video, state, reason, mic, local_video, remote_video, remote_audio,
+connected_at, relayed}`
+- `state`: `incoming` (es klingelt hier), `outgoing` (Verbindungsaufbau), `ringing` (es klingelt bei der Gegenseite),
+  `connecting` (angenommen, Medien starten), `connected`, `reconnecting` (Netzwechsel o. ä.), `ended`.
+- `reason` nur bei `ended`: `hangup_local`, `hangup_remote`, `declined_local`, `declined_remote`, `busy`
+  (Gegenseite telefoniert), `accepted_elsewhere`, `declined_elsewhere`, `busy_elsewhere` (eigenes anderes Gerät),
+  `missed` (niemand nahm an), `need_permission` (Gegenseite hat uns nicht angenommen bzw. Nachrichtenanfrage),
+  `failed` (Verbindung kam nicht zustande oder brach ab), `too_old` (Anruf war beim Empfang schon vorbei).
+- `video`: der Anruf wurde als Videoanruf begonnen. `mic`/`local_video`: eigener Zustand nach `call_set`.
+  `remote_video`/`remote_audio`: die Gegenseite sendet Bild bzw. ist nicht stumm. `connected_at`: Zeit (ms) des
+  Zustands `connected`, sonst 0. `relayed`: die Medien laufen über einen TURN-Server.
+
+Regeln:
+- Ein Anruf eines blockierten Kontakts oder in einem Chat mit offener Nachrichtenanfrage klingelt nicht; er erscheint
+  als verpasst (`need_permission` an die Gegenseite, wie Android). Ein weiterer Anruf während eines laufenden bekommt
+  `busy` und erscheint als verpasst.
+- Ist Sigmo ein Zweitgerät, klingelt es zusammen mit den anderen Geräten. Wird anderswo angenommen oder abgelehnt,
+  endet es hier mit `accepted_elsewhere` bzw. `declined_elsewhere`.
+- Jeder Anruf hinterlässt genau eine Nachricht der Art `call` im Chat (`message.call`), die auch die Anrufliste
+  bildet (Abfrage `calls`). Sie kommt mit `message_new`, Änderungen (z. B. Ergebnis, Dauer) mit `message_updated`.
+  Ergebnisse anderer eigener Geräte (`SyncMessage.CallEvent`) und Löschungen (`CallLogEvent`) werden übernommen,
+  eigene gehen an die anderen Geräte.
+- Ton: Echounterdrückung, Rauschunterdrückung und Pegel macht WebRTC. Die Tonströme tragen `media.role` =
+  `Communication`; Hörmuschel/Lautsprecher, Annäherungssensor und Klingeln über dem Sperrbildschirm regelt die
+  Plattform. Videobilder laufen nicht über diese Schnittstelle, sondern direkt zwischen der C++-Seite und
+  `libsigmo-calls.so` (`core/sigmo-calls/include/sigmo_calls.h`).
+- Ohne Anrufunterstützung im Bau liefern alle `call_*`-Befehle `calls_unavailable`.
+- Demo-Modus: Die Demo-Gegenstelle ist eine zweite RingRTC-Instanz im selben Prozess, ihr Mikrofon ist ein Sinuston.
+  Ausgehende Anrufe an Demo-Personen klingeln 2 s und werden angenommen; `demo {action:"call"}` lässt eine
+  Demo-Person anrufen, `demo {action:"call_end"}` legt dort auf.
+
 ## Abfragen (`query`)
 
 Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs liefern `null` (`thread`, `message`,
@@ -453,6 +498,8 @@ Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs 
 | `profile` | | `{given_name, family_name, about, avatar, number, username}` |
 | `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [{aci, name}], requesting [{aci, name}], invite_link, i_am_admin}` oder `null`; `requesting`: Beitrittsanfragen über den Einladungslink, die auf einen Admin warten |
 | `identity` | `aci` | `{safety_number, verified}` |
+| `calls` | `before_ts` (optional), `limit` (Vorgabe 50, höchstens 500) | Anrufliste: `[message]` der Art `call`, neueste zuerst |
+| `call_active` | | der laufende Anruf als `call_state`-Objekt oder `null` (nach einem Neuaufbau der Oberfläche) |
 | `scheduled` | `thread` (optional, ohne = alle) | `[{id, thread, at, body, mentions, quote, attachments: [{path, name, mime, voice_note}]}]`, früheste zuerst; `body`/`mentions` in der Form von `send` (sichtbarer Text mit "@Name"), `quote` `{author, ts}` oder `null` |
 
 `search`: findet `text` (vorn/hinten getrimmt) als Teilzeichenkette, ohne Rücksicht auf Groß-/Kleinschreibung
@@ -492,7 +539,9 @@ message = {
            "options": [{"text": "…", "votes": 0, "voters": ["<aci>"], "mine": false}]} | null,
   "story": {"replies": true, "background": "#rrggbb", "foreground": "#rrggbb", "url": "…"} | null,
   "story_reply": {"author": "<aci>", "author_name": "…", "ts": 0, "reaction": "🔥"} | null,
-  "contacts": [{"name": "…", "organization": "…", "numbers": ["+49…"], "emails": ["…"]}]
+  "contacts": [{"name": "…", "organization": "…", "numbers": ["+49…"], "emails": ["…"]}],
+  "call": {"call_id": "…", "direction": "incoming|outgoing", "video": false,
+           "outcome": "accepted|declined|missed|busy|unanswered|failed", "duration_ms": 0, "group": false} | null
 }
 ```
 
