@@ -192,6 +192,12 @@ Kirigami.Page {
                 onTriggered: page.showArchive = !page.showArchive
             },
             Kirigami.Action {
+                icon.name: "call-start"
+                text: i18nc("@action", "Calls")
+                visible: Sigmo.call.available
+                onTriggered: applicationWindow().openLayer("pages/CallLogPage.qml")
+            },
+            Kirigami.Action {
                 icon.name: "computer-laptop"
                 text: i18nc("@action", "Linked devices")
                 visible: Sigmo.registered
@@ -250,6 +256,14 @@ Kirigami.Page {
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
+
+        // A call runs while its page is not shown: back to it.
+        CallBar {
+            objectName: "callBar"
+            Layout.fillWidth: true
+            visible: !page.rail && Sigmo.call.active && !page.win.callPageShown
+            onClicked: page.win.showCall()
+        }
 
         // The service no longer accepts this device: it was unlinked on the phone, or the number was registered on
         // another device. As in Signal Desktop the chats stay readable; nothing can be sent until the device is set

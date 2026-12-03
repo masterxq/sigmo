@@ -51,6 +51,8 @@ public:
         StoryRole,
         StoryReplyRole,
         SharedContactsRole,
+        // Kind "call": {call_id, direction, video, outcome, duration_ms, group}
+        CallRole,
     };
     Q_ENUM(Roles)
 

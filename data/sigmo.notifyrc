@@ -17,10 +17,19 @@ Urgency=Normal
 [Event/call]
 Name=Incoming call
 Name[de]=Eingehender Anruf
-Comment=Someone is calling; calls are not supported yet
-Comment[de]=Jemand ruft an; Anrufe werden noch nicht unterstützt
+Comment=Someone is calling; the ringtone plays until the call is answered or ends
+Comment[de]=Jemand ruft an; der Klingelton spielt, bis der Anruf angenommen wird oder endet
+Action=Popup|Sound
+Sound=phone-incoming-call
+Urgency=Critical
+
+[Event/callMissed]
+Name=Missed call
+Name[de]=Verpasster Anruf
+Comment=Someone called and nobody answered
+Comment[de]=Jemand hat angerufen und niemand hat abgenommen
 Action=Popup
-Urgency=High
+Urgency=Normal
 
 [Event/identityChanged]
 Name=Safety number changed

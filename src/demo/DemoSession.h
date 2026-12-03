@@ -52,10 +52,13 @@ public:
     // First thread whose title starts with the given text (case-insensitive), else an empty string.
     QString threadByTitle(const QString &title) const;
 
-    // Scripted events: someone types in the thread, a call comes in, sending is held behind a captcha challenge, the
-    // phone unlinks this device (account state "unlinked" once the core noticed).
+    // Scripted events: someone types in the thread, a call comes in (a real call with the demo counterpart), sending
+    // is held behind a captcha challenge, the phone unlinks this device (account state "unlinked" once the core
+    // noticed).
     void typing(const QString &thread);
     void incomingCall(const QString &thread, bool video);
+    // The demo person ends the call (also one still ringing).
+    void endCall();
     void sendCaptcha();
     void unlink();
 

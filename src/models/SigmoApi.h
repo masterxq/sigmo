@@ -16,6 +16,9 @@
 #include "bridge/CoreBackend.h"
 #include "platform/ContactDirectory.h"
 
+Q_MOC_INCLUDE("CallSession.h")
+
+class CallSession;
 class QTimer;
 
 // QML singleton "Sigmo" (module org.sigmo.models): the state of the app in one place and the commands of the core
@@ -98,6 +101,8 @@ class SigmoApi : public QObject
     Q_PROPERTY(QUrl uiSettingsLocation READ uiSettingsLocation NOTIFY uiSettingsLocationChanged)
     // A phone book is attached and enabled.
     Q_PROPERTY(bool phoneBookActive READ phoneBookActive NOTIFY phoneBookChanged)
+    // The call of this process (CallSession).
+    Q_PROPERTY(CallSession *call READ call CONSTANT)
 
 public:
     // contacts: the program's contact directory (not owned).
@@ -107,6 +112,11 @@ public:
     static SigmoApi *instance();
     CoreBackend *core() const { return m_core; }
     ContactDirectory *contacts() const { return m_contacts; }
+    CallSession *call() const { return m_call; }
+
+    // Sends a command of the core (fields without "cmd") and tracks it like the invokables below: the id, then
+    // commandFinished, and commandFailed unless claimed. For helpers of this API (CallSession).
+    qint64 command(const QString &cmd, QJsonObject fields = {});
 
     QString coreState() const { return m_coreState; }
     QString coreError() const { return m_coreError; }
@@ -372,7 +382,6 @@ Q_SIGNALS:
     // A group invite link waits (takeGroupLink).
     void groupLinkRequested();
     void composerFocusRequested(const QString &thread);
-    void callIncoming(const QString &thread, bool video);
     // Core event "error" (scope "account", "send", ...).
     void errorOccurred(const QString &scope, const QString &message);
     void identityChanged(const QString &aci);
@@ -384,7 +393,6 @@ Q_SIGNALS:
     void coreEvent(const QString &type, const QJsonObject &payload);
 
 private:
-    qint64 run(const QString &cmd, QJsonObject fields = {});
     QJsonValue ask(const QString &q, QJsonObject fields = {}) const;
     void onEvent(const QString &type, const QJsonObject &payload);
     void onResult(const QJsonObject &result);
@@ -399,6 +407,7 @@ private:
 
     QPointer<CoreBackend> m_core;
     QPointer<ContactDirectory> m_contacts;
+    CallSession *m_call = nullptr;
     QPointer<QObject> m_settings;
     // The app reports "starting" while it brings the core up; a backend given ready (demo session, tests) runs.
     QString m_coreState = QStringLiteral("running");

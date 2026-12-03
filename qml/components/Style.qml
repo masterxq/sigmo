@@ -27,11 +27,12 @@ QtObject {
     property Item playingAudio: null
     readonly property var quickReactions: ["❤️", "👍", "👎", "😂", "😮", "😢"]
 
-    // Length of audio as "m:ss".
+    // Length of audio or a call as "m:ss", from an hour on "h:mm:ss".
     function formatDuration(ms) {
-        const s = Math.max(0, Math.round(ms / 1000));
+        const s = Math.max(0, Math.floor(ms / 1000));
         const m = Math.floor(s / 60);
-        return m + ":" + String(s % 60).padStart(2, "0");
+        const ss = String(s % 60).padStart(2, "0");
+        return m < 60 ? m + ":" + ss : Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0") + ":" + ss;
     }
     // A coming point in time (ms since epoch): "Today, 18:00", "Tomorrow, 08:00", else date and time.
     function formatDayTime(ms) {

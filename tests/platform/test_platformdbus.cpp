@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Runs on a private session bus (dbus-run-session) with fake PowerDevil, logind and notification services.
 #include "Fakes.h"
+#include "platform/CallInhibitor.h"
 #include "platform/LauncherBadge.h"
 #include "platform/Notifier.h"
 #include "platform/SleepMonitor.h"
@@ -15,6 +16,7 @@
 #include <QDBusObjectPath>
 #include <QDBusUnixFileDescriptor>
 #include <QJsonArray>
+#include <QSet>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -236,6 +238,30 @@ Q_SIGNALS:
     Q_SCRIPTABLE void ActivationToken(uint id, const QString &token);
     Q_SCRIPTABLE void NotificationClosed(uint id, uint reason);
     Q_SCRIPTABLE void NotificationReplied(uint id, const QString &text);
+};
+
+// Screen saver (PowerDevil/KScreenLocker) on the private bus: inhibitions by cookie.
+class FakeScreenSaver : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.ScreenSaver")
+public:
+    QSet<uint> active;
+    QStringList reasons;
+    uint lastCookie = 0;
+
+public Q_SLOTS:
+    Q_SCRIPTABLE uint Inhibit(const QString &application, const QString &reason)
+    {
+        Q_UNUSED(application)
+        reasons.append(reason);
+        active.insert(++lastCookie);
+        return lastCookie;
+    }
+    Q_SCRIPTABLE void UnInhibit(uint cookie)
+    {
+        active.remove(cookie);
+    }
 };
 
 class TestPlatformDBus : public QObject
@@ -686,7 +712,9 @@ private Q_SLOTS:
         bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
     }
 
-    // An incoming call: a notification that says where to answer, not for the chat on screen; a click opens the chat.
+    // A call ringing here: a critical "call.incoming" notification with Accept and Decline and no timeout, also for
+    // the chat on screen and with message notifications off; it goes once the call stops ringing. A call that rang
+    // unanswered leaves a missed call notification with "Call back", withdrawn with the chat.
     void notifierCall()
     {
         FakeNotifications server;
@@ -697,24 +725,118 @@ private Q_SLOTS:
         QStringList log;
         FakeCore core(&log);
         Notifier notifier(&core);
-        QSignalSpy open(&notifier, &Notifier::openThread);
-        notifier.setActiveThread(u"c:on-screen"_s);
-        core.emitEvent(u"call_incoming"_s, QJsonObject{{u"thread"_s, u"c:on-screen"_s}, {u"video"_s, false}});
-        core.emitEvent(u"call_incoming"_s, QJsonObject{{u"thread"_s, u"c:caller"_s}, {u"video"_s, true}});
-        QTRY_COMPARE(server.shown.size(), 1);
-        QCOMPARE(server.shown[0].summary, u"Incoming video call"_s);
-        QVERIFY(server.shown[0].body.contains(u"Answer on your phone"_s));
-        server.invoke(server.shown[0].id, u"default"_s);
-        QTRY_COMPARE(open.size(), 1);
-        QCOMPARE(open[0][0].toString(), u"c:caller"_s);
-
+        QSignalSpy accept(&notifier, &Notifier::acceptCallRequested);
+        QSignalSpy decline(&notifier, &Notifier::declineCallRequested);
+        QSignalSpy callBack(&notifier, &Notifier::callBackRequested);
         notifier.setEnabled(false);
-        core.emitEvent(u"call_incoming"_s, QJsonObject{{u"thread"_s, u"c:caller"_s}});
-        QTest::qWait(100);
-        QCOMPARE(server.shown.size(), 1);
+        notifier.setActiveThread(u"c:caller"_s);
+        const auto call = [&core](const QString &id, const QString &state, const QString &reason = {}, qint64 connectedAt = 0) {
+            core.emitEvent(u"call_state"_s, QJsonObject{{u"call_id"_s, id}, {u"thread"_s, u"c:caller"_s}, {u"direction"_s, u"incoming"_s},
+                                                        {u"video"_s, true}, {u"state"_s, state}, {u"reason"_s, reason},
+                                                        {u"connected_at"_s, connectedAt}});
+        };
+
+        // Answered from the notification.
+        call(u"1"_s, u"incoming"_s);
+        call(u"1"_s, u"incoming"_s);
+        QTRY_COMPARE(server.shown.size(), 1);
+        const uint ring = server.shown[0].id;
+        QCOMPARE(server.shown[0].summary, u"Incoming video call"_s);
+        QCOMPARE(server.shown[0].hints.value(u"category"_s).toString(), u"call.incoming"_s);
+        QCOMPARE(server.shown[0].hints.value(u"urgency"_s).toInt(), 2);
+        QCOMPARE(server.shown[0].timeout, 0);
+        server.invoke(ring, server.actionId(ring, u"Accept"_s));
+        QTRY_COMPARE(accept.size(), 1);
+        QCOMPARE(accept[0][0].toString(), u"1"_s);
+        QVERIFY(accept[0][1].toBool());
+        QCOMPARE(accept[0][2].toString(), u"token-%1"_s.arg(ring));
+        call(u"1"_s, u"connecting"_s);
+        QTRY_VERIFY(server.closed.contains(ring));
+        call(u"1"_s, u"ended"_s, u"hangup_remote"_s, 1000);
+
+        // Declined from the notification: nothing missed.
+        call(u"2"_s, u"incoming"_s);
+        QTRY_COMPARE(server.shown.size(), 2);
+        const uint ring2 = server.shown[1].id;
+        server.invoke(ring2, server.actionId(ring2, u"Decline"_s));
+        QTRY_COMPARE(decline.size(), 1);
+        QCOMPARE(decline[0][0].toString(), u"2"_s);
+        call(u"2"_s, u"ended"_s, u"declined_local"_s);
+        QTRY_VERIFY(server.closed.contains(ring2));
+
+        // Answered on another device: nothing missed.
+        call(u"3"_s, u"incoming"_s);
+        QTRY_COMPARE(server.shown.size(), 3);
+        call(u"3"_s, u"ended"_s, u"accepted_elsewhere"_s);
+        QTRY_VERIFY(server.closed.contains(server.shown[2].id));
+
+        // The caller gave up: a missed call with "Call back".
+        call(u"4"_s, u"incoming"_s);
+        QTRY_COMPARE(server.shown.size(), 4);
+        call(u"4"_s, u"ended"_s, u"hangup_remote"_s);
+        QTRY_COMPARE(server.shown.size(), 5);
+        const uint missed = server.shown[4].id;
+        QCOMPARE(server.shown[4].summary, u"Missed video call"_s);
+        server.invoke(missed, server.actionId(missed, u"Call back"_s));
+        QTRY_COMPARE(callBack.size(), 1);
+        QCOMPARE(callBack[0][0].toString(), u"c:caller"_s);
+        QVERIFY(callBack[0][1].toBool());
+        QTRY_VERIFY(server.closed.contains(missed));
+
+        // Nobody answered; reading the chat withdraws the missed call.
+        call(u"5"_s, u"incoming"_s);
+        call(u"5"_s, u"ended"_s, u"missed"_s);
+        QTRY_COMPARE(server.shown.size(), 7);
+        notifier.clearThread(u"c:caller"_s);
+        QTRY_VERIFY(server.closed.contains(server.shown[6].id));
+        QCOMPARE(server.shown.size(), 7);
 
         bus.unregisterService(u"org.freedesktop.Notifications"_s);
         bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
+    }
+
+    // A call keeps the system awake (logind block inhibitor) and, for video, the screen on (ScreenSaver.Inhibit).
+    void callInhibitor()
+    {
+        FakeScreenSaver saver;
+        QDBusConnection bus = fakeBus();
+        QVERIFY(bus.registerObject(u"/ScreenSaver"_s, &saver, QDBusConnection::ExportScriptableContents));
+        QVERIFY(bus.registerService(u"org.freedesktop.ScreenSaver"_s));
+
+        QStringList log;
+        FakeSleep sleep(&log);
+        {
+            CallInhibitor inhibitor(&sleep);
+            inhibitor.setKeepAwake(true);
+            inhibitor.setKeepAwake(true);
+            QCOMPARE(sleep.activeBlockers, 1);
+            inhibitor.setKeepScreenOn(true);
+            QTRY_VERIFY(inhibitor.keepsScreenOn());
+            QCOMPARE(saver.active.size(), 1);
+            QCOMPARE(saver.reasons.last(), u"Video call"_s);
+            inhibitor.setKeepScreenOn(false);
+            QTRY_COMPARE(saver.active.size(), 0);
+            QVERIFY(!inhibitor.keepsScreenOn());
+
+            // Switched off before the answer came: released once it is there.
+            inhibitor.setKeepScreenOn(true);
+            inhibitor.setKeepScreenOn(false);
+            QTRY_COMPARE(saver.reasons.size(), 2);
+            QTRY_COMPARE(saver.active.size(), 0);
+            QVERIFY(!inhibitor.keepsScreenOn());
+
+            inhibitor.setKeepAwake(false);
+            QCOMPARE(sleep.activeBlockers, 0);
+            inhibitor.setKeepAwake(true);
+            inhibitor.setKeepScreenOn(true);
+            QTRY_COMPARE(saver.active.size(), 1);
+        }
+        // Gone with the call ended or Sigmo quitting.
+        QCOMPARE(sleep.activeBlockers, 0);
+        QTRY_COMPARE(saver.active.size(), 0);
+
+        bus.unregisterService(u"org.freedesktop.ScreenSaver"_s);
+        bus.unregisterObject(u"/ScreenSaver"_s);
     }
 
     // ---- TrayIndicator ----

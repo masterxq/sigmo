@@ -57,7 +57,8 @@ bool MessageModel::sameGroup(const QVariantMap &newer, const QVariantMap &older)
 {
     const auto kindN = newer.value(QStringLiteral("kind")).toString();
     const auto kindO = older.value(QStringLiteral("kind")).toString();
-    if (kindN == QLatin1String("system") || kindO == QLatin1String("system"))
+    if (kindN == QLatin1String("system") || kindO == QLatin1String("system") || kindN == QLatin1String("call")
+        || kindO == QLatin1String("call"))
         return false;
     if (newer.value(QStringLiteral("author")) != older.value(QStringLiteral("author")))
         return false;
@@ -134,6 +135,8 @@ QVariant MessageModel::data(const QModelIndex &index, int role) const
     }
     case SharedContactsRole:
         return m.value(QStringLiteral("contacts"));
+    case CallRole:
+        return m.value(QStringLiteral("call"));
     case EditedRole:
         return m.value(QStringLiteral("edited"));
     case DeletedRole:
@@ -216,6 +219,7 @@ QHash<int, QByteArray> MessageModel::roleNames() const
         {StoryRole, "story"},
         {StoryReplyRole, "storyReply"},
         {SharedContactsRole, "sharedContacts"},
+        {CallRole, "call"},
     };
 }
 

@@ -17,6 +17,8 @@ qt_add_qml_module(sigmo_qml
         components/AudioAttachment.qml
         components/AvatarPicker.qml
         components/BusyBar.qml
+        components/CallBar.qml
+        components/CallButton.qml
         components/Composer.qml
         components/ContactsPlaceholder.qml
         components/ContactDelegate.qml
@@ -43,6 +45,8 @@ qt_add_qml_module(sigmo_qml
         components/UnreadBadge.qml
         components/VoiceRecordButton.qml
         js/Emoji.js
+        pages/CallLogPage.qml
+        pages/CallPage.qml
         pages/ChatDetailsPage.qml
         pages/ChatListPage.qml
         pages/ChatPage.qml

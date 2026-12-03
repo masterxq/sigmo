@@ -20,6 +20,11 @@ class KNotification;
 // chat's notification. With the preview "hidden" all chats share one notification without names; its actions act on
 // every chat it counts.
 //
+// Calls (core event call_state): a call ringing here gets a notification of category "call.incoming" with critical
+// urgency, "Accept" and "Decline"; its event "call" plays the ringtone in a loop until the ringing ends (answered,
+// declined, ended or answered elsewhere). A call that rang here unanswered leaves a "missed call" notification per
+// chat with "Call back", withdrawn with the chat's notifications. Calls ring also when message notifications are off.
+//
 // "Reply" is a plain action by default (replyRequested: open the chat with the input focused). Inline replies
 // (KNotificationReplyAction) are opt-in: Plasma Mobile 6.7 shows the field but drops the text, and its popups hide
 // all other buttons when a reply action is present. An inline reply that the core does not accept is reported with
@@ -66,13 +71,12 @@ public:
     static Content compose(const QString &threadTitle, bool group, const QList<Entry> &entries, int total, Settings::Preview preview);
 
 public Q_SLOTS:
-    // Connected to CoreBackend::event by the constructor: handles "notify", "notify_clear", "call_incoming" and
+    // Connected to CoreBackend::event by the constructor: handles "notify", "notify_clear", "call_state" and
     // results of replies.
     void handleCoreEvent(const QString &type, const QJsonObject &payload);
     void show(const QJsonObject &notify);
-    // Incoming call (calls are not supported): tells who calls and where to answer; a click opens the chat. Not for
-    // the chat on screen, which shows a hint itself.
-    void showCall(const QString &thread, bool video);
+    // A call_state of the core: rings for state "incoming", stops for any other, notes a missed call.
+    void showCall(const QJsonObject &call);
     void clearThread(const QString &thread);
     void clearAll();
     // Something keeps Sigmo from receiving or sending messages (start-up failed, a check is required). One persistent
@@ -90,6 +94,12 @@ Q_SIGNALS:
     void replyRequested(const QString &thread, const QString &activationToken);
     // The problem notification was clicked.
     void problemActivated(const QString &activationToken);
+    // Ringing notification: accepted (video: it was a video call), declined, or clicked to see the call.
+    void acceptCallRequested(const QString &callId, bool video, const QString &activationToken);
+    void declineCallRequested(const QString &callId);
+    void openCallRequested(const QString &activationToken);
+    // "Call back" on a missed call.
+    void callBackRequested(const QString &thread, bool video, const QString &activationToken);
 
 private:
     struct Chat {
@@ -118,6 +128,11 @@ private:
     QString senderFor(const QString &author, const QString &coreName) const;
     // Name for a mention: the own profile name for ourselves, else the contact's name.
     QString mentionName(const QString &aci) const;
+    // Caller name and picture as the preview setting allows.
+    void setCaller(KNotification *n, const QString &thread);
+    void ring(const QString &callId, const QString &thread, bool video);
+    void stopRinging();
+    void showMissedCall(const QString &thread, bool video);
 
     QPointer<CoreBackend> m_core;
     QPointer<ContactDirectory> m_contacts;
@@ -131,5 +146,9 @@ private:
     // Inline replies in flight: command id -> thread.
     QHash<qint64, QString> m_replies;
     QPointer<KNotification> m_problem;
+    QPointer<KNotification> m_ring;
+    QString m_ringCallId;
+    // Missed calls per chat.
+    QHash<QString, QPointer<KNotification>> m_missed;
     bool m_enabled = true;
 };

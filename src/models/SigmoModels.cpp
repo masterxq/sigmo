@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "SigmoModels.h"
 
+#include "CallLogModel.h"
+#include "CallSession.h"
 #include "ContactModel.h"
 #include "GroupMemberModel.h"
 #include "MessageModel.h"
@@ -39,6 +41,8 @@ SigmoApi *initialize(CoreBackend *core, ContactDirectory *contacts)
         qmlRegisterType<PhoneBookModel>(uri, 1, 0, "PhoneBookModel");
         qmlRegisterType<NavigationTiming>(uri, 1, 0, "NavigationTiming");
         qmlRegisterType<VoiceRecorder>(uri, 1, 0, "VoiceRecorder");
+        qmlRegisterType<CallLogModel>(uri, 1, 0, "CallLogModel");
+        qmlRegisterUncreatableType<CallSession>(uri, 1, 0, "CallSession", QStringLiteral("Sigmo.call is the only one"));
         TouchInput::install();
     }
     return instance;

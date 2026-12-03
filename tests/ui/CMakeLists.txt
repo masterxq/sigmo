@@ -28,6 +28,22 @@ target_link_libraries(tst_models PRIVATE sigmo_demo sigmo_models sigmo_platform 
 add_test(NAME ui-models COMMAND tst_models)
 set_tests_properties(ui-models PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# CallSession and the call log against a stand-in core (no call library, no demo core needed).
+add_executable(tst_callsession tst_callsession.cpp)
+target_link_libraries(tst_callsession PRIVATE sigmo_models sigmo_platform sigmo_test_corebackend Qt6::Test Qt6::Gui)
+add_test(NAME ui-callsession COMMAND tst_callsession)
+set_tests_properties(ui-callsession PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SIGMO_CAMERA_SOURCE=none")
+
+# Calls by touch with the demo counterpart; generated camera pictures, no audio server or camera of the session.
+add_executable(tst_calls tst_calls.cpp)
+target_link_libraries(tst_calls PRIVATE
+    sigmo_demo sigmo_models sigmo_platform sigmo_qmlplugin
+    Qt6::Quick Qt6::QuickControls2 Qt6::Multimedia Qt6::Test KF6::I18n KF6::I18nQml)
+add_test(NAME ui-calls COMMAND tst_calls)
+set_tests_properties(ui-calls PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_MOBILE=1;SIGMO_CAMERA_SOURCE=test;SIGMO_CALLS_AUDIO=tone;PULSE_SERVER=unix:/nonexistent;PIPEWIRE_REMOTE=nonexistent"
+    TIMEOUT 120)
+
 # Touch input on the real pages: a tap opens a chat without a menu, long press and right click open it.
 add_executable(tst_touch tst_touch.cpp)
 target_link_libraries(tst_touch PRIVATE

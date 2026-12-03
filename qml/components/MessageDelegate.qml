@@ -39,10 +39,14 @@ Item {
     required property var story
     required property var storyReply
     required property var sharedContacts
+    // Kind "call": {call_id, direction, video, outcome, duration_ms, group}
+    required property var call
 
     property bool isGroup: false
     property real maxBubbleWidth: Kirigami.Units.gridUnit * 20
     property bool selected: false
+    // The chat can call: a call line offers to call back.
+    property bool canCall: false
     // Search text to mark in the body ("" for none).
     property string highlightText: ""
 
@@ -59,9 +63,10 @@ Item {
     signal viewOnceClicked()
     signal pollVote(var options)
     signal pollEnd()
+    signal callBack(bool video)
 
     readonly property bool system: kind === "system"
-    readonly property bool call: kind === "call"
+    readonly property bool isCall: kind === "call"
     readonly property bool isStory: kind === "story"
     // View-once media is never shown inline.
     readonly property var media: viewOnce ? [] : (attachments || [])
@@ -78,7 +83,7 @@ Item {
     readonly property bool stickerOnly: !deleted && stickers.length > 0 && body.length === 0 && !quote
     // No padding, footer as overlay.
     readonly property bool bare: imageOnly || stickerOnly
-    readonly property bool showAvatar: isGroup && !outgoing && !system && !call
+    readonly property bool showAvatar: isGroup && !outgoing && !system && !isCall
     readonly property real avatarSize: Math.round(Kirigami.Units.gridUnit * 1.8)
     readonly property real sidePadding: Kirigami.Units.largeSpacing
 
@@ -136,7 +141,7 @@ Item {
         case "message_unpinned":
             return self ? i18n("You unpinned a message.") : i18n("%1 unpinned a message.", actor);
         case "group_call":
-            return self ? i18n("You started a group call.") : i18n("%1 started a group call. Calls are not supported in Sigmo yet.", actor);
+            return self ? i18n("You started a group call.") : i18n("%1 started a group call. Group calls are not supported in Sigmo yet.", actor);
         case "payment":
             return self ? i18n("You sent a payment. Sigmo cannot show payments; see your phone.")
                         : i18n("%1 sent a payment. Sigmo cannot show payments; see your phone.", actor);
@@ -156,6 +161,33 @@ Item {
             return i18n("Message not sent.");
         }
         return i18n("Chat settings were changed.");
+    }
+
+    // "Missed video call", "Outgoing call · 3:24", ...
+    function callText(c) {
+        const incoming = c.direction === "incoming";
+        if (c.group)
+            return i18n("Group call. Group calls are not supported in Sigmo yet.");
+        let text;
+        switch (c.outcome) {
+        case "accepted":
+            text = incoming ? (c.video ? i18n("Incoming video call") : i18n("Incoming call"))
+                            : (c.video ? i18n("Outgoing video call") : i18n("Outgoing call"));
+            return c.duration_ms > 0 ? i18nc("kind of call · duration", "%1 · %2", text, Style.formatDuration(c.duration_ms)) : text;
+        case "missed":
+            if (incoming)
+                return c.video ? i18n("Missed video call") : i18n("Missed call");
+            return c.video ? i18n("Unanswered video call") : i18n("Unanswered call");
+        case "declined":
+            if (incoming)
+                return c.video ? i18n("Declined video call") : i18n("Declined call");
+            return c.video ? i18n("Video call declined") : i18n("Call declined");
+        case "busy":
+            return incoming ? i18n("Missed call while you were in another call") : i18n("Line busy");
+        case "failed":
+            return c.video ? i18n("Video call failed") : i18n("Call failed");
+        }
+        return c.video ? i18n("Unanswered video call") : i18n("Unanswered call");
     }
 
     function flash() {
@@ -227,36 +259,57 @@ Item {
             }
         }
 
-        // ---- call line (placeholder for the call log)
+        // ---- call line: how a call went; one that did not come about offers to call again
         Loader {
-            active: root.call
+            active: root.isCall
             visible: active
             Layout.fillWidth: true
             sourceComponent: Item {
+                id: callLine
+                readonly property var c: root.call || ({})
+                readonly property bool incoming: c.direction === "incoming"
+                readonly property bool missed: c.outcome !== "accepted" && incoming
                 implicitHeight: callPill.implicitHeight + Kirigami.Units.smallSpacing
                 Rectangle {
                     id: callPill
                     anchors.horizontalCenter: parent.horizontalCenter
+                    width: Math.min(implicitWidth, parent.width - Kirigami.Units.gridUnit * 2)
                     implicitWidth: callRow.implicitWidth + Kirigami.Units.largeSpacing * 2
-                    implicitHeight: callRow.implicitHeight + Kirigami.Units.largeSpacing
+                    implicitHeight: Math.max(callRow.implicitHeight + Kirigami.Units.largeSpacing, Style.touchTarget)
                     radius: Style.bubbleRadius
                     color: Style.incomingBubble(Kirigami.Theme)
                     RowLayout {
                         id: callRow
-                        anchors.centerIn: parent
+                        anchors.fill: parent
+                        anchors.leftMargin: Kirigami.Units.largeSpacing
+                        anchors.rightMargin: callBackButton.visible ? 0 : Kirigami.Units.largeSpacing
+                        spacing: Kirigami.Units.smallSpacing
                         Kirigami.Icon {
-                            source: "call-incoming"
-                            color: Kirigami.Theme.negativeTextColor
+                            source: callLine.c.video ? "camera-video"
+                                  : callLine.missed ? "call-missed"
+                                  : callLine.incoming ? "call-incoming" : "call-outgoing"
+                            color: callLine.missed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                             implicitWidth: Kirigami.Units.iconSizes.small
                             implicitHeight: implicitWidth
                         }
                         QQC2.Label {
-                            text: root.body
+                            objectName: "callLineText"
+                            Layout.fillWidth: true
+                            text: root.callText(callLine.c)
+                            elide: Text.ElideRight
                         }
                         QQC2.Label {
                             text: root.timeText
                             font.pointSize: Style.smallPt
                             color: Style.subtle(Kirigami.Theme)
+                        }
+                        QQC2.ToolButton {
+                            id: callBackButton
+                            objectName: "callBackButton"
+                            visible: root.canCall && !callLine.c.group && callLine.c.outcome !== "accepted"
+                            implicitHeight: Style.touchTarget
+                            text: callLine.incoming ? i18nc("@action:button", "Call back") : i18nc("@action:button", "Call again")
+                            onClicked: root.callBack(!!callLine.c.video)
                         }
                     }
                 }
@@ -266,7 +319,7 @@ Item {
         // ---- normal message
         RowLayout {
             id: messageRow
-            visible: !root.system && !root.call
+            visible: !root.system && !root.isCall
             Layout.fillWidth: true
             Layout.leftMargin: root.sidePadding
             Layout.rightMargin: root.sidePadding
@@ -935,13 +988,13 @@ Item {
 
     // ---- input
     TapHandler {
-        enabled: !root.system && !root.call
+        enabled: !root.system && !root.isCall
         acceptedButtons: Qt.LeftButton
         onLongPressed: root.openMenu(root)
     }
     // Right click; touch points ignore acceptedButtons, so fingers are excluded (they use the long press above).
     TapHandler {
-        enabled: !root.system && !root.call
+        enabled: !root.system && !root.isCall
         acceptedButtons: Qt.RightButton
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onTapped: root.openMenu(root)
@@ -950,7 +1003,7 @@ Item {
         id: swipe
         property real offset: 0
         readonly property real threshold: Kirigami.Units.gridUnit * 3
-        enabled: !root.system && !root.call && !root.deleted && !root.isStory
+        enabled: !root.system && !root.isCall && !root.deleted && !root.isStory
         target: null
         xAxis.enabled: true
         yAxis.enabled: false

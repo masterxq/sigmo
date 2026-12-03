@@ -18,6 +18,8 @@ Kirigami.Page {
     readonly property string displayTitle: thread.title || ""
     // Nothing can be sent from an unlinked device (its chats stay readable), a blocked chat or a group we left.
     readonly property bool canWrite: Sigmo.registered && !thread.blocked && !thread.left
+    // One-to-one calls with someone else; group calls are not supported yet.
+    readonly property bool canCall: canWrite && threadId.startsWith("c:") && Sigmo.call.available
     // Message the menu is open for (model row data).
     property var menuMessage: null
     // View-once media opened in another application: seen once the chat is left.
@@ -112,53 +114,68 @@ Kirigami.Page {
         onActivated: page.openSearch()
     }
 
-    header: QQC2.ToolBar {
-        visible: page.searching
+    // Above the messages: the running call (one column; two columns show it over the chat list), the search.
+    header: ColumnLayout {
+        spacing: 0
+        visible: callBar.visible || searchBar.visible
         height: visible ? implicitHeight : 0
-        contentItem: RowLayout {
-            spacing: Kirigami.Units.smallSpacing
-            Kirigami.SearchField {
-                id: searchField
-                Layout.fillWidth: true
-                placeholderText: i18nc("@info:placeholder", "Search in this chat")
-                delaySearch: true
-                onAccepted: page.runSearch(text)
-                Keys.onEscapePressed: page.closeSearch()
-                Keys.onUpPressed: page.nextHit(true)
-                Keys.onDownPressed: page.nextHit(false)
-            }
-            QQC2.Label {
-                visible: page.searchQuery.length > 0
-                font.pointSize: Style.smallPt
-                color: Kirigami.Theme.disabledTextColor
-                text: page.searchHits.length === 0 ? i18nc("search in chat", "No results")
-                                                   : i18nc("search hit %1 of %2", "%1/%2", page.searchIndex + 1, page.searchHits.length)
-            }
-            QQC2.ToolButton {
-                implicitWidth: Style.touchTarget
-                implicitHeight: Style.touchTarget
-                icon.name: "go-up"
-                display: QQC2.AbstractButton.IconOnly
-                text: i18nc("@action:button", "Older result")
-                enabled: page.searchIndex >= 0 && page.searchIndex < page.searchHits.length - 1
-                onClicked: page.nextHit(true)
-            }
-            QQC2.ToolButton {
-                implicitWidth: Style.touchTarget
-                implicitHeight: Style.touchTarget
-                icon.name: "go-down"
-                display: QQC2.AbstractButton.IconOnly
-                text: i18nc("@action:button", "Newer result")
-                enabled: page.searchIndex > 0
-                onClicked: page.nextHit(false)
-            }
-            QQC2.ToolButton {
-                implicitWidth: Style.touchTarget
-                implicitHeight: Style.touchTarget
-                icon.name: "dialog-close"
-                display: QQC2.AbstractButton.IconOnly
-                text: i18nc("@action:button", "Close search")
-                onClicked: page.closeSearch()
+
+        CallBar {
+            id: callBar
+            Layout.fillWidth: true
+            visible: Sigmo.call.active && !page.win.twoColumns && !page.win.callPageShown
+            onClicked: page.win.showCall()
+        }
+
+        QQC2.ToolBar {
+            id: searchBar
+            Layout.fillWidth: true
+            visible: page.searching
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                Kirigami.SearchField {
+                    id: searchField
+                    Layout.fillWidth: true
+                    placeholderText: i18nc("@info:placeholder", "Search in this chat")
+                    delaySearch: true
+                    onAccepted: page.runSearch(text)
+                    Keys.onEscapePressed: page.closeSearch()
+                    Keys.onUpPressed: page.nextHit(true)
+                    Keys.onDownPressed: page.nextHit(false)
+                }
+                QQC2.Label {
+                    visible: page.searchQuery.length > 0
+                    font.pointSize: Style.smallPt
+                    color: Kirigami.Theme.disabledTextColor
+                    text: page.searchHits.length === 0 ? i18nc("search in chat", "No results")
+                                                       : i18nc("search hit %1 of %2", "%1/%2", page.searchIndex + 1, page.searchHits.length)
+                }
+                QQC2.ToolButton {
+                    implicitWidth: Style.touchTarget
+                    implicitHeight: Style.touchTarget
+                    icon.name: "go-up"
+                    display: QQC2.AbstractButton.IconOnly
+                    text: i18nc("@action:button", "Older result")
+                    enabled: page.searchIndex >= 0 && page.searchIndex < page.searchHits.length - 1
+                    onClicked: page.nextHit(true)
+                }
+                QQC2.ToolButton {
+                    implicitWidth: Style.touchTarget
+                    implicitHeight: Style.touchTarget
+                    icon.name: "go-down"
+                    display: QQC2.AbstractButton.IconOnly
+                    text: i18nc("@action:button", "Newer result")
+                    enabled: page.searchIndex > 0
+                    onClicked: page.nextHit(false)
+                }
+                QQC2.ToolButton {
+                    implicitWidth: Style.touchTarget
+                    implicitHeight: Style.touchTarget
+                    icon.name: "dialog-close"
+                    display: QQC2.AbstractButton.IconOnly
+                    text: i18nc("@action:button", "Close search")
+                    onClicked: page.closeSearch()
+                }
             }
         }
     }
@@ -340,6 +357,23 @@ Kirigami.Page {
             }
         }
 
+        // Calls with the person of a one-to-one chat; during a call they lead back to it.
+        Repeater {
+            model: page.canCall ? [false, true] : []
+            delegate: QQC2.ToolButton {
+                required property bool modelData
+                objectName: modelData ? "videoCallButton" : "callButton"
+                implicitWidth: Style.touchTarget
+                implicitHeight: Style.touchTarget
+                icon.name: modelData ? "camera-video" : "call-start"
+                display: QQC2.AbstractButton.IconOnly
+                text: modelData ? i18nc("@action:button", "Video call") : i18nc("@action:button", "Call")
+                QQC2.ToolTip.text: text
+                QQC2.ToolTip.visible: hovered
+                onClicked: Sigmo.call.active ? page.win.showCall() : Sigmo.call.start(page.threadId, modelData)
+            }
+        }
+
         QQC2.ToolButton {
             implicitWidth: Style.touchTarget
             implicitHeight: Style.touchTarget
@@ -429,6 +463,7 @@ Kirigami.Page {
 
         delegate: MessageDelegate {
             isGroup: page.isGroup
+            canCall: page.canCall
             maxBubbleWidth: list.bubbleMax
             selected: (page.menuMessage !== null && page.menuMessage.id === messageId && messageMenu.opened)
                       || (page.searchIndex >= 0 && page.searchIndex < page.searchHits.length && page.searchHits[page.searchIndex].id === messageId)
@@ -457,6 +492,7 @@ Kirigami.Page {
                 Sigmo.votePoll(page.threadId, m.author, m.ts, options);
             }
             onPollEnd: Sigmo.endPoll(page.threadId, messages.get(index).ts)
+            onCallBack: video => Sigmo.call.start(page.threadId, video)
         }
 
         // Typing bubble sits below the newest message.

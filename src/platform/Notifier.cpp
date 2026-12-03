@@ -84,6 +84,7 @@ Notifier::Notifier(CoreBackend *core, QObject *parent)
 Notifier::~Notifier()
 {
     // Notifications stay on screen without us, but their actions would be dead.
+    stopRinging();
     clearAll();
 }
 
@@ -215,8 +216,8 @@ void Notifier::handleCoreEvent(const QString &type, const QJsonObject &payload)
         show(payload);
     } else if (type == "notify_clear"_L1) {
         clearThread(payload.value("thread"_L1).toString());
-    } else if (type == "call_incoming"_L1) {
-        showCall(payload.value("thread"_L1).toString(), payload.value("video"_L1).toBool());
+    } else if (type == "call_state"_L1) {
+        showCall(payload);
     } else if (type == "result"_L1 && !m_replies.isEmpty()) {
         const QString thread = m_replies.take(payload.value(u"id").toInteger());
         if (!thread.isEmpty() && !payload.value(u"ok").toBool()) {
@@ -332,24 +333,104 @@ void Notifier::present(const QString &key, Note &note, bool alert)
     // An existing notification updates itself after the setters.
 }
 
-void Notifier::showCall(const QString &thread, bool video)
+void Notifier::setCaller(KNotification *n, const QString &thread)
 {
-    if (!m_enabled || thread.isEmpty() || thread == m_activeThread) {
+    const bool hidden = m_preview == Settings::Preview::Hidden;
+    const QJsonObject t = m_core && !hidden ? m_core->query(QJsonObject{{u"q"_s, u"thread"_s}, {u"thread"_s, thread}}).toObject() : QJsonObject();
+    n->setText(hidden ? QString() : titleFor(thread, t.value("title"_L1).toString()));
+    const QString aci = thread.startsWith("c:"_L1) ? thread.mid(2) : QString();
+    const QString avatar = m_contacts && !aci.isEmpty() ? m_contacts->avatar(aci, t.value("avatar"_L1).toString()) : t.value("avatar"_L1).toString();
+    if (!hidden && !avatar.isEmpty() && QFileInfo::exists(avatar))
+        n->setPixmap(QPixmap(avatar));
+    else
+        n->setIconName(u"org.sigmo.Sigmo"_s);
+}
+
+void Notifier::showCall(const QJsonObject &call)
+{
+    const QString callId = call.value("call_id"_L1).toString();
+    const QString thread = call.value("thread"_L1).toString();
+    const QString state = call.value("state"_L1).toString();
+    const bool video = call.value("video"_L1).toBool();
+    if (state == "incoming"_L1) {
+        ring(callId, thread, video);
         return;
     }
-    auto *n = createResident(u"call"_s, this);
-    n->setIconName(u"org.sigmo.Sigmo"_s);
+    if (callId == m_ringCallId)
+        stopRinging();
+    // Rang here and nobody answered: the caller gave up, nobody took it, or it was over before it could ring.
+    const QString reason = call.value("reason"_L1).toString();
+    if (state == "ended"_L1 && call.value("direction"_L1).toString() == "incoming"_L1 && call.value("connected_at"_L1).toInteger() == 0
+        && (reason == "missed"_L1 || reason == "hangup_remote"_L1 || reason == "too_old"_L1)) {
+        showMissedCall(thread, video);
+    }
+}
+
+void Notifier::ring(const QString &callId, const QString &thread, bool video)
+{
+    if (m_ring && m_ringCallId == callId)
+        return;
+    stopRinging();
+    m_ringCallId = callId;
+    // No timeout: it rings until the call stops ringing; resident keeps it usable once its popup is gone.
+    auto *n = new KNotification(u"call"_s, KNotification::Persistent | KNotification::LoopSound, this);
+    n->setComponentName(ComponentName);
+    n->setHint(u"resident"_s, true);
     n->setHint(u"category"_s, u"call.incoming"_s);
-    const QString title = video ? i18nc("@title notification", "Incoming video call") : i18nc("@title notification", "Incoming call");
-    const QString caller = m_preview == Settings::Preview::Hidden ? QString() : titleFor(thread, {});
-    n->setTitle(caller.isEmpty() ? title : i18nc("@title notification: kind of call, caller", "%1 from %2", title, caller));
-    n->setText(i18n("Sigmo cannot take calls yet. Answer on your phone or another device."));
+    n->setUrgency(KNotification::CriticalUrgency);
+    n->setTitle(video ? i18nc("@title notification", "Incoming video call") : i18nc("@title notification", "Incoming call"));
+    setCaller(n, thread);
+    KNotificationAction *open = n->addDefaultAction(i18nc("@action show the call", "Show"));
+    connect(open, &KNotificationAction::activated, this, [this, n] {
+        Q_EMIT openCallRequested(n->xdgActivationToken());
+    });
+    KNotificationAction *accept = n->addAction(i18nc("@action take the call", "Accept"));
+    connect(accept, &KNotificationAction::activated, this, [this, n, callId, video] {
+        Q_EMIT acceptCallRequested(callId, video, n->xdgActivationToken());
+    });
+    KNotificationAction *decline = n->addAction(i18nc("@action turn the call down", "Decline"));
+    connect(decline, &KNotificationAction::activated, this, [this, callId] {
+        Q_EMIT declineCallRequested(callId);
+    });
+    m_ring = n;
+    qCInfo(lcNotify) << "ringing, video:" << video;
+    n->sendEvent();
+}
+
+void Notifier::stopRinging()
+{
+    m_ringCallId.clear();
+    if (m_ring) {
+        qCInfo(lcNotify) << "ringing stopped";
+        closeReliably(std::exchange(m_ring, nullptr));
+    }
+}
+
+void Notifier::showMissedCall(const QString &thread, bool video)
+{
+    if (thread.isEmpty())
+        return;
+    if (auto old = m_missed.take(thread))
+        closeReliably(old);
+    auto *n = createResident(u"callMissed"_s, this);
+    n->setTitle(video ? i18nc("@title notification", "Missed video call") : i18nc("@title notification", "Missed call"));
+    setCaller(n, thread);
     KNotificationAction *open = n->addDefaultAction(i18nc("@action open the chat", "Open"));
     connect(open, &KNotificationAction::activated, this, [this, thread, n] {
         Q_EMIT openThread(thread, n->xdgActivationToken());
         n->close();
     });
-    qCInfo(lcNotify) << "call notification shown, video:" << video;
+    KNotificationAction *back = n->addAction(i18nc("@action call the person back", "Call back"));
+    connect(back, &KNotificationAction::activated, this, [this, thread, video, n] {
+        Q_EMIT callBackRequested(thread, video, n->xdgActivationToken());
+        n->close();
+    });
+    connect(n, &KNotification::closed, this, [this, thread, n] {
+        if (m_missed.value(thread) == n)
+            m_missed.remove(thread);
+    });
+    m_missed.insert(thread, n);
+    qCInfo(lcNotify) << "missed call notification shown, video:" << video;
     n->sendEvent();
 }
 
@@ -454,6 +535,8 @@ void Notifier::markRead(const QString &key)
 
 void Notifier::clearThread(const QString &thread)
 {
+    if (auto missed = m_missed.take(thread))
+        closeReliably(missed);
     const QString key = keyFor(thread);
     auto it = m_notes.find(key);
     if (it == m_notes.end() || !it->chats.contains(thread)) {
@@ -480,6 +563,10 @@ void Notifier::clearThread(const QString &thread)
 
 void Notifier::clearAll()
 {
+    for (const auto &missed : std::exchange(m_missed, {})) {
+        if (missed)
+            closeReliably(missed);
+    }
     const auto notes = std::exchange(m_notes, {});
     for (const Note &note : notes) {
         if (note.notification) {

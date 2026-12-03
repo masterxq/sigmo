@@ -4,11 +4,14 @@
 //   sigmo-ui-preview --out DIR [--sizes 415x920,920x415] [--states chatlist,chat:<thread>,menu] [--dark] [--lang de]
 //   sigmo-ui-preview --unregistered --states welcome,register:phone,link --out DIR
 //   sigmo-ui-preview --states unlinked,chat:Mia,menu:Mia --out DIR   (the phone unlinks the demo device first)
+//   sigmo-ui-preview --states call:Mia,accept,callbar,chat:Mia,hangup --out DIR   (a call with the demo person;
+//                                     videocall:Mia for video, SIGMO_CAMERA_SOURCE=test for a camera picture)
 //   sigmo-ui-preview --check          load all pages offscreen, exit 1 on QML warnings
 //   sigmo-ui-preview --states chatlist,chat:Mia --count --delay 1500
 //                                     object counts per state; with QT_LOGGING_RULES=sigmo.perf.debug=true also the
 //                                     time until each navigation step is on screen
 //   sigmo-ui-preview                  interactive window with live simulation
+#include "CallSession.h"
 #include "PerfDiagnostics.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
@@ -203,6 +206,7 @@ int main(int argc, char **argv)
                           QStringLiteral("details:Lena"), QStringLiteral("person:Wander"), QStringLiteral("listsearch:a"),
                           QStringLiteral("joingroup:Emma"), QStringLiteral("joingroup:Finn"), QStringLiteral("mention:Wander"),
                           QStringLiteral("stickers:Mia"), QStringLiteral("poll:Wander"),
+                          QStringLiteral("calls"), QStringLiteral("callpage"),
                           // last: the phone unlinks the device, its chats stay readable
                           QStringLiteral("unlinked"), QStringLiteral("chat:Mia"), QStringLiteral("menu:Mia"),
                           QStringLiteral("details:Wander"), QStringLiteral("relink"), QStringLiteral("relink:register")};
@@ -248,6 +252,29 @@ int main(int argc, char **argv)
                 arg = threadByTitle(arg);
             if (name == QLatin1String("captcha"))
                 session.sendCaptcha();
+            // Calls with the demo counterpart: "call:<thread>" / "videocall:<thread>" ring here, "accept" takes the
+            // call (with the camera for a video call), "hangup" ends it; each shows the call page, "callbar" the
+            // chat list during the call.
+            CallSession *call = SigmoModels::api()->call();
+            const auto waitForCall = [call](const QStringList &states) {
+                for (int i = 0; i < 100 && !states.contains(call->state()); ++i)
+                    wait(100);
+                return states.contains(call->state());
+            };
+            if (name == QLatin1String("call") || name == QLatin1String("videocall")) {
+                session.incomingCall(arg, name == QLatin1String("videocall"));
+                if (!waitForCall({QStringLiteral("incoming")}))
+                    qWarning("no incoming call from the demo counterpart");
+            } else if (name == QLatin1String("accept")) {
+                call->accept(call->video());
+                waitForCall({QStringLiteral("connected")});
+            } else if (name == QLatin1String("hangup")) {
+                call->hangup();
+                waitForCall({QStringLiteral("ended")});
+            }
+            const QString hookName = name == QLatin1String("videocall") || name == QLatin1String("accept") || name == QLatin1String("hangup")
+                ? QStringLiteral("call")
+                : name;
             // The phone unlinks this device; every later state shows the read-only chats.
             if (name == QLatin1String("unlinked")) {
                 session.unlink();
@@ -268,7 +295,7 @@ int main(int argc, char **argv)
                 QMetaObject::invokeMethod(window, "preview", Q_ARG(QVariant, QStringLiteral("chat")), Q_ARG(QVariant, arg));
             } else {
                 QVariant ok;
-                QMetaObject::invokeMethod(window, "preview", Q_RETURN_ARG(QVariant, ok), Q_ARG(QVariant, name), Q_ARG(QVariant, arg));
+                QMetaObject::invokeMethod(window, "preview", Q_RETURN_ARG(QVariant, ok), Q_ARG(QVariant, hookName), Q_ARG(QVariant, arg));
                 if (!ok.toBool()) {
                     qWarning("preview state %s failed", qPrintable(state));
                     ++failures;

@@ -6,6 +6,7 @@
 
 class AddressBook;
 class Application;
+class CallInhibitor;
 class ClockJumpDetector;
 class ContactDirectory;
 class CoreBackend;
@@ -33,7 +34,8 @@ public:
     AddressBook *addressBook() const { return m_addressBook; }
     ContactDirectory *contacts() const { return m_contacts; }
 
-    // Connects the QML API: active chat and window state, sync status, fetch requests, replies from notifications.
+    // Connects the QML API: active chat and window state, sync status, fetch requests, replies from notifications,
+    // the call (answers from its notification, inhibitors).
     void attachApi(SigmoApi *api);
 
     // Starts scheduling; call once the first start attempt of the core is over.
@@ -64,6 +66,7 @@ private:
     ContactDirectory *m_contacts;
     Notifier *m_notifier;
     TrayIndicator *m_tray;
+    CallInhibitor *m_callInhibitor;
     // The problem notification stands for a send challenge (cleared when it is solved).
     bool m_captchaProblem = false;
     // The tray and a notification say that the service no longer accepts this device.

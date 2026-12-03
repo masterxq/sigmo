@@ -159,13 +159,6 @@ Kirigami.ApplicationWindow {
         function onCommandFailed(id, cmd, error, text) {
             root.showPassiveNotification(text, "long");
         }
-        // Calls are not supported. The system notification says where to answer, except for the chat on screen:
-        // there a short hint does, instead of a dialog that interrupts whatever the user does.
-        function onCallIncoming(thread, video) {
-            if (Sigmo.windowActive && thread === Sigmo.activeThread)
-                root.showPassiveNotification(i18n("%1 is calling. Calls are not supported in Sigmo yet, please answer on another device.",
-                                                  Sigmo.thread(thread).title || ""), "long");
-        }
         function onErrorOccurred(scope, message) {
             root.showPassiveNotification(message, "long");
         }
@@ -185,9 +178,51 @@ Kirigami.ApplicationWindow {
                                                                            : error;
         }
     }
+    // ---- calls: the call page comes up for every new call (ringing here or started here) and on request (the
+    // ringing notification, "back to the call"); it closes itself once the call has ended.
+    property Kirigami.Page callPage: null
+    readonly property bool callPageShown: !!callPage && callPage.visible
+    property string shownCallId
+    Connections {
+        target: Sigmo.call
+        function onChanged() {
+            if (Sigmo.call.active && Sigmo.call.callId !== root.shownCallId && Sigmo.hasAccount)
+                root.showCall();
+        }
+        function onShowRequested() {
+            root.showCall();
+        }
+    }
+    function showCall() {
+        if (!Sigmo.call.active && Sigmo.call.state !== "ended")
+            return;
+        shownCallId = Sigmo.call.callId;
+        if (callPage && pageStack.layers.find(p => p === callPage)) {
+            while (pageStack.layers.depth > 1 && pageStack.layers.currentItem !== callPage)
+                pageStack.layers.pop();
+            return;
+        }
+        callPage = openCallPage();
+        if (callPage)
+            callPage.done.connect(closeCall);
+    }
+    // The call page over the whole window, without header.
+    function openCallPage() {
+        const page = openLayer("pages/CallPage.qml");
+        if (page)
+            page.globalToolBarStyle = Kirigami.ApplicationHeaderStyle.None;
+        return page;
+    }
+    function closeCall() {
+        while (callPage && pageStack.layers.find(p => p === callPage))
+            pageStack.layers.pop();
+    }
+
     Component.onCompleted: {
         shownRegistered = Sigmo.registered;
         resetStack();
+        if (Sigmo.call.active)
+            showCall();
         if (Sigmo.sendCaptchaToken.length > 0)
             openCaptchaDialog();
         // A group link that came in before the window existed.
@@ -578,7 +613,7 @@ Kirigami.ApplicationWindow {
                 chatListPage.showArchive = state === "archive";
                 chatListPage.previewSearch(state === "listsearch" ? arg : "");
             }
-            if (pageStack.depth > 1 && state !== "chat" && state !== "back" && state !== "menu" && state !== "details" && state !== "person" && state !== "incoming-call" && state !== "reactions" && state !== "search" && state !== "copied")
+            if (pageStack.depth > 1 && state !== "chat" && state !== "back" && state !== "menu" && state !== "details" && state !== "person" && state !== "reactions" && state !== "search" && state !== "call" && state !== "copied")
                 closeThread();
         }
         switch (state) {
@@ -688,10 +723,20 @@ Kirigami.ApplicationWindow {
         case "captcha":
             openCaptchaDialog();
             return true;
-        case "incoming-call":
-            openThread(arg);
-            Sigmo.callIncoming(arg, false);
+        case "calls":
+            openLayer("pages/CallLogPage.qml");
             return true;
+        case "call":
+            // The call (preview.cpp lets a demo person call first, or answers): its page.
+            showCall();
+            return callPage !== null;
+        case "callbar":
+            // The call goes on behind the chat list.
+            listMode = "full";
+            return Sigmo.call.active;
+        case "callpage":
+            // The page without a call (load check).
+            return openCallPage() !== null;
         case "starting":
         case "dberror":
         case "keyerror":

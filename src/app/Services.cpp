@@ -5,8 +5,10 @@
 #include "bridge/CoreBackend.h"
 #include "log/Log.h"
 #include "log/LogCategories.h"
+#include "models/CallSession.h"
 #include "models/SigmoApi.h"
 #include "platform/AddressBook.h"
+#include "platform/CallInhibitor.h"
 #include "platform/ClockJumpDetector.h"
 #include "platform/ContactDirectory.h"
 #include "platform/NetworkMonitor.h"
@@ -55,6 +57,7 @@ Services::Services(CoreBackend *core, Application *app, Settings *settings, QObj
     , m_contacts(new ContactDirectory(core, m_addressBook, this))
     , m_notifier(new Notifier(core, this))
     , m_tray(new TrayIndicator(core, this))
+    , m_callInhibitor(new CallInhibitor(m_sleep, this))
 {
     // Scheduler inputs.
     connect(m_network, &NetworkMonitor::networkChanged, m_scheduler, &SyncScheduler::setNetwork);
@@ -143,6 +146,35 @@ void Services::attachApi(SigmoApi *api)
         useToken(token);
         m_app->openThread(thread);
         QMetaObject::invokeMethod(m_api, [this, thread] { m_api->focusComposer(thread); }, Qt::QueuedConnection);
+    });
+
+    CallSession *call = api->call();
+    connect(call, &CallSession::changed, this, [this, call] {
+        m_callInhibitor->setKeepAwake(call->keepAwake());
+        m_callInhibitor->setKeepScreenOn(call->keepScreenOn());
+    });
+    connect(m_notifier, &Notifier::acceptCallRequested, this, [this, call](const QString &callId, bool video, const QString &token) {
+        if (call->callId() != callId) {
+            return;
+        }
+        useToken(token);
+        m_app->showWindow();
+        call->accept(video);
+    });
+    connect(m_notifier, &Notifier::declineCallRequested, call, [call](const QString &callId) {
+        if (call->callId() == callId) {
+            call->decline();
+        }
+    });
+    connect(m_notifier, &Notifier::openCallRequested, this, [this, call](const QString &token) {
+        useToken(token);
+        m_app->showWindow();
+        Q_EMIT call->showRequested();
+    });
+    connect(m_notifier, &Notifier::callBackRequested, this, [this, call](const QString &thread, bool video, const QString &token) {
+        useToken(token);
+        m_app->showWindow();
+        call->start(thread, video);
     });
     publishSyncStatus();
 }

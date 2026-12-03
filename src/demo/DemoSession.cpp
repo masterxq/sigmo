@@ -102,6 +102,11 @@ void DemoSession::incomingCall(const QString &thread, bool video)
     demoCommand(u"call"_s, thread, video);
 }
 
+void DemoSession::endCall()
+{
+    demoCommand(u"call_end"_s);
+}
+
 void DemoSession::sendCaptcha()
 {
     demoCommand(u"send_captcha"_s);

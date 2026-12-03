@@ -23,4 +23,5 @@ Q_DECLARE_LOGGING_CATEGORY(lcTray) // sigmo.tray
 Q_DECLARE_LOGGING_CATEGORY(lcContacts) // sigmo.contacts: contact directory and phone book
 Q_DECLARE_LOGGING_CATEGORY(lcUi) // sigmo.ui: SigmoApi and models
 Q_DECLARE_LOGGING_CATEGORY(lcVoice) // sigmo.voice: recording voice messages
+Q_DECLARE_LOGGING_CATEGORY(lcCall) // sigmo.call: calls (state, ringing, inhibitors, camera)
 Q_DECLARE_LOGGING_CATEGORY(lcPerf) // sigmo.perf: time until navigation steps are on screen (debug)
