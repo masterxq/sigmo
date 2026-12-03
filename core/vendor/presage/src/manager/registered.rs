@@ -89,6 +89,8 @@ pub struct Registered {
     pub(crate) link_preview_client: OnceLock<reqwest::Client>,
     // Sigmo: group credentials shared by all groups managers of this account.
     pub(crate) groups_credentials: Arc<std::sync::Mutex<GroupCredentials>>,
+    // Sigmo: one send at a time (see `Manager::sending`).
+    pub(crate) send_lock: Arc<Mutex<()>>,
 
     pub(crate) data: Arc<RegistrationData>,
 }
@@ -146,6 +148,7 @@ impl Registered {
             unidentified_sender_certificate: Default::default(),
             link_preview_client: Default::default(),
             groups_credentials: Default::default(),
+            send_lock: Default::default(),
             data: Arc::new(data),
         }
     }
@@ -661,6 +664,7 @@ impl<S: Store> Manager<S, Registered> {
             groups_manager: GroupsManager<SharedCredentialsCache>,
             service_ids: ServiceIds,
             message_sender: MessageSender<AciStore>,
+            send_lock: Arc<Mutex<()>>,
             account_entropy_pool: Option<AccountEntropyPool>,
             registration_type: RegistrationType,
         }
@@ -711,6 +715,7 @@ impl<S: Store> Manager<S, Registered> {
             groups_manager: Box::pin(self.groups_manager()).await?,
             service_ids: self.state.data.service_ids.clone(),
             message_sender: self.new_message_sender().await?,
+            send_lock: self.state.send_lock.clone(),
             account_entropy_pool: self.account_entropy_pool().await?,
             registration_type: self.registration_type(),
         };
@@ -790,11 +795,13 @@ impl<S: Store> Manager<S, Registered> {
                                             RequestType::Keys => {
                                                 let mut message_sender =
                                                     state.message_sender.clone();
+                                                let send_lock = state.send_lock.clone();
                                                 let account_entropy_pool = state
                                                     .account_entropy_pool
                                                     .as_ref()
                                                     .map(|aep| aep.to_string());
                                                 tokio::task::spawn_local(async move {
+                                                    let _sending = send_lock.lock_owned().await;
                                                     let result = message_sender.send_sync_message(SyncMessage {
                                                         content: Some(SyncContent::Keys(libsignal_service::content::sync_message::Keys {
                                                             account_entropy_pool,
@@ -1019,7 +1026,9 @@ impl<S: Store> Manager<S, Registered> {
                                 debug!("device does not have the needed keys; requesting from primary device");
 
                                 let mut message_sender = state.message_sender.clone();
+                                let send_lock = state.send_lock.clone();
                                 tokio::task::spawn_local(async move {
+                                    let _sending = send_lock.lock_owned().await;
                                     let result = message_sender
                                         .send_sync_message(SyncMessage {
                                             content: Some(SyncContent::Request(
@@ -1145,6 +1154,7 @@ impl<S: Store> Manager<S, Registered> {
     ) -> Result<(), Error<S::Error>> {
         let mut sender = self.new_message_sender().await?;
         let me: ServiceId = self.state.data.service_ids.aci().into();
+        let _sending = self.sending().await;
         let results = sender
             .send_message_to_group([(me, None, false)], message, timestamp, false)
             .await;
@@ -1194,6 +1204,7 @@ impl<S: Store> Manager<S, Registered> {
 
         ensure_data_message_timestamp(&mut content_body, timestamp);
 
+        let sending = self.sending().await;
         let sent = sender
             .send_message(
                 &recipient,
@@ -1204,6 +1215,7 @@ impl<S: Store> Manager<S, Registered> {
                 online_only,
             )
             .await;
+        drop(sending);
         log_send_result(timestamp, &sent);
         sent?;
 
@@ -1391,9 +1403,11 @@ impl<S: Store> Manager<S, Registered> {
         }
 
         let online_only = false;
+        let sending = self.sending().await;
         let results = sender
             .send_message_to_group(recipients, content_body.clone(), timestamp, online_only)
             .await;
+        drop(sending);
         for result in &results {
             log_send_result(timestamp, result);
         }
@@ -1686,10 +1700,10 @@ impl<S: Store> Manager<S, Registered> {
             content: Some(SyncContent::CallEvent(event.clone())),
             ..SyncMessage::with_padding(&mut rand::rng())
         };
-        self.new_message_sender()
-            .await?
-            .send_sync_message(sync_message.clone())
-            .await?;
+        let mut sender = self.new_message_sender().await?;
+        let sending = self.sending().await;
+        sender.send_sync_message(sync_message.clone()).await?;
+        drop(sending);
 
         let aci = self.state.data.service_ids.aci();
         // Filed under the start of the call.
@@ -1736,6 +1750,14 @@ impl<S: Store> Manager<S, Registered> {
     }
 
     /// Creates a new message sender.
+    /// Sigmo: held while a message is encrypted and sent. Encrypting loads a session, advances its chain and
+    /// stores it again, with awaits in between; two sends to the same device at the same time (an outbox flush
+    /// and a call message, say) would otherwise use the same counter, and the recipient drops the second as a
+    /// duplicate.
+    async fn sending(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.state.send_lock.clone().lock_owned().await
+    }
+
     async fn new_message_sender(&self) -> Result<MessageSender<S::AciStore>, Error<S::Error>> {
         let identified_websocket = self.identified_websocket(false).await?;
         let unidentified_websocket = self.unidentified_websocket().await?;
@@ -1827,6 +1849,7 @@ impl<S: Store> Manager<S, Registered> {
     ) -> Result<(), Error<S::Error>> {
         let aci = self.state.data.service_ids.aci();
         let mut sender = self.new_message_sender().await?;
+        let _sending = self.sending().await;
         sender
             .send_contact_details(&ServiceId::Aci(aci), None, contacts, false, true)
             .await?;
