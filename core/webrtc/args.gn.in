@@ -45,6 +45,8 @@ rtc_use_h264 = false
 rtc_use_h265 = false
 proprietary_codecs = false
 rtc_use_pipewire = false
+# RingRTC passes its own audio device module (cubeb, PulseAudio), WebRTC's ALSA/PulseAudio module is unused
+rtc_include_internal_audio_device = false
 use_glib = false
 use_system_libjpeg = true  # only referenced by test targets
 use_llvm_libatomic = false
