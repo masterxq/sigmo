@@ -118,10 +118,12 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `submit_captcha` | `captcha` (Token aus `signalcaptcha://…`, Präfix wird entfernt), `token` (aus `captcha_required`, optional = der offene) | löst die Server-Prüfung, danach sendet die Warteschlange weiter; Fehler `no_challenge`, `captcha rejected: …` |
 | `set_options` | `read_receipts`, `typing_indicators`, `link_previews` (je bool), `auto_download_max_bytes` (Zahl, 0 = aus), je optional, fehlt = unverändert | `data` wie Abfrage `options`; bei Änderung Ereignis `options`; auf dem Hauptgerät Sync der Schalter an gekoppelte Geräte |
 | `request_sync` | `what` `contacts`/`blocked`/`config`/`groups` | fordert beim Hauptgerät erneut an (`contacts` liest zusätzlich den Storage Service) bzw. gleicht den Storage Service ab (`groups`); Ereignisse `sync`; nur auf gekoppelten Geräten (sonst `not_supported`). Ist Sigmo selbst das Hauptgerät, beantwortet es solche Anfragen seiner gekoppelten Geräte: Kontakte (Nummer, Adressbuchname, Timer), Blockliste, Einstellungen; die Schlüssel beantwortet presage |
-| `call_start` | `thread` (Einzelchat), `video` (bool) | Anruf beginnen (siehe Anrufe): `data {call_id}`, danach `call_state`; Fehler `busy` (es läuft schon ein Anruf), `blocked`, `not_supported` (Gruppen, `n:self`), `calls_unavailable` |
-| `call_accept` | `call_id`, `video` (bool, eigene Kamera an) | eingehenden Anruf annehmen; `data {call_id}`; Fehler `not_found` (Anruf schon vorbei) |
+| `call_start` | `thread` (Einzel- oder Gruppenchat), `video` (bool), `ring` (bool, nur Gruppen, optional) | Anruf beginnen bzw. einem Gruppenanruf beitreten (siehe Anrufe, Gruppenanrufe): `data {call_id}`, danach `call_state`; Fehler `busy` (es läuft schon ein Anruf), `blocked`, `not_member` (Gruppe verlassen), `full` (Gruppenanruf voll), `not_supported` (`n:self`, Chat per Nummer), `calls_unavailable` |
+| `call_accept` | `call_id`, `video` (bool, eigene Kamera an) | eingehenden Anruf annehmen (Gruppe: beitreten); `data {call_id}`; Fehler `not_found` (Anruf schon vorbei) |
 | `call_decline` | `call_id` | eingehenden Anruf ablehnen (`call_state` `ended`, `reason:"declined_local"`) |
-| `call_hangup` | `call_id` | auflegen bzw. ausgehenden Anruf abbrechen |
+| `call_hangup` | `call_id` | auflegen bzw. ausgehenden Anruf abbrechen (Gruppe: verlassen) |
+| `call_video_request` | `call_id`, `requests` `[{demux_id, width, height}]` | nur Gruppen: in welcher Größe (Pixel der Kachel, 0 = nicht sichtbar) die Oberfläche das Bild jedes Teilnehmers zeigt; der SFU schickt danach passende Auflösungen (siehe Gruppenanrufe) |
+| `group_call_peek` | `thread` (Gruppe) | fragt den SFU, ob in der Gruppe ein Anruf läuft und wer drin ist; Ergebnis in `thread.group_call` (`thread_updated`); `data {group_call}` (Objekt oder null); Fehler `not_member`, `calls_unavailable` |
 | `call_set` | `call_id`, `mic` (bool), `video` (bool), je optional | Mikrofon stumm bzw. eigene Kamera an/aus; die Gegenseite erfährt es; `call_state` |
 | `call_log_delete` | `call_ids` `[call_id]` | Einträge aus der Anrufliste löschen (`message_removed`), geht an die eigenen Geräte; `data {removed}` |
 | `call_log_clear` | | ganze Anrufliste löschen, geht an die eigenen Geräte; `data {removed}` |
@@ -134,7 +136,7 @@ Fehlertexte (`result.error`, maschinenlesbar am Anfang, ggf. mit Erläuterung na
 `no_registration_session`, `wrong_code`, `registration_lock`, `session_expired`, `poll_ended`, `unknown group: …`,
 `invalid group: …`, `invalid thread id: …`, `message not found`, `empty message`, `missing seconds`,
 `invalid seconds: …`, `provisioning_expired`, `linking_failed: …`, `cancelled`, `invalid_link`, `link_inactive`,
-`invalid_time`, `busy`, `blocked`, `calls_unavailable`. Andere Fehler sind freier Text.
+`invalid_time`, `busy`, `blocked`, `full`, `calls_unavailable`. Andere Fehler sind freier Text.
 Fehler von `sigmo_core_start` siehe Brücke.
 
 ## Demo-Modus
@@ -189,6 +191,8 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `typing` | `thread`, `started` (Vorgabe true) | Tippanzeige |
 | `call` | `thread`, `video` | die Demo-Person ruft an (echter Anruf mit der Demo-Gegenstelle, siehe Anrufe) |
 | `call_end` | | die Demo-Gegenstelle legt auf |
+| `group_call` | `thread` (Gruppe), `from` (optional, Schlüssel eines Mitglieds), `ring` (bool), `video` (bool) | das Mitglied startet einen Gruppenanruf bzw. tritt dem laufenden bei (siehe Gruppenanrufe); mit `ring` klingelt es hier |
+| `group_call_end` | `thread` | alle Demo-Personen verlassen den Gruppenanruf (ein Klingeln endet als verpasst) |
 | `send_captcha` | | der Dienst verlangt vor dem nächsten Senden eine Prüfung (`captcha_required`); `submit_captcha` mit beliebigem `captcha` löst sie |
 | `phone_state` | `thread`, `muted_until`, `archived` (je optional) | das Telefon schaltet den Chat stumm bzw. archiviert ihn: neuer Eintrag im Storage Service der Attrappe, `FetchLatest` an dieses Gerät; Fehler, wenn das Telefon keinen Eintrag für den Chat hat |
 | `unlink` | | das Telefon entkoppelt dieses Gerät: die Verbindung endet, der Dienst lehnt das Gerät ab (Zustand `unlinked` nach der dritten Ablehnung, etwa 2 x `auth_recheck_ms`); `link_secondary` koppelt wieder |
@@ -216,7 +220,7 @@ Code eines echten Kontos; der Kern baut im Demo-Modus nie eine Verbindung auf un
 | `thread_removed` | `thread`, `merged_into` (nur wenn ein Chat per Nummer zum Chat des Kontos wurde: dessen ID; die Oberfläche zeigt dann ihn) |
 | `typing` | `thread`, `author`, `started` |
 | `unread_total` | `count` - Summe `unread` aller nicht stummgeschalteten Threads (archivierte zählen mit); kommt auch einmal beim Start |
-| `notify` | `thread`, `message_id`, `title` (Chatname), `body` (Text, sonst wie `thread.last_snippet`), `mentions` und `kind` (wie `thread.last_mentions`/`last_kind`), `author` (ACI des Autors), `sender_name` (sein Name), `avatar` - nur für neue, ungelesene Nachrichten (`kind:"text"`) von anderen, nicht für eigene oder Systemnachrichten; in stummen Chats nur, wenn die Nachricht uns erwähnt und der Chat das erlaubt (Storage-Service-Feld `dontNotifyForMentionsIfMuted` der Gruppe nicht gesetzt; ohne Eintrag erlaubt, wie bei Signal); auf einem neu gekoppelten Gerät erst nach dem ersten Lesen des Storage Service |
+| `notify` | `thread`, `message_id`, `title` (Chatname), `body` (Text, sonst wie `thread.last_snippet`), `mentions` und `kind` (wie `thread.last_mentions`/`last_kind`), `author` (ACI des Autors), `sender_name` (sein Name), `avatar` - nur für neue, ungelesene Nachrichten (`kind:"text"`) von anderen, nicht für eigene oder Systemnachrichten (Ausnahme: ein Gruppenanruf, den jemand anderes begonnen hat, `kind:"group_call"`, siehe Gruppenanrufe); in stummen Chats nur, wenn die Nachricht uns erwähnt und der Chat das erlaubt (Storage-Service-Feld `dontNotifyForMentionsIfMuted` der Gruppe nicht gesetzt; ohne Eintrag erlaubt, wie bei Signal); auf einem neu gekoppelten Gerät erst nach dem ersten Lesen des Storage Service |
 | `notify_clear` | `thread` - offene Benachrichtigungen des Chats zurückziehen: auf einem anderen Gerät gelesen, stumm geschaltet oder blockiert (hier oder anderswo), Chat gelöscht, oder gelöschte Nachrichten lassen nichts Ungelesenes übrig |
 | `profile_updated` | `profile` |
 | `group_updated` | `thread` (Thread-ID als Zeichenkette, kein Objekt; Objekt per Abfrage `thread`) |
@@ -407,7 +411,7 @@ anderen Gerät). Der Kern erzeugt derzeit:
 | `join_request_declined` | ein Admin (`author`) hat unsere Anfrage abgelehnt; mit `outgoing:true` haben wir sie auf einem anderen Gerät zurückgezogen |
 | `poll_ended:<frage>` | `author` hat seine Umfrage beendet |
 | `message_pinned`, `message_unpinned` | `author` hat eine Nachricht angeheftet bzw. gelöst (Sigmo zeigt angeheftete Nachrichten nicht) |
-| `group_call` | `author` hat einen Gruppenanruf gestartet |
+| `group_call` | `author` hat einen Gruppenanruf gestartet (nur in älteren Datenbanken; neue Gruppenanrufe sind Nachrichten der Art `call`, siehe Gruppenanrufe) |
 | `payment`, `gift_badge` | Zahlung bzw. verschenktes Abzeichen; Sigmo kann sie nicht zeigen |
 | `unsupported` | eine Nachricht, die eine neuere Protokollversion verlangt (`requiredProtocolVersion` > 8) |
 | `send_failed:<grund>` | eigene Nachricht(en) davor gehen nicht mehr hinaus und sind `failed` (`author` = wir, `outgoing:true`): `not_linked` (Gerät nicht gekoppelt, siehe Abgemeldetes Gerät), `too_late` (geplante Nachricht zu spät, siehe Geplante Nachrichten) |
@@ -477,6 +481,90 @@ Regeln:
   Ausgehende Anrufe an Demo-Personen klingeln 2 s und werden angenommen; `demo {action:"call"}` lässt eine
   Demo-Person anrufen, `demo {action:"call_end"}` legt dort auf.
 
+### Gruppenanrufe
+
+Gruppenanrufe laufen über Signals SFU (Server, der die Medien aller Teilnehmer verteilt, Ende-zu-Ende verschlüsselt),
+wie bei Signal Desktop und Android; ein Gruppenanruf zählt wie ein 1:1-Anruf: höchstens einer zur Zeit. Befehle und
+Ereignis sind dieselben wie bei 1:1 (`call_start`, `call_accept`, `call_decline`, `call_hangup`, `call_set`,
+`call_state`, Abfrage `call_active`), `thread` ist dann eine Gruppe. Ein Gruppenanruf heißt wie bei Signal nach
+seiner Ära (`era`, vom SFU vergeben, neu bei jedem Anruf der Gruppe): `call_id` ist die daraus abgeleitete
+64-Bit-Kennung (dezimal), dieselbe wie in Anrufliste, Sync und auf den anderen Geräten. Bis der SFU die Ära
+nennt (kurz nach dem Beitreten), ist `call_id` beim Starten eines neuen Anrufs `"0"`; ein `call_state` mit der
+endgültigen `call_id` folgt.
+
+Läuft gerade ein Anruf in der Gruppe? Feld `thread.group_call` (siehe Objekte): `null` oder
+`{call_id, count, acis, creator, full, joined}`
+- `count`: Geräte im Anruf (alle Teilnehmer, auch dieses Gerät, wenn es drin ist), `acis`: die Personen darin
+  (jede einmal, in der Reihenfolge des Beitritts), `creator`: wer den Anruf begonnen hat (ACI, leer wenn unbekannt),
+  `full`: der Anruf hat die Höchstzahl an Geräten erreicht (Beitreten scheitert mit `full`), `joined`: dieses
+  Gerät ist drin.
+- Quelle ist der letzte Peek (Abfrage beim SFU). Der Kern peekt bei `group_call_peek`, wenn ein Mitglied einen
+  Anruf meldet (`GroupCallUpdate` in einer Nachricht, kommt beim Beitreten und Verlassen), wenn es klingelt, und
+  laufend, solange dieses Gerät im Anruf ist. Die Oberfläche schickt `group_call_peek` beim Öffnen eines
+  Gruppenchats (wie Desktop). Der Wert ist nicht dauerhaft: nach dem Start des Kerns ist er `null` bis zum
+  nächsten Peek. Ändert er sich, kommt `thread_updated`.
+
+Zusätzliche Felder von `call_state` bei Gruppen (bei 1:1 fehlen sie):
+`{group:true, ringer, local_demux_id, speaking, count, full, participants:[{demux_id, aci, audio, video, speaking, presenting, speaker_at, added_at}]}`
+- `state`: `incoming` (es klingelt hier, `ringer` = wer klingeln lässt), `connecting` (Beitritt läuft),
+  `connected` (beigetreten), `reconnecting`, `ended`. `outgoing` und `ringing` gibt es bei Gruppen nicht.
+- `direction`: `incoming`, wenn es hier geklingelt hat, sonst `outgoing`. `video`: mit eigener Kamera
+  beigetreten. `remote_video`, `remote_audio` und `relayed` sind bei Gruppen immer `false` (siehe
+  `participants`); `connected_at`: Zeit des Beitritts.
+- `reason` bei `ended`: `hangup_local` (verlassen), `declined_local` (Klingeln hier abgelehnt), `accepted_elsewhere`
+  (ein anderes eigenes Gerät ist beigetreten), `declined_elsewhere`, `busy_elsewhere`, `missed` (der Anrufer hat
+  das Klingeln beendet oder es lief ab), `full`, `removed` (vom SFU entfernt), `failed` (Verbindung zum SFU kam
+  nicht zustande oder brach ab).
+- `participants`: die anderen Geräte im Anruf (ohne dieses), sortiert nach Beitritt; dieselbe Person kann mit
+  mehreren Geräten drin sein. `demux_id`: Kennung des Geräts im Anruf, unter der auch sein Bild kommt (siehe
+  unten). `audio`: Mikrofon an (unbekannt = an), `video`: Kamera an (unbekannt = aus), `speaking`: spricht gerade
+  (Pegel über einer Schwelle, hält 0,5 s nach), `presenting`: teilt den Bildschirm, `speaker_at`: Zeit (ms), zu der
+  das Gerät zuletzt Hauptsprecher wurde (0 = nie; der größte Wert ist der aktuelle Hauptsprecher), `added_at`: Zeit
+  des Beitritts (ms). `local_demux_id`: Kennung dieses Geräts (0 bis zum Beitritt), `speaking`: man selbst spricht.
+- `count`/`full` wie in `thread.group_call`.
+- Ein `call_state` kommt bei jeder Änderung (auch wenn nur `speaking` wechselt), vollständig.
+
+Bilder der Teilnehmer: wie bei 1:1 direkt zwischen der C++-Seite und `libsigmo_calls.so` (Senke mit `demux_id`,
+`core/sigmo-calls/include/sigmo_calls.h`). Der SFU schickt Bilder nur in angefragter Größe: `call_video_request`
+mit den Kachelgrößen nach jeder Änderung der Anordnung (Desktop schickt sie bei jeder Größenänderung); bis zur
+ersten Anfrage verlangt der Kern für jeden Teilnehmer 640 x 480 (bei mehr als vier Teilnehmern 320 x 240).
+
+Beitreten und Klingeln:
+- `call_start {thread:"g:…", video, ring}` tritt dem laufenden Anruf der Gruppe bei oder beginnt einen. `ring`
+  (Vorgabe: `true`, wenn noch niemand im Anruf ist und die Gruppe höchstens 16 Mitglieder hat, wie Android) lässt
+  bei den anderen Mitgliedern klingeln; das geht nur, wenn dieses Gerät den Anruf beginnt (RingRTC lässt sonst nichts
+  klingeln).
+- Mikrofon und Kamera (`call_set`) gelten auch schon vor dem Beitritt.
+- Klingelt es hier, kommt `call_state` mit `state:"incoming"`; `call_accept` tritt bei, `call_decline` lehnt ab
+  (die anderen eigenen Geräte erfahren es, der Anrufer nicht).
+- Regeln vor dem Klingeln (wie Desktop): es klingelt nicht in blockierten Gruppen, in Gruppen, die wir verlassen
+  haben oder in die wir nur eingeladen sind, wenn der Anrufer nicht (mehr) Mitglied ist, während eines anderen
+  Anrufs (dem Anrufer wird `busy` gemeldet) und in stummgeschalteten Gruppen (still, als `started` in der
+  Anrufliste). Ein Klingeln, das ein anderes eigenes Gerät schon beantwortet hat, klingelt nicht mehr.
+
+Anrufliste und Chat: Jeder Gruppenanruf, von dem der Kern erfährt (Nachricht mit `GroupCallUpdate`, Peek, Klingeln,
+eigener Beitritt, Sync), hinterlässt genau eine Nachricht der Art `call` mit `call.group:true` (wie Desktop). Sie
+ersetzt die frühere Systemnachricht `group_call`. `author` ist, wer den Anruf als erstes gemeldet hat, `call.creator`
+wer ihn begonnen hat (sobald bekannt). Ist `thread.group_call.call_id` gleich `message.call.call_id`, läuft dieser
+Anruf noch: die Zeile bekommt "Beitreten". `call.outcome` bei Gruppen:
+- `started`: der Anruf lief, dieses Konto war nicht drin und es hat nicht geklingelt (Desktop `GenericGroupCall`),
+- `accepted`: wir waren drin (beigetreten, angenommen oder klingeln lassen; auch an einem anderen Gerät),
+- `declined`: das Klingeln wurde abgelehnt (hier oder anderswo), `missed`: es klingelte und niemand nahm an.
+`direction` ist `outgoing`, wenn wir den Anruf begonnen haben, sonst `incoming`; `duration_ms`: wie lange dieses
+Gerät drin war; `video` ist bei Gruppen immer `false`. Ergebnisse gehen wie bei 1:1 als `CallEvent` (Art
+`GROUP_CALL`, Gesprächs-ID = Gruppen-ID) an die eigenen Geräte und kommen von dort (Übergänge nach Desktop
+`transitionGroupCallStatus`).
+
+Benachrichtigung: Beginnt jemand anderes einen Gruppenanruf, der hier nicht klingelt, kommt `notify` mit
+`kind:"group_call"` (`message_id` = die Anrufnachricht, `body` leer); nicht in stummgeschalteten Gruppen (wie
+Desktop).
+
+Demo-Modus: Ohne echten SFU spielt die Demo-Gegenstelle den SFU des Kerns (Peek, Beitreten, Teilnehmer mit
+wechselndem Sprecher, Mikrofon/Kamera, Klingeln); der Weg durch den Kern (Regeln, Anrufliste, Ereignisse) ist
+derselbe wie echt, nur Ton und Bild fehlen (keine Medien, keine Videobilder der Teilnehmer). `demo {action:"group_call"}`
+lässt ein Mitglied einen Anruf beginnen (mit `ring` klingelt es hier) bzw. dem laufenden beitreten,
+`demo {action:"group_call_end"}` beendet ihn. In der Gruppe „Familie“ läuft beim Start ein Anruf (Thomas und Sabine), den Thomas begonnen hat.
+
 ## Abfragen (`query`)
 
 Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs liefern `null` (`thread`, `message`,
@@ -502,7 +590,7 @@ Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs 
 | `identity` | `aci` | `{safety_number, verified}` |
 | `calls` | `before_ts` (optional), `limit` (Vorgabe 50, höchstens 500) | Anrufliste: `[message]` der Art `call`, neueste zuerst |
 | `calls_available` | | `true`, wenn der Bau Anrufe kann und die Bibliothek geladen ist (sonst liefern `call_*` `calls_unavailable`) |
-| `call_active` | | der laufende Anruf als `call_state`-Objekt oder `null` (nach einem Neuaufbau der Oberfläche) |
+| `call_active` | | der laufende Anruf (1:1 oder Gruppe) als `call_state`-Objekt oder `null` (nach einem Neuaufbau der Oberfläche) |
 | `scheduled` | `thread` (optional, ohne = alle) | `[{id, thread, at, body, mentions, quote, attachments: [{path, name, mime, voice_note}]}]`, früheste zuerst; `body`/`mentions` in der Form von `send` (sichtbarer Text mit "@Name"), `quote` `{author, ts}` oder `null` |
 
 `search`: findet `text` (vorn/hinten getrimmt) als Teilzeichenkette, ohne Rücksicht auf Groß-/Kleinschreibung
@@ -522,7 +610,8 @@ thread = {
   "muted_until": 0, "archived": false, "draft": "", "typing": [], "blocked": false,
   "left": false, "member_count": 0, "expire_timer": 0, "requested": false,
   "last_mentions": [{"start": 0, "length": 1, "aci": "<aci>"}], "last_kind": "|sticker|view_once|poll|story|story_reply|contact",
-  "last_status": "|pending|sent|delivered|read|failed"
+  "last_status": "|pending|sent|delivered|read|failed",
+  "group_call": {"call_id": "…", "count": 0, "acis": ["<aci>"], "creator": "<aci>|''", "full": false, "joined": false} | null
 }
 message = {
   "id": 1, "thread": "c:…", "author": "<aci>", "author_name": "…", "outgoing": true,
@@ -544,7 +633,8 @@ message = {
   "story_reply": {"author": "<aci>", "author_name": "…", "ts": 0, "reaction": "🔥"} | null,
   "contacts": [{"name": "…", "organization": "…", "numbers": ["+49…"], "emails": ["…"]}],
   "call": {"call_id": "…", "direction": "incoming|outgoing", "video": false,
-           "outcome": "accepted|declined|missed|busy|unanswered|failed", "duration_ms": 0, "group": false} | null
+           "outcome": "accepted|declined|missed|busy|unanswered|failed|started", "duration_ms": 0, "group": false,
+           "creator": "<aci>|''"} | null
 }
 ```
 
