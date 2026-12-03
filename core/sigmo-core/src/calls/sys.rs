@@ -62,12 +62,12 @@ fn route_library_log() {
             sys::LogLevel::Warn
         };
         let result = sys::set_logger(
-            |level, target, message| match level {
-                sys::LogLevel::Error => error!(target: "sigmo_core::calls::library", module = target, "{message}"),
-                sys::LogLevel::Warn => warn!(target: "sigmo_core::calls::library", module = target, "{message}"),
-                sys::LogLevel::Info => debug!(target: "sigmo_core::calls::library", module = target, "{message}"),
-                sys::LogLevel::Debug | sys::LogLevel::Trace => {
-                    trace!(target: "sigmo_core::calls::library", module = target, "{message}")
+            |level, target, message| match (level, redact(message)) {
+                (sys::LogLevel::Error, m) => error!(target: "sigmo_core::calls::library", module = target, "{m}"),
+                (sys::LogLevel::Warn, m) => warn!(target: "sigmo_core::calls::library", module = target, "{m}"),
+                (sys::LogLevel::Info, m) => debug!(target: "sigmo_core::calls::library", module = target, "{m}"),
+                (sys::LogLevel::Debug | sys::LogLevel::Trace, m) => {
+                    trace!(target: "sigmo_core::calls::library", module = target, "{m}")
                 }
             },
             max,
@@ -76,6 +76,72 @@ fn route_library_log() {
             debug!(error = %e, "no log of the calling library");
         }
     });
+}
+
+/// A log line of the library without IP addresses: WebRTC only hides the last part of them (ICE candidates,
+/// network interfaces). An IPv4 address is four numbers with dots, an IPv6 address three or more hexadecimal
+/// groups with colons (also when WebRTC replaced some by `x`).
+fn redact(line: &str) -> std::borrow::Cow<'_, str> {
+    fn hex_group(g: &str) -> bool {
+        (1..=4).contains(&g.len()) && g.chars().all(|c| c.is_ascii_hexdigit()) || g == "x"
+    }
+    fn ipv4(g: &str) -> bool {
+        let parts: Vec<&str> = g.split('.').collect();
+        parts.len() == 4 && parts[..3].iter().all(|p| (1..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit()))
+    }
+    fn redact_token(t: &str) -> Option<String> {
+        let groups: Vec<&str> = t.split(':').collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        let mut changed = false;
+        while i < groups.len() {
+            let run = groups[i..].iter().take_while(|g| hex_group(g) || g.is_empty()).count();
+            // Plain numbers with colons are ports and counters; an address has letters or masked groups.
+            let letters = groups[i..i + run].iter().any(|g| g.chars().any(|c| c.is_ascii_alphabetic()));
+            if run >= 3 && letters {
+                out.push("[ip]");
+                i += run;
+                changed = true;
+            } else if ipv4(groups[i]) {
+                out.push("[ip]");
+                i += 1;
+                changed = true;
+            } else {
+                out.push(groups[i]);
+                i += 1;
+            }
+        }
+        changed.then(|| out.join(":"))
+    }
+    let mut result = String::new();
+    let mut last = 0;
+    let mut changed = false;
+    let is_part = |c: char| c.is_ascii_alphanumeric() || c == ':' || c == '.';
+    let mut chars = line.char_indices().peekable();
+    while let Some((start, c)) = chars.next() {
+        if !is_part(c) {
+            continue;
+        }
+        let mut end = start + c.len_utf8();
+        while let Some(&(i, c)) = chars.peek() {
+            if !is_part(c) {
+                break;
+            }
+            end = i + c.len_utf8();
+            chars.next();
+        }
+        if let Some(r) = redact_token(&line[start..end]) {
+            result.push_str(&line[last..start]);
+            result.push_str(&r);
+            last = end;
+            changed = true;
+        }
+    }
+    if !changed {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    result.push_str(&line[last..]);
+    std::borrow::Cow::Owned(result)
 }
 
 fn media(video: bool) -> sys::Media {
@@ -285,6 +351,20 @@ mod tests {
             let (kind, device_id) = hangup_to_sys(h);
             assert_eq!(signal_from_sys(sys::Signal::Hangup { kind, device_id }), Signal::Hangup(h));
         }
+    }
+
+    #[test]
+    fn library_log_without_addresses() {
+        assert_eq!(
+            redact("Port[3801:shared:1:0:host:Net[enp7s0:fdcd:3428:b03e:x:x:x:x:x/64:Unknown:id=4]]: STUN"),
+            "Port[3801:shared:1:0:host:Net[enp7s0:[ip]/64:Unknown:id=4]]: STUN"
+        );
+        assert_eq!(redact("Cand[:1905:1:udp:2121:192.168.0.12:5000 typ host]"), "Cand[:1905:1:udp:2121:[ip]:5000 typ host]");
+        assert_eq!(redact("Net[enp7s0:192.168.0.x/21:Unknown:id=1]"), "Net[enp7s0:[ip]/21:Unknown:id=1]");
+        assert_eq!(redact("Ignore Mac based IP:2003:d5:b715:x:x:x:x:x"), "Ignore Mac based IP:[ip]");
+        assert_eq!(redact("fe80::1%eth0"), "[ip]%eth0");
+        let plain = "RingRTC v2.77.0 call_id: 0xe43e6ace2f316b4c rtt=1ms state: Ringing";
+        assert!(matches!(redact(plain), std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]
