@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
 #include <QVariantMap>
 
+class CallParticipantModel;
 class CallVideo;
 class QVideoSink;
 class SigmoApi;
 
 Q_MOC_INCLUDE(<QVideoSink>)
+Q_MOC_INCLUDE("CallParticipantModel.h")
 
-// The call of this process (at most one at a time, docs/schnittstelle.md "Anrufe"), for QML as Sigmo.call.
+// The call of this process (at most one at a time, docs/schnittstelle.md "Anrufe", "Gruppenanrufe"), for QML as
+// Sigmo.call. A group call has the same state and commands; its devices are the participants model, their pictures
+// go to the sinks of their tiles (setParticipantVideoSink), and the tiles' sizes to the SFU (requestVideo).
 //
 // State: the last call_state of the core, also after the window was rebuilt (query call_active). An ended call keeps
 // its fields with state "ended" (and active false) until the next call, so a page can still say how it ended.
@@ -32,6 +37,8 @@ class CallSession : public QObject
     Q_PROPERTY(QString thread READ thread NOTIFY changed)
     // The other side called us.
     Q_PROPERTY(bool incoming READ incoming NOTIFY changed)
+    // A group call (thread "g:…").
+    Q_PROPERTY(bool group READ group NOTIFY changed)
     // "" (no call yet), incoming, outgoing, ringing, connecting, connected, reconnecting, ended
     Q_PROPERTY(QString state READ state NOTIFY changed)
     // Only for "ended": hangup_local, hangup_remote, declined_local, declined_remote, busy, accepted_elsewhere, ...
@@ -48,6 +55,13 @@ class CallSession : public QObject
     Q_PROPERTY(bool relayed READ relayed NOTIFY changed)
     // ms since epoch when the call was connected, 0 before.
     Q_PROPERTY(qint64 connectedAt READ connectedAt NOTIFY changed)
+    // Group calls: who lets it ring here (name, "" for none), devices in the call (this one included once joined),
+    // the call is full, this device speaks, the other devices.
+    Q_PROPERTY(QString ringerName READ ringerName NOTIFY changed)
+    Q_PROPERTY(int count READ count NOTIFY changed)
+    Q_PROPERTY(bool full READ full NOTIFY changed)
+    Q_PROPERTY(bool speaking READ speaking NOTIFY changed)
+    Q_PROPERTY(CallParticipantModel *participants READ participants CONSTANT)
     // The chat of the call with title and avatar resolved (SigmoApi::thread).
     Q_PROPERTY(QVariantMap peer READ peer NOTIFY peerChanged)
     // Ringing here, ringing there or in conversation: the system must not suspend.
@@ -72,6 +86,7 @@ public:
     QString callId() const { return m_state.value(QLatin1String("call_id")).toString(); }
     QString thread() const { return m_state.value(QLatin1String("thread")).toString(); }
     bool incoming() const { return m_state.value(QLatin1String("direction")).toString() == QLatin1String("incoming"); }
+    bool group() const { return m_state.value(QLatin1String("group")).toBool(); }
     QString state() const { return m_state.value(QLatin1String("state")).toString(); }
     QString reason() const { return m_state.value(QLatin1String("reason")).toString(); }
     bool video() const { return m_state.value(QLatin1String("video")).toBool(); }
@@ -81,6 +96,11 @@ public:
     bool remoteAudio() const { return m_state.value(QLatin1String("remote_audio")).toBool(true); }
     bool relayed() const { return m_state.value(QLatin1String("relayed")).toBool(); }
     qint64 connectedAt() const { return m_state.value(QLatin1String("connected_at")).toInteger(); }
+    QString ringerName() const;
+    int count() const { return m_state.value(QLatin1String("count")).toInt(); }
+    bool full() const { return m_state.value(QLatin1String("full")).toBool(); }
+    bool speaking() const { return m_state.value(QLatin1String("speaking")).toBool(); }
+    CallParticipantModel *participants() const { return m_participants; }
     QVariantMap peer() const { return m_peer; }
     bool keepAwake() const { return active(); }
     bool keepScreenOn() const;
@@ -94,7 +114,7 @@ public:
     bool frontCamera() const;
 
     // Commands; each returns the command id (see SigmoApi), -1 when there is nothing to act on.
-    // Calls the person of a one-to-one chat.
+    // Calls the person of a one-to-one chat; in a group joins its call or starts one (ringing as the core decides).
     Q_INVOKABLE qint64 start(const QString &thread, bool video);
     // Takes the ringing call, with the own camera on when video is true.
     Q_INVOKABLE qint64 accept(bool video);
@@ -109,6 +129,14 @@ public:
 
     Q_INVOKABLE void switchCamera();
 
+    // Group calls: the tile of the device demuxId shows its pictures in sink (null: none).
+    Q_INVOKABLE void setParticipantVideoSink(int demuxId, QVideoSink *sink);
+    // The sizes in which the devices are shown, [{demux_id, width, height}] in pixels (0 x 0: not on screen); sent
+    // to the SFU when they changed (call_video_request).
+    Q_INVOKABLE void requestVideo(const QVariantList &requests);
+    // Asks whether a call runs in the group (thread.group_call follows with thread_updated); quiet on failure.
+    Q_INVOKABLE void peek(const QString &thread);
+
     QString stateText() const;
 
 public Q_SLOTS:
@@ -122,6 +150,8 @@ Q_SIGNALS:
     void peerChanged();
     void videoSinksChanged();
     void cameraChanged();
+    // A new call: ringing here, or started or joined here.
+    void started();
     // The user wants to see the call: accepted it, or tried to start another one.
     void showRequested();
 
@@ -132,7 +162,11 @@ private:
 
     SigmoApi *m_api;
     CallVideo *m_video;
+    CallParticipantModel *m_participants;
     QJsonObject m_state;
     QVariantMap m_peer;
+    // The last video sizes sent (requestVideo) and the call they were for.
+    QJsonArray m_videoRequests;
+    QString m_videoRequestsCall;
     bool m_available = false;
 };

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "CallSession.h"
 
+#include "CallParticipantModel.h"
 #include "CallVideo.h"
 #include "SigmoApi.h"
 #include "log/LogCategories.h"
@@ -8,6 +9,9 @@
 #include <KLocalizedString>
 
 #include <QJsonArray>
+#include <QSet>
+
+#include <algorithm>
 
 using namespace Qt::StringLiterals;
 
@@ -15,6 +19,7 @@ CallSession::CallSession(SigmoApi *api)
     : QObject(api)
     , m_api(api)
     , m_video(new CallVideo(this))
+    , m_participants(new CallParticipantModel(api, this))
 {
     connect(m_video, &CallVideo::sinksChanged, this, &CallSession::videoSinksChanged);
     connect(m_video, &CallVideo::cameraChanged, this, &CallSession::cameraChanged);
@@ -36,7 +41,19 @@ bool CallSession::active() const
 
 bool CallSession::keepScreenOn() const
 {
-    return active() && video() && (localVideo() || remoteVideo());
+    if (!active())
+        return false;
+    if (group()) {
+        const QJsonArray devices = m_state.value(u"participants").toArray();
+        return localVideo() || std::any_of(devices.begin(), devices.end(), [](const QJsonValue &d) { return d[u"video"].toBool(); });
+    }
+    return video() && (localVideo() || remoteVideo());
+}
+
+QString CallSession::ringerName() const
+{
+    const QString ringer = m_state.value(u"ringer").toString();
+    return ringer.isEmpty() ? QString() : m_api->displayName(ringer);
 }
 
 QVideoSink *CallSession::remoteVideoSink() const
@@ -79,6 +96,44 @@ void CallSession::switchCamera()
     m_video->switchCamera();
 }
 
+void CallSession::setParticipantVideoSink(int demuxId, QVideoSink *sink)
+{
+    m_video->setParticipantSink(quint32(demuxId), sink);
+}
+
+void CallSession::requestVideo(const QVariantList &requests)
+{
+    if (!group() || !active() || callId() == "0"_L1)
+        return;
+    QJsonArray sizes;
+    QSet<quint32> shown;
+    for (const QVariant &r : requests) {
+        const QVariantMap m = r.toMap();
+        const quint32 demuxId = m.value(u"demux_id"_s).toUInt();
+        shown.insert(demuxId);
+        sizes.append(QJsonObject{{u"demux_id"_s, qint64(demuxId)},
+                                 {u"width"_s, qMax(0, m.value(u"width"_s).toInt())},
+                                 {u"height"_s, qMax(0, m.value(u"height"_s).toInt())}});
+    }
+    // Devices without a tile on screen get no video (as Desktop).
+    for (const quint32 demuxId : m_participants->demuxIds()) {
+        if (!shown.contains(demuxId))
+            sizes.append(QJsonObject{{u"demux_id"_s, qint64(demuxId)}, {u"width"_s, 0}, {u"height"_s, 0}});
+    }
+    if (sizes == m_videoRequests && callId() == m_videoRequestsCall)
+        return;
+    m_videoRequests = sizes;
+    m_videoRequestsCall = callId();
+    m_api->claim(m_api->command(u"call_video_request"_s, {{u"call_id"_s, callId()}, {u"requests"_s, sizes}}));
+}
+
+void CallSession::peek(const QString &thread)
+{
+    if (!m_available || !thread.startsWith("g:"_L1))
+        return;
+    m_api->claim(m_api->command(u"group_call_peek"_s, {{u"thread"_s, thread}}));
+}
+
 void CallSession::refresh()
 {
     CoreBackend *core = m_api->core();
@@ -115,7 +170,13 @@ void CallSession::apply(const QJsonObject &state)
 {
     if (state == m_state)
         return;
-    const bool newCall = state.value(u"call_id").toString() != callId();
+    const QString id = state.value(u"call_id").toString();
+    // A group call started here is "0" until the SFU names it; it is the same call afterwards.
+    const bool named = callId() == "0"_L1 && active() && state.value(u"thread").toString() == thread();
+    const QString next = state.value(u"state").toString();
+    const bool nextActive = !next.isEmpty() && next != "ended"_L1;
+    // After an ended call anything that goes on is a new one (a group call started again is "0" again).
+    const bool newCall = (id != callId() && !named) || (!active() && nextActive);
     if (newCall) {
         m_video->clearRemote();
         m_video->refreshCamera();
@@ -124,11 +185,15 @@ void CallSession::apply(const QJsonObject &state)
     const QString threadBefore = thread();
     m_state = state;
     if (before != this->state())
-        qCInfo(lcCall) << "call" << (incoming() ? "incoming" : "outgoing") << "state" << this->state() << reason();
+        qCInfo(lcCall) << "call" << (incoming() ? "incoming" : "outgoing") << (group() ? "group" : "") << "state" << this->state() << reason();
     if (thread() != threadBefore)
         updatePeer();
+    m_video->setGroup(group());
+    m_participants->update(active() ? m_state.value(u"participants").toArray() : QJsonArray());
     m_video->setCameraActive(active() && localVideo());
     Q_EMIT changed();
+    if (newCall && active())
+        Q_EMIT started();
 }
 
 void CallSession::updatePeer()
@@ -205,6 +270,11 @@ qint64 CallSession::clearLog()
 QString CallSession::stateText() const
 {
     const QString s = state();
+    if (s == "incoming"_L1 && group()) {
+        const QString ringer = ringerName();
+        return ringer.isEmpty() ? i18nc("@info call state", "Incoming group call")
+                                : i18nc("@info call state, %1 is a name", "%1 is calling the group", ringer);
+    }
     if (s == "incoming"_L1)
         return video() ? i18nc("@info call state", "Incoming video call") : i18nc("@info call state", "Incoming call");
     if (s == "outgoing"_L1)
@@ -240,5 +310,9 @@ QString CallSession::stateText() const
         return i18nc("@info call ended", "Connection failed");
     if (r == "too_old"_L1)
         return i18nc("@info call ended", "Missed call");
+    if (r == "full"_L1)
+        return i18nc("@info call ended", "The call is full");
+    if (r == "removed"_L1)
+        return i18nc("@info call ended", "You were removed from the call");
     return i18nc("@info call ended", "Call ended");
 }

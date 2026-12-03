@@ -31,6 +31,14 @@ Comment[de]=Jemand hat angerufen und niemand hat abgenommen
 Action=Popup
 Urgency=Normal
 
+[Event/groupCall]
+Name=Group call started
+Name[de]=Gruppenanruf begonnen
+Comment=Someone started a call in a group
+Comment[de]=Jemand hat in einer Gruppe einen Anruf begonnen
+Action=Popup
+Urgency=Normal
+
 [Event/identityChanged]
 Name=Safety number changed
 Name[de]=Sicherheitsnummer geändert

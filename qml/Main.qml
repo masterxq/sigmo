@@ -182,11 +182,10 @@ Kirigami.ApplicationWindow {
     // ringing notification, "back to the call"); it closes itself once the call has ended.
     property Kirigami.Page callPage: null
     readonly property bool callPageShown: !!callPage && callPage.visible
-    property string shownCallId
     Connections {
         target: Sigmo.call
-        function onChanged() {
-            if (Sigmo.call.active && Sigmo.call.callId !== root.shownCallId && Sigmo.hasAccount)
+        function onStarted() {
+            if (Sigmo.hasAccount)
                 root.showCall();
         }
         function onShowRequested() {
@@ -196,7 +195,6 @@ Kirigami.ApplicationWindow {
     function showCall() {
         if (!Sigmo.call.active && Sigmo.call.state !== "ended")
             return;
-        shownCallId = Sigmo.call.callId;
         if (callPage && pageStack.layers.find(p => p === callPage)) {
             while (pageStack.layers.depth > 1 && pageStack.layers.currentItem !== callPage)
                 pageStack.layers.pop();

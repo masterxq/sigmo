@@ -12,6 +12,7 @@ add_library(sigmo_models STATIC
     GroupMemberModel.cpp GroupMemberModel.h
     PhoneBookModel.cpp PhoneBookModel.h
     CallLogModel.cpp CallLogModel.h
+    CallParticipantModel.cpp CallParticipantModel.h
     CallSession.cpp CallSession.h
     CallVideo.cpp CallVideo.h
     CameraCapture.cpp CameraCapture.h

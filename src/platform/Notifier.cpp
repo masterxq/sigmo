@@ -233,6 +233,10 @@ void Notifier::show(const QJsonObject &notify)
     if (!m_enabled || thread.isEmpty() || thread == m_activeThread) {
         return;
     }
+    if (notify.value("kind"_L1).toString() == "group_call"_L1) {
+        showGroupCall(thread, senderFor(notify.value("author"_L1).toString(), notify.value("sender_name"_L1).toString()));
+        return;
+    }
     const QString key = keyFor(thread);
     // A closed notification (by the user or the server) has left m_notes: a fresh summary starts.
     Note &note = m_notes[key];
@@ -353,7 +357,8 @@ void Notifier::showCall(const QJsonObject &call)
     const QString state = call.value("state"_L1).toString();
     const bool video = call.value("video"_L1).toBool();
     if (state == "incoming"_L1) {
-        ring(callId, thread, video);
+        const QString ringer = call.value("ringer"_L1).toString();
+        ring(callId, thread, video, ringer.isEmpty() ? QString() : senderFor(ringer, {}));
         return;
     }
     if (callId == m_ringCallId)
@@ -366,7 +371,7 @@ void Notifier::showCall(const QJsonObject &call)
     }
 }
 
-void Notifier::ring(const QString &callId, const QString &thread, bool video)
+void Notifier::ring(const QString &callId, const QString &thread, bool video, const QString &ringer)
 {
     if (m_ring && m_ringCallId == callId)
         return;
@@ -378,7 +383,14 @@ void Notifier::ring(const QString &callId, const QString &thread, bool video)
     n->setHint(u"resident"_s, true);
     n->setHint(u"category"_s, u"call.incoming"_s);
     n->setUrgency(KNotification::CriticalUrgency);
-    n->setTitle(video ? i18nc("@title notification", "Incoming video call") : i18nc("@title notification", "Incoming call"));
+    if (thread.startsWith("g:"_L1)) {
+        // The group as caller; who lets it ring, as far as the preview shows names.
+        n->setTitle(ringer.isEmpty() || m_preview == Settings::Preview::Hidden
+                        ? i18nc("@title notification", "Incoming group call")
+                        : i18nc("@title notification, %1 is a name", "%1 is calling the group", ringer));
+    } else {
+        n->setTitle(video ? i18nc("@title notification", "Incoming video call") : i18nc("@title notification", "Incoming call"));
+    }
     setCaller(n, thread);
     KNotificationAction *open = n->addDefaultAction(i18nc("@action show the call", "Show"));
     connect(open, &KNotificationAction::activated, this, [this, n] {
@@ -411,27 +423,44 @@ void Notifier::showMissedCall(const QString &thread, bool video)
     // Like a message (Signal): not while message notifications are off or the chat is on screen.
     if (!m_enabled || thread.isEmpty() || thread == m_activeThread)
         return;
-    if (auto old = m_missed.take(thread))
+    const QString title = thread.startsWith("g:"_L1) ? i18nc("@title notification", "Missed group call")
+        : video                                     ? i18nc("@title notification", "Missed video call")
+                                                    : i18nc("@title notification", "Missed call");
+    showCallNote(u"callMissed"_s, thread, title, i18nc("@action call the person back", "Call back"), video);
+    qCInfo(lcNotify) << "missed call notification shown, video:" << video;
+}
+
+void Notifier::showGroupCall(const QString &thread, const QString &starter)
+{
+    const QString title = starter.isEmpty() || m_preview == Settings::Preview::Hidden
+        ? i18nc("@title notification", "A group call started")
+        : i18nc("@title notification, %1 is a name", "%1 started a group call", starter);
+    showCallNote(u"groupCall"_s, thread, title, i18nc("@action join the group call", "Join"), false);
+    qCInfo(lcNotify) << "group call notification shown";
+}
+
+void Notifier::showCallNote(const QString &event, const QString &thread, const QString &title, const QString &callText, bool video)
+{
+    if (auto old = m_callNotes.take(thread))
         closeReliably(old);
-    auto *n = createResident(u"callMissed"_s, this);
-    n->setTitle(video ? i18nc("@title notification", "Missed video call") : i18nc("@title notification", "Missed call"));
+    auto *n = createResident(event, this);
+    n->setTitle(title);
     setCaller(n, thread);
     KNotificationAction *open = n->addDefaultAction(i18nc("@action open the chat", "Open"));
     connect(open, &KNotificationAction::activated, this, [this, thread, n] {
         Q_EMIT openThread(thread, n->xdgActivationToken());
         n->close();
     });
-    KNotificationAction *back = n->addAction(i18nc("@action call the person back", "Call back"));
-    connect(back, &KNotificationAction::activated, this, [this, thread, video, n] {
+    KNotificationAction *call = n->addAction(callText);
+    connect(call, &KNotificationAction::activated, this, [this, thread, video, n] {
         Q_EMIT callBackRequested(thread, video, n->xdgActivationToken());
         n->close();
     });
     connect(n, &KNotification::closed, this, [this, thread, n] {
-        if (m_missed.value(thread) == n)
-            m_missed.remove(thread);
+        if (m_callNotes.value(thread) == n)
+            m_callNotes.remove(thread);
     });
-    m_missed.insert(thread, n);
-    qCInfo(lcNotify) << "missed call notification shown, video:" << video;
+    m_callNotes.insert(thread, n);
     n->sendEvent();
 }
 
@@ -536,8 +565,8 @@ void Notifier::markRead(const QString &key)
 
 void Notifier::clearThread(const QString &thread)
 {
-    if (auto missed = m_missed.take(thread))
-        closeReliably(missed);
+    if (auto note = m_callNotes.take(thread))
+        closeReliably(note);
     const QString key = keyFor(thread);
     auto it = m_notes.find(key);
     if (it == m_notes.end() || !it->chats.contains(thread)) {
@@ -564,9 +593,9 @@ void Notifier::clearThread(const QString &thread)
 
 void Notifier::clearAll()
 {
-    for (const auto &missed : std::exchange(m_missed, {})) {
-        if (missed)
-            closeReliably(missed);
+    for (const auto &note : std::exchange(m_callNotes, {})) {
+        if (note)
+            closeReliably(note);
     }
     const auto notes = std::exchange(m_notes, {});
     for (const Note &note : notes) {

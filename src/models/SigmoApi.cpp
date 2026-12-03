@@ -304,6 +304,8 @@ QString SigmoApi::errorText(const QString &cmd, const QString &error) const
         reason = i18nc("@info command failed", "a call is already running");
     else if (code == QLatin1String("blocked"))
         reason = i18nc("@info command failed", "you blocked this person");
+    else if (code == QLatin1String("full"))
+        reason = i18nc("@info command failed", "the call has reached its maximum number of participants");
     else if (code == QLatin1String("calls_unavailable"))
         reason = i18nc("@info command failed", "this version of Sigmo cannot make calls");
     else if (code == QLatin1String("unknown_command"))

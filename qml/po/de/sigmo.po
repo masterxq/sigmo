@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: sigmo\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 20:58+0100\n"
+"POT-Creation-Date: 2026-12-03 22:23+0100\n"
 "PO-Revision-Date: 2026-11-26 12:00+0100\n"
 "Last-Translator: Sigmo contributors\n"
 "Language-Team: German\n"
@@ -125,17 +125,23 @@ msgctxt "call bar: name · state"
 msgid "%1 · %2"
 msgstr "%1 · %2"
 
-#: components/CallBar.qml:57 pages/CallPage.qml:171
+#: components/CallBar.qml:57 pages/CallPage.qml:279
 #, kde-format
 msgctxt "@action:button turn the call down"
 msgid "Decline"
 msgstr "Ablehnen"
 
-#: components/CallBar.qml:58 pages/CallPage.qml:231
+#: components/CallBar.qml:58 pages/CallPage.qml:339
 #, kde-format
 msgctxt "@action:button end the call"
 msgid "End"
 msgstr "Auflegen"
+
+#: components/CallTile.qml:29
+#, kde-format
+msgctxt "participant of a call, %1 is a name"
+msgid "%1, muted"
+msgstr "%1, stummgeschaltet"
 
 #: components/Composer.qml:233
 #, kde-format
@@ -173,7 +179,7 @@ msgctxt "@info %1 is a name"
 msgid "Reply to %1"
 msgstr "Antwort an %1"
 
-#: components/Composer.qml:310 components/MessageDelegate.qml:471
+#: components/Composer.qml:310 components/MessageDelegate.qml:492
 #, kde-format
 msgid "Attachment"
 msgstr "Anhang"
@@ -209,7 +215,7 @@ msgctxt "@action:button"
 msgid "Save"
 msgstr "Speichern"
 
-#: components/Composer.qml:483 Main.qml:252
+#: components/Composer.qml:483 Main.qml:250
 #, kde-format
 msgctxt "@action:button"
 msgid "Send"
@@ -277,235 +283,255 @@ msgctxt "@action:button"
 msgid "Ask the phone again"
 msgstr "Telefon erneut fragen"
 
-#: components/MessageDelegate.qml:100
+#: components/GroupCallBar.qml:27
+#, kde-format
+msgctxt "@info group call"
+msgid "The call is full"
+msgstr "Der Anruf ist voll"
+
+#: components/GroupCallBar.qml:28
+#, kde-format
+msgctxt "@info group call, people in it"
+msgid "Call in progress · %1 person"
+msgid_plural "Call in progress · %1 people"
+msgstr[0] "Anruf läuft · %1 Person"
+msgstr[1] "Anruf läuft · %1 Personen"
+
+#: components/GroupCallBar.qml:50 components/MessageDelegate.qml:331
+#, kde-format
+msgctxt "@action:button join the group call"
+msgid "Join"
+msgstr "Beitreten"
+
+#: components/MessageDelegate.qml:102
 #, kde-format
 msgctxt "someone changed something"
 msgid "Someone"
 msgstr "Jemand"
 
-#: components/MessageDelegate.qml:103
+#: components/MessageDelegate.qml:105
 #, kde-format
 msgid "You created the group."
 msgstr "Du hast die Gruppe erstellt."
 
-#: components/MessageDelegate.qml:103
+#: components/MessageDelegate.qml:105
 #, kde-format
 msgid "%1 created the group."
 msgstr "%1 hat die Gruppe erstellt."
 
-#: components/MessageDelegate.qml:105
+#: components/MessageDelegate.qml:107
 #, kde-format
 msgid "You updated the group."
 msgstr "Du hast die Gruppe aktualisiert."
 
-#: components/MessageDelegate.qml:105
+#: components/MessageDelegate.qml:107
 #, kde-format
 msgid "%1 updated the group."
 msgstr "%1 hat die Gruppe aktualisiert."
 
-#: components/MessageDelegate.qml:108
+#: components/MessageDelegate.qml:110
 #, kde-format
 msgid "You changed the group name to \"%1\"."
 msgstr "Du hast den Gruppennamen in „%1“ geändert."
 
-#: components/MessageDelegate.qml:108
+#: components/MessageDelegate.qml:110
 #, kde-format
 msgid "You changed the group name."
 msgstr "Du hast den Gruppennamen geändert."
 
-#: components/MessageDelegate.qml:109
+#: components/MessageDelegate.qml:111
 #, kde-format
 msgid "%1 changed the group name to \"%2\"."
 msgstr "%1 hat den Gruppennamen in „%2“ geändert."
 
-#: components/MessageDelegate.qml:109
+#: components/MessageDelegate.qml:111
 #, kde-format
 msgid "%1 changed the group name."
 msgstr "%1 hat den Gruppennamen geändert."
 
-#: components/MessageDelegate.qml:111
+#: components/MessageDelegate.qml:113
 #, kde-format
 msgid "You changed the group description."
 msgstr "Du hast die Gruppenbeschreibung geändert."
 
-#: components/MessageDelegate.qml:111
+#: components/MessageDelegate.qml:113
 #, kde-format
 msgid "%1 changed the group description."
 msgstr "%1 hat die Gruppenbeschreibung geändert."
 
-#: components/MessageDelegate.qml:113
+#: components/MessageDelegate.qml:115
 #, kde-format
 msgid "You changed the group picture."
 msgstr "Du hast das Gruppenbild geändert."
 
-#: components/MessageDelegate.qml:113
+#: components/MessageDelegate.qml:115
 #, kde-format
 msgid "%1 changed the group picture."
 msgstr "%1 hat das Gruppenbild geändert."
 
-#: components/MessageDelegate.qml:115
+#: components/MessageDelegate.qml:117
 #, kde-format
 msgid "You added %1."
 msgstr "Du hast %1 hinzugefügt."
 
-#: components/MessageDelegate.qml:115
+#: components/MessageDelegate.qml:117
 #, kde-format
 msgid "%1 added %2."
 msgstr "%1 hat %2 hinzugefügt."
 
-#: components/MessageDelegate.qml:117
+#: components/MessageDelegate.qml:119
 #, kde-format
 msgid "You removed %1."
 msgstr "Du hast %1 entfernt."
 
-#: components/MessageDelegate.qml:117
+#: components/MessageDelegate.qml:119
 #, kde-format
 msgid "%1 removed %2."
 msgstr "%1 hat %2 entfernt."
 
-#: components/MessageDelegate.qml:119
+#: components/MessageDelegate.qml:121
 #, kde-format
 msgid "You joined the group."
 msgstr "Du bist der Gruppe beigetreten."
 
-#: components/MessageDelegate.qml:119
+#: components/MessageDelegate.qml:121
 #, kde-format
 msgid "%1 joined the group."
 msgstr "%1 ist der Gruppe beigetreten."
 
-#: components/MessageDelegate.qml:121
+#: components/MessageDelegate.qml:123
 #, kde-format
 msgid "You left the group."
 msgstr "Du hast die Gruppe verlassen."
 
-#: components/MessageDelegate.qml:121
+#: components/MessageDelegate.qml:123
 #, kde-format
 msgid "%1 left the group."
 msgstr "%1 hat die Gruppe verlassen."
 
-#: components/MessageDelegate.qml:125
+#: components/MessageDelegate.qml:127
 #, kde-format
 msgid "You turned off disappearing messages."
 msgstr "Du hast verschwindende Nachrichten ausgeschaltet."
 
-#: components/MessageDelegate.qml:125
+#: components/MessageDelegate.qml:127
 #, kde-format
 msgid "%1 turned off disappearing messages."
 msgstr "%1 hat verschwindende Nachrichten ausgeschaltet."
 
-#: components/MessageDelegate.qml:127
+#: components/MessageDelegate.qml:129
 #, kde-format
 msgid "You set disappearing messages to %1."
 msgstr "Du hast verschwindende Nachrichten auf %1 gestellt."
 
-#: components/MessageDelegate.qml:127
+#: components/MessageDelegate.qml:129
 #, kde-format
 msgid "%1 set disappearing messages to %2."
 msgstr "%1 hat verschwindende Nachrichten auf %2 gestellt."
 
-#: components/MessageDelegate.qml:130
+#: components/MessageDelegate.qml:132
 #, kde-format
 msgid "You asked to join the group. An admin has to approve your request."
 msgstr "Du hast um Aufnahme in die Gruppe gebeten. Ein Admin muss zustimmen."
 
-#: components/MessageDelegate.qml:132
+#: components/MessageDelegate.qml:134
 #, kde-format
 msgid "Your request to join was approved."
 msgstr "Deine Beitrittsanfrage wurde angenommen."
 
-#: components/MessageDelegate.qml:132
+#: components/MessageDelegate.qml:134
 #, kde-format
 msgid "%1 approved your request to join."
 msgstr "%1 hat deine Beitrittsanfrage angenommen."
 
-#: components/MessageDelegate.qml:134
+#: components/MessageDelegate.qml:136
 #, kde-format
 msgid "You withdrew your request to join."
 msgstr "Du hast deine Beitrittsanfrage zurückgezogen."
 
-#: components/MessageDelegate.qml:134
+#: components/MessageDelegate.qml:136
 #, kde-format
 msgid "%1 declined your request to join."
 msgstr "%1 hat deine Beitrittsanfrage abgelehnt."
 
-#: components/MessageDelegate.qml:135
+#: components/MessageDelegate.qml:137
 #, kde-format
 msgid "The safety number with %1 has changed."
 msgstr "Die Sicherheitsnummer mit %1 hat sich geändert."
 
-#: components/MessageDelegate.qml:137
+#: components/MessageDelegate.qml:139
 #, kde-format
 msgid "You ended the poll \"%1\"."
 msgstr "Du hast die Umfrage „%1“ beendet."
 
-#: components/MessageDelegate.qml:137
+#: components/MessageDelegate.qml:139
 #, kde-format
 msgid "%1 ended the poll \"%2\"."
 msgstr "%1 hat die Umfrage „%2“ beendet."
 
-#: components/MessageDelegate.qml:139
+#: components/MessageDelegate.qml:141
 #, kde-format
 msgid "You pinned a message. Sigmo does not show pinned messages yet."
 msgstr ""
 "Du hast eine Nachricht angeheftet. Sigmo zeigt angeheftete Nachrichten noch "
 "nicht an."
 
-#: components/MessageDelegate.qml:140
+#: components/MessageDelegate.qml:142
 #, kde-format
 msgid "%1 pinned a message. Sigmo does not show pinned messages yet."
 msgstr ""
 "%1 hat eine Nachricht angeheftet. Sigmo zeigt angeheftete Nachrichten noch "
 "nicht an."
 
-#: components/MessageDelegate.qml:142
+#: components/MessageDelegate.qml:144
 #, kde-format
 msgid "You unpinned a message."
 msgstr "Du hast das Anheften einer Nachricht aufgehoben."
 
-#: components/MessageDelegate.qml:142
+#: components/MessageDelegate.qml:144
 #, kde-format
 msgid "%1 unpinned a message."
 msgstr "%1 hat das Anheften einer Nachricht aufgehoben."
 
-#: components/MessageDelegate.qml:144
+#: components/MessageDelegate.qml:146
 #, kde-format
 msgid "You started a group call."
-msgstr "Du hast einen Gruppenanruf gestartet."
-
-#: components/MessageDelegate.qml:144
-#, kde-format
-msgid "%1 started a group call. Group calls are not supported in Sigmo yet."
-msgstr "%1 hat einen Gruppenanruf begonnen. Gruppenanrufe kann Sigmo noch nicht."
+msgstr "Du hast einen Gruppenanruf begonnen."
 
 #: components/MessageDelegate.qml:146
+#, kde-format
+msgid "%1 started a group call."
+msgstr "%1 hat einen Gruppenanruf begonnen."
+
+#: components/MessageDelegate.qml:148
 #, kde-format
 msgid "You sent a payment. Sigmo cannot show payments; see your phone."
 msgstr ""
 "Du hast eine Zahlung gesendet. Sigmo kann Zahlungen nicht anzeigen, sieh auf "
 "deinem Telefon nach."
 
-#: components/MessageDelegate.qml:147
+#: components/MessageDelegate.qml:149
 #, kde-format
 msgid "%1 sent a payment. Sigmo cannot show payments; see your phone."
 msgstr ""
 "%1 hat eine Zahlung gesendet. Sigmo kann Zahlungen nicht anzeigen, sieh auf "
 "deinem Telefon nach."
 
-#: components/MessageDelegate.qml:149
+#: components/MessageDelegate.qml:151
 #, kde-format
 msgid "You sent a badge as a gift. Sigmo cannot show it; see your phone."
 msgstr ""
 "Du hast ein Abzeichen verschenkt. Sigmo kann es nicht anzeigen, sieh auf "
 "deinem Telefon nach."
 
-#: components/MessageDelegate.qml:150
+#: components/MessageDelegate.qml:152
 #, kde-format
 msgid "%1 sent a badge as a gift. Sigmo cannot show it; see your phone."
 msgstr ""
 "%1 hat ein Abzeichen verschenkt. Sigmo kann es nicht anzeigen, sieh auf "
 "deinem Telefon nach."
 
-#: components/MessageDelegate.qml:152
+#: components/MessageDelegate.qml:154
 #, kde-format
 msgid ""
 "You sent a message that this version of Sigmo cannot show. See your phone."
@@ -513,7 +539,7 @@ msgstr ""
 "Du hast eine Nachricht gesendet, die diese Sigmo-Version nicht anzeigen "
 "kann. Sieh auf deinem Telefon nach."
 
-#: components/MessageDelegate.qml:153
+#: components/MessageDelegate.qml:155
 #, kde-format
 msgid ""
 "%1 sent a message that this version of Sigmo cannot show. See your phone."
@@ -521,248 +547,270 @@ msgstr ""
 "%1 hat eine Nachricht gesendet, die diese Sigmo-Version nicht anzeigen kann. "
 "Sieh auf deinem Telefon nach."
 
-#: components/MessageDelegate.qml:155
+#: components/MessageDelegate.qml:157
 #, kde-format
 msgid "You changed your profile."
 msgstr "Du hast dein Profil geändert."
 
-#: components/MessageDelegate.qml:155
+#: components/MessageDelegate.qml:157
 #, kde-format
 msgid "%1 changed their profile."
 msgstr "%1 hat das Profil geändert."
 
-#: components/MessageDelegate.qml:158
+#: components/MessageDelegate.qml:160
 #, kde-format
 msgid "Message not sent: this device is not linked."
 msgstr "Nachricht nicht gesendet: Dieses Gerät ist nicht gekoppelt."
 
-#: components/MessageDelegate.qml:160
+#: components/MessageDelegate.qml:162
 #, kde-format
 msgid "Scheduled message not sent: too late for its time."
 msgstr "Geplante Nachricht nicht gesendet: zu spät für ihren Zeitpunkt."
 
-#: components/MessageDelegate.qml:161
+#: components/MessageDelegate.qml:163
 #, kde-format
 msgid "Message not sent."
 msgstr "Nachricht nicht gesendet."
 
-#: components/MessageDelegate.qml:163
+#: components/MessageDelegate.qml:165
 #, kde-format
 msgid "Chat settings were changed."
 msgstr "Die Chat-Einstellungen wurden geändert."
 
-#: components/MessageDelegate.qml:170
-#, kde-format
-msgid "Group call. Group calls are not supported in Sigmo yet."
-msgstr "Gruppenanruf. Gruppenanrufe kann Sigmo noch nicht."
-
-#: components/MessageDelegate.qml:174 pages/CallLogPage.qml:117
+#: components/MessageDelegate.qml:176 pages/CallLogPage.qml:121
 #, kde-format
 msgid "Incoming video call"
 msgstr "Eingehender Videoanruf"
 
-#: components/MessageDelegate.qml:174 pages/CallLogPage.qml:117
+#: components/MessageDelegate.qml:176 pages/CallLogPage.qml:121
 #, kde-format
 msgid "Incoming call"
 msgstr "Eingehender Anruf"
 
-#: components/MessageDelegate.qml:175 pages/CallLogPage.qml:118
+#: components/MessageDelegate.qml:177 pages/CallLogPage.qml:122
 #, kde-format
 msgid "Outgoing video call"
 msgstr "Ausgehender Videoanruf"
 
-#: components/MessageDelegate.qml:175 pages/CallLogPage.qml:118
+#: components/MessageDelegate.qml:177 pages/CallLogPage.qml:122
 #, kde-format
 msgid "Outgoing call"
 msgstr "Ausgehender Anruf"
 
-#: components/MessageDelegate.qml:176
+#: components/MessageDelegate.qml:178 components/MessageDelegate.qml:202
 #, kde-format
 msgctxt "kind of call · duration"
 msgid "%1 · %2"
 msgstr "%1 · %2"
 
-#: components/MessageDelegate.qml:179 pages/CallLogPage.qml:116
+#: components/MessageDelegate.qml:181 pages/CallLogPage.qml:120
 #, kde-format
 msgid "Missed video call"
 msgstr "Verpasster Videoanruf"
 
-#: components/MessageDelegate.qml:179 pages/CallLogPage.qml:116
+#: components/MessageDelegate.qml:181 pages/CallLogPage.qml:120
 #, kde-format
 msgid "Missed call"
 msgstr "Verpasster Anruf"
 
-#: components/MessageDelegate.qml:180 components/MessageDelegate.qml:190
+#: components/MessageDelegate.qml:182 components/MessageDelegate.qml:192
 #, kde-format
 msgid "Unanswered video call"
 msgstr "Unbeantworteter Videoanruf"
 
-#: components/MessageDelegate.qml:180 components/MessageDelegate.qml:190
+#: components/MessageDelegate.qml:182 components/MessageDelegate.qml:192
 #, kde-format
 msgid "Unanswered call"
 msgstr "Unbeantworteter Anruf"
 
-#: components/MessageDelegate.qml:183
+#: components/MessageDelegate.qml:185
 #, kde-format
 msgid "Declined video call"
 msgstr "Abgelehnter Videoanruf"
 
-#: components/MessageDelegate.qml:183
+#: components/MessageDelegate.qml:185
 #, kde-format
 msgid "Declined call"
 msgstr "Abgelehnter Anruf"
 
-#: components/MessageDelegate.qml:184
+#: components/MessageDelegate.qml:186
 #, kde-format
 msgid "Video call declined"
 msgstr "Videoanruf abgelehnt"
 
-#: components/MessageDelegate.qml:184
+#: components/MessageDelegate.qml:186
 #, kde-format
 msgid "Call declined"
 msgstr "Anruf abgelehnt"
 
-#: components/MessageDelegate.qml:186
+#: components/MessageDelegate.qml:188
 #, kde-format
 msgid "Missed call while you were in another call"
 msgstr "Verpasster Anruf während eines anderen Gesprächs"
 
-#: components/MessageDelegate.qml:186
+#: components/MessageDelegate.qml:188
 #, kde-format
 msgid "Line busy"
 msgstr "Besetzt"
 
-#: components/MessageDelegate.qml:188
+#: components/MessageDelegate.qml:190
 #, kde-format
 msgid "Video call failed"
 msgstr "Videoanruf fehlgeschlagen"
 
-#: components/MessageDelegate.qml:188
+#: components/MessageDelegate.qml:190
 #, kde-format
 msgid "Call failed"
 msgstr "Anruf fehlgeschlagen"
 
-#: components/MessageDelegate.qml:311
+#: components/MessageDelegate.qml:197 pages/CallLogPage.qml:117
+#, kde-format
+msgid "Missed group call"
+msgstr "Verpasster Gruppenanruf"
+
+#: components/MessageDelegate.qml:199 pages/CallLogPage.qml:118
+#, kde-format
+msgid "Declined group call"
+msgstr "Abgelehnter Gruppenanruf"
+
+#: components/MessageDelegate.qml:201 components/MessageDelegate.qml:206
+#: pages/CallLogPage.qml:119
+#, kde-format
+msgid "Group call"
+msgstr "Gruppenanruf"
+
+#: components/MessageDelegate.qml:201 components/MessageDelegate.qml:207
+#: pages/CallLogPage.qml:119
+#, kde-format
+msgid "You started a group call"
+msgstr "Du hast einen Gruppenanruf begonnen"
+
+#: components/MessageDelegate.qml:207
+#, kde-format
+msgid "%1 started a group call"
+msgstr "%1 hat einen Gruppenanruf begonnen"
+
+#: components/MessageDelegate.qml:332
 #, kde-format
 msgctxt "@action:button"
 msgid "Call back"
 msgstr "Zurückrufen"
 
-#: components/MessageDelegate.qml:311
+#: components/MessageDelegate.qml:332
 #, kde-format
 msgctxt "@action:button"
 msgid "Call again"
 msgstr "Erneut anrufen"
 
-#: components/MessageDelegate.qml:415
+#: components/MessageDelegate.qml:436
 #, kde-format
 msgctxt "message is a story"
 msgid "📖 Story · visible for 24 hours"
 msgstr "📖 Story · 24 Stunden sichtbar"
 
-#: components/MessageDelegate.qml:421
+#: components/MessageDelegate.qml:442
 #, kde-format
 msgctxt "%1 emoji, %2 name"
 msgid "Reacted %1 to %2's story"
 msgstr "Hat mit %1 auf die Story von %2 reagiert"
 
-#: components/MessageDelegate.qml:422
+#: components/MessageDelegate.qml:443
 #, kde-format
 msgctxt "%1 emoji"
 msgid "Reacted %1 to your story"
 msgstr "Hat mit %1 auf deine Story reagiert"
 
-#: components/MessageDelegate.qml:423
+#: components/MessageDelegate.qml:444
 #, kde-format
 msgctxt "%1 name"
 msgid "Replied to %1's story"
 msgstr "Antwort auf die Story von %1"
 
-#: components/MessageDelegate.qml:423
+#: components/MessageDelegate.qml:444
 #, kde-format
 msgid "Replied to your story"
 msgstr "Antwort auf deine Story"
 
-#: components/MessageDelegate.qml:462
+#: components/MessageDelegate.qml:483
 #, kde-format
 msgctxt "quote author"
 msgid "You"
 msgstr "Du"
 
-#: components/MessageDelegate.qml:566
+#: components/MessageDelegate.qml:587
 #, kde-format
 msgctxt "image download"
 msgid "Failed, tap to retry"
 msgstr "Fehlgeschlagen, zum Wiederholen tippen"
 
-#: components/MessageDelegate.qml:567
+#: components/MessageDelegate.qml:588
 #, kde-format
 msgctxt "image download"
 msgid "Loading…"
 msgstr "Wird geladen…"
 
-#: components/MessageDelegate.qml:685
+#: components/MessageDelegate.qml:706
 #, kde-format
 msgid "File"
 msgstr "Datei"
 
-#: components/MessageDelegate.qml:727
+#: components/MessageDelegate.qml:748
 #, kde-format
 msgctxt "own view-once message"
 msgid "View-once media"
 msgstr "Medien zur einmaligen Ansicht"
 
-#: components/MessageDelegate.qml:728
+#: components/MessageDelegate.qml:749
 #, kde-format
 msgctxt "view-once media was seen"
 msgid "Viewed"
 msgstr "Angesehen"
 
-#: components/MessageDelegate.qml:729
+#: components/MessageDelegate.qml:750
 #, kde-format
 msgctxt "@action:button"
 msgid "View-once photo · tap to view"
 msgstr "Foto zur einmaligen Ansicht · zum Ansehen tippen"
 
-#: components/MessageDelegate.qml:730
+#: components/MessageDelegate.qml:751
 #, kde-format
 msgctxt "@action:button"
 msgid "View-once video · tap to play"
 msgstr "Video zur einmaligen Ansicht · zum Abspielen tippen"
 
-#: components/MessageDelegate.qml:731
+#: components/MessageDelegate.qml:752
 #, kde-format
 msgctxt "@action:button"
 msgid "View-once media · tap to open"
 msgstr "Medien zur einmaligen Ansicht · zum Öffnen tippen"
 
-#: components/MessageDelegate.qml:770
+#: components/MessageDelegate.qml:791
 #, kde-format
 msgctxt "shared contact without name"
 msgid "Contact"
 msgstr "Kontakt"
 
-#: components/MessageDelegate.qml:793 Main.qml:721 pages/ChatPage.qml:768
+#: components/MessageDelegate.qml:814 Main.qml:719 pages/ChatPage.qml:793
 #, kde-format
 msgid "Copied"
 msgstr "Kopiert"
 
-#: components/MessageDelegate.qml:807
+#: components/MessageDelegate.qml:828
 #, kde-format
 msgid "You deleted this message."
 msgstr "Du hast diese Nachricht gelöscht."
 
-#: components/MessageDelegate.qml:807
+#: components/MessageDelegate.qml:828
 #, kde-format
 msgid "This message was deleted."
 msgstr "Diese Nachricht wurde gelöscht."
 
-#: components/MessageDelegate.qml:846
+#: components/MessageDelegate.qml:867
 #, kde-format
 msgid "Disappears %1 after it was seen"
 msgstr "Verschwindet %1 nach dem Lesen"
 
-#: components/MessageDelegate.qml:853
+#: components/MessageDelegate.qml:874
 #, kde-format
 msgctxt "message was edited"
 msgid "edited"
@@ -1181,13 +1229,13 @@ msgctxt "chat list, the last message"
 msgid "Not sent"
 msgstr "Nicht gesendet"
 
-#: components/ThreadDelegate.qml:127 pages/ChatPage.qml:343
+#: components/ThreadDelegate.qml:127 pages/ChatPage.qml:364
 #, kde-format
 msgctxt "%1 is a name"
 msgid "%1 is typing…"
 msgstr "%1 schreibt…"
 
-#: components/ThreadDelegate.qml:127 pages/ChatPage.qml:343
+#: components/ThreadDelegate.qml:127 pages/ChatPage.qml:364
 #, kde-format
 msgid "typing…"
 msgstr "schreibt…"
@@ -1256,13 +1304,13 @@ msgstr "Sigmo"
 msgid "The verification was not accepted. Please try again."
 msgstr "Die Prüfung wurde nicht akzeptiert. Bitte versuche es noch einmal."
 
-#: Main.qml:246
+#: Main.qml:244
 #, kde-format
 msgctxt "@title:dialog"
 msgid "Verification needed"
 msgstr "Prüfung erforderlich"
 
-#: Main.qml:267
+#: Main.qml:265
 #, kde-format
 msgid ""
 "Signal holds your messages until you solve a short check. Open the check in "
@@ -1275,19 +1323,19 @@ msgstr ""
 "Link, der mit „signalcaptcha://“ beginnt. Füge diesen Link hier ein, falls "
 "Sigmo nicht von selbst weitermacht."
 
-#: Main.qml:272
+#: Main.qml:270
 #, kde-format
 msgctxt "@action:button"
 msgid "Open check in browser"
 msgstr "Prüfung im Browser öffnen"
 
-#: Main.qml:487
+#: Main.qml:485
 #, kde-format
 msgctxt "@title:dialog"
 msgid "Remove chats?"
 msgstr "Chats entfernen?"
 
-#: Main.qml:488
+#: Main.qml:486
 #, kde-format
 msgid ""
 "Messages, contacts and keys of the old account are removed from this device. "
@@ -1296,19 +1344,19 @@ msgstr ""
 "Nachrichten, Kontakte und Schlüssel des alten Kontos werden von diesem Gerät "
 "entfernt. Deine Chats bleiben auf deinen anderen Geräten."
 
-#: Main.qml:492 pages/ChatDetailsPage.qml:397
+#: Main.qml:490 pages/ChatDetailsPage.qml:397
 #, kde-format
 msgctxt "@action:button"
 msgid "Remove"
 msgstr "Entfernen"
 
-#: Main.qml:511
+#: Main.qml:509
 #, kde-format
 msgctxt "@title:dialog"
 msgid "Delete chat?"
 msgstr "Chat löschen?"
 
-#: Main.qml:512
+#: Main.qml:510
 #, kde-format
 msgid ""
 "All messages of this chat will be deleted from this device. Your other "
@@ -1317,13 +1365,13 @@ msgstr ""
 "Alle Nachrichten dieses Chats werden von diesem Gerät gelöscht. Deine "
 "anderen Geräte behalten sie."
 
-#: Main.qml:516 pages/ChatPage.qml:823
+#: Main.qml:514 pages/ChatPage.qml:848
 #, kde-format
 msgctxt "@action:button"
 msgid "Delete"
 msgstr "Löschen"
 
-#: Main.qml:533
+#: Main.qml:531
 #, kde-format
 msgid "Set up Sigmo first, then open the group link again."
 msgstr "Richte Sigmo zuerst ein und öffne den Gruppenlink dann erneut."
@@ -1340,125 +1388,136 @@ msgctxt "@action"
 msgid "Clear call log"
 msgstr "Anrufliste leeren"
 
-#: pages/CallLogPage.qml:115
-#, kde-format
-msgid "Group call"
-msgstr "Gruppenanruf"
-
-#: pages/CallLogPage.qml:134 pages/ChatPage.qml:370
+#: pages/CallLogPage.qml:138 pages/ChatPage.qml:394
 #, kde-format
 msgctxt "@action:button"
 msgid "Video call"
 msgstr "Videoanruf"
 
-#: pages/CallLogPage.qml:134 pages/ChatPage.qml:370
+#: pages/CallLogPage.qml:138 pages/ChatPage.qml:394
 #, kde-format
 msgctxt "@action:button"
 msgid "Call"
 msgstr "Anrufen"
 
-#: pages/CallLogPage.qml:145
+#: pages/CallLogPage.qml:149
 #, kde-format
 msgid "No calls yet"
 msgstr "Noch keine Anrufe"
 
-#: pages/CallLogPage.qml:146
+#: pages/CallLogPage.qml:150
 #, kde-format
 msgid "Start a call with the phone button in a chat."
 msgstr "Ein Anruf beginnt mit dem Telefonknopf in einem Chat."
 
-#: pages/CallLogPage.qml:158
+#: pages/CallLogPage.qml:162
 #, kde-format
 msgctxt "@action"
 msgid "Call"
 msgstr "Anrufen"
 
-#: pages/CallLogPage.qml:164
+#: pages/CallLogPage.qml:168
 #, kde-format
 msgctxt "@action"
 msgid "Video call"
 msgstr "Videoanruf"
 
-#: pages/CallLogPage.qml:170
+#: pages/CallLogPage.qml:174
 #, kde-format
 msgctxt "@action"
 msgid "Open chat"
 msgstr "Chat öffnen"
 
-#: pages/CallLogPage.qml:176
+#: pages/CallLogPage.qml:180
 #, kde-format
 msgctxt "@action"
 msgid "Delete from call log"
 msgstr "Aus der Anrufliste löschen"
 
-#: pages/CallLogPage.qml:184
+#: pages/CallLogPage.qml:188
 #, kde-format
 msgctxt "@title:dialog"
 msgid "Clear call log?"
 msgstr "Anrufliste leeren?"
 
-#: pages/CallLogPage.qml:185
+#: pages/CallLogPage.qml:189
 #, kde-format
 msgid ""
 "All calls are removed from the call log and from the chats, here and on your "
 "other devices."
-msgstr "Alle Anrufe werden aus der Anrufliste und aus den Chats entfernt, hier und auf deinen anderen Geräten."
+msgstr ""
+"Alle Anrufe werden aus der Anrufliste und aus den Chats entfernt, hier und "
+"auf deinen anderen Geräten."
 
-#: pages/CallLogPage.qml:189
+#: pages/CallLogPage.qml:193
 #, kde-format
 msgctxt "@action:button"
 msgid "Clear"
 msgstr "Leeren"
 
-#: pages/CallPage.qml:106
+#: pages/CallPage.qml:198
+#, kde-format
+msgctxt "@info group call without others"
+msgid "Waiting for others to join…"
+msgstr "Warten, bis andere beitreten…"
+
+#: pages/CallPage.qml:203
+#, kde-format
+msgctxt "people in a group call, this device included"
+msgid "%1 person"
+msgid_plural "%1 people"
+msgstr[0] "%1 Person"
+msgstr[1] "%1 Personen"
+
+#: pages/CallPage.qml:205
 #, kde-format
 msgctxt "the other side turned off their microphone"
 msgid "muted"
 msgstr "stummgeschaltet"
 
-#: pages/CallPage.qml:154
+#: pages/CallPage.qml:262
 #, kde-format
 msgctxt "@action:button leave the call page, the call goes on"
 msgid "Back to chats"
 msgstr "Zurück zu den Chats"
 
-#: pages/CallPage.qml:180
+#: pages/CallPage.qml:288
 #, kde-format
 msgctxt "@action:button take a video call with the camera off"
 msgid "Without video"
 msgstr "Ohne Video"
 
-#: pages/CallPage.qml:186
+#: pages/CallPage.qml:294
 #, kde-format
 msgctxt "@action:button take the call"
 msgid "Accept"
 msgstr "Annehmen"
 
-#: pages/CallPage.qml:206
+#: pages/CallPage.qml:314
 #, kde-format
 msgctxt "@action:button turn the own microphone off"
 msgid "Mute"
 msgstr "Stumm"
 
-#: pages/CallPage.qml:207
+#: pages/CallPage.qml:315
 #, kde-format
 msgctxt "@action:button turn the own microphone on"
 msgid "Unmute"
 msgstr "Mikro an"
 
-#: pages/CallPage.qml:216
+#: pages/CallPage.qml:324
 #, kde-format
 msgctxt "@action:button turn the own camera off"
 msgid "Camera off"
 msgstr "Kamera aus"
 
-#: pages/CallPage.qml:217
+#: pages/CallPage.qml:325
 #, kde-format
 msgctxt "@action:button turn the own camera on"
 msgid "Camera on"
 msgstr "Kamera an"
 
-#: pages/CallPage.qml:224
+#: pages/CallPage.qml:332
 #, kde-format
 msgctxt "@action:button front or back camera"
 msgid "Switch"
@@ -1640,7 +1699,7 @@ msgstr "Zeit"
 msgid "New messages disappear %1 after they were seen."
 msgstr "Neue Nachrichten verschwinden %1 nach dem Lesen."
 
-#: pages/ChatDetailsPage.qml:251 ../src/models/SigmoApi.cpp:1226
+#: pages/ChatDetailsPage.qml:251 ../src/models/SigmoApi.cpp:1228
 #, kde-format
 msgctxt "disappearing messages"
 msgid "Off"
@@ -1922,7 +1981,7 @@ msgstr ""
 "kannst du hier weiter lesen. Um wieder zu senden, kopple es neu mit deinem "
 "Telefon."
 
-#: pages/ChatListPage.qml:285 pages/ChatPage.qml:602
+#: pages/ChatListPage.qml:285 pages/ChatPage.qml:627
 #, kde-format
 msgctxt "@action:button"
 msgid "Register again"
@@ -1934,7 +1993,7 @@ msgctxt "@action:button"
 msgid "Link"
 msgstr "Koppeln"
 
-#: pages/ChatListPage.qml:290 pages/ChatPage.qml:602
+#: pages/ChatListPage.qml:290 pages/ChatPage.qml:627
 #, kde-format
 msgctxt "@action:button"
 msgid "Link again"
@@ -2057,7 +2116,7 @@ msgstr ""
 "Chats erscheinen hier, sobald neue Nachrichten ankommen. Nachrichten von vor "
 "dem Koppeln bleiben auf deinem Telefon."
 
-#: pages/ChatListPage.qml:502 pages/ChatPage.qml:303
+#: pages/ChatListPage.qml:502 pages/ChatPage.qml:324
 #, kde-format
 msgctxt "@action:button"
 msgid "Show chat list"
@@ -2069,105 +2128,129 @@ msgctxt "@action:button"
 msgid "New chat"
 msgstr "Neuer Chat"
 
-#: pages/ChatPage.qml:139
+#: pages/ChatPage.qml:153
 #, kde-format
 msgctxt "@info:placeholder"
 msgid "Search in this chat"
 msgstr "In diesem Chat suchen"
 
-#: pages/ChatPage.qml:150
+#: pages/ChatPage.qml:164
 #, kde-format
 msgctxt "search in chat"
 msgid "No results"
 msgstr "Keine Treffer"
 
-#: pages/ChatPage.qml:151
+#: pages/ChatPage.qml:165
 #, kde-format
 msgctxt "search hit %1 of %2"
 msgid "%1/%2"
 msgstr "%1/%2"
 
-#: pages/ChatPage.qml:158
+#: pages/ChatPage.qml:172
 #, kde-format
 msgctxt "@action:button"
 msgid "Older result"
 msgstr "Älterer Treffer"
 
-#: pages/ChatPage.qml:167
+#: pages/ChatPage.qml:181
 #, kde-format
 msgctxt "@action:button"
 msgid "Newer result"
 msgstr "Neuerer Treffer"
 
-#: pages/ChatPage.qml:176
+#: pages/ChatPage.qml:190
 #, kde-format
 msgctxt "@action:button"
 msgid "Close search"
 msgstr "Suche schließen"
 
-#: pages/ChatPage.qml:247
+#: pages/ChatPage.qml:268
 #, kde-format
 msgctxt "view-once media is downloading"
 msgid "Loading…"
 msgstr "Wird geladen…"
 
-#: pages/ChatPage.qml:303
+#: pages/ChatPage.qml:324
 #, kde-format
 msgctxt "@action:button"
 msgid "Hide chat list"
 msgstr "Chatliste ausblenden"
 
-#: pages/ChatPage.qml:313
+#: pages/ChatPage.qml:334
 #, kde-format
 msgctxt "@action:button"
 msgid "Chat details"
 msgstr "Chatdetails"
 
-#: pages/ChatPage.qml:345
+#: pages/ChatPage.qml:366
 #, kde-format
 msgid "%1 people are typing…"
 msgstr "%1 Personen schreiben…"
 
-#: pages/ChatPage.qml:348
+#: pages/ChatPage.qml:369
 #, kde-format
 msgid "%1 member"
 msgid_plural "%1 members"
 msgstr[0] "%1 Mitglied"
 msgstr[1] "%1 Mitglieder"
 
-#: pages/ChatPage.qml:382
+#: pages/ChatPage.qml:392
+#, kde-format
+msgctxt "@action:button"
+msgid "Join the call with video"
+msgstr "Mit Video beitreten"
+
+#: pages/ChatPage.qml:392
+#, kde-format
+msgctxt "@action:button"
+msgid "Join the call"
+msgstr "Dem Anruf beitreten"
+
+#: pages/ChatPage.qml:393
+#, kde-format
+msgctxt "@action:button"
+msgid "Group video call"
+msgstr "Gruppen-Videoanruf"
+
+#: pages/ChatPage.qml:393
+#, kde-format
+msgctxt "@action:button"
+msgid "Group call"
+msgstr "Gruppenanruf"
+
+#: pages/ChatPage.qml:406
 #, kde-format
 msgctxt "@action:button"
 msgid "Search in chat"
 msgstr "Im Chat suchen"
 
-#: pages/ChatPage.qml:525
+#: pages/ChatPage.qml:550
 #, kde-format
 msgid "Notes to yourself"
 msgstr "Notizen an dich selbst"
 
-#: pages/ChatPage.qml:525
+#: pages/ChatPage.qml:550
 #, kde-format
 msgid "No messages yet"
 msgstr "Noch keine Nachrichten"
 
-#: pages/ChatPage.qml:526
+#: pages/ChatPage.qml:551
 #, kde-format
 msgid "Messages here are synced to your linked devices."
 msgstr "Nachrichten hier werden mit deinen gekoppelten Geräten abgeglichen."
 
-#: pages/ChatPage.qml:526
+#: pages/ChatPage.qml:551
 #, kde-format
 msgid "Say hello!"
 msgstr "Sag Hallo!"
 
-#: pages/ChatPage.qml:539
+#: pages/ChatPage.qml:564
 #, kde-format
 msgctxt "@action:button"
 msgid "Jump to newest"
 msgstr "Zur neuesten Nachricht"
 
-#: pages/ChatPage.qml:592
+#: pages/ChatPage.qml:617
 #, kde-format
 msgid ""
 "This device is no longer linked to your Signal account. You can read this "
@@ -2176,7 +2259,7 @@ msgstr ""
 "Dieses Gerät ist nicht mehr mit deinem Signal-Konto gekoppelt. Du kannst "
 "diesen Chat lesen, aber keine Nachrichten senden."
 
-#: pages/ChatPage.qml:593
+#: pages/ChatPage.qml:618
 #, kde-format
 msgid ""
 "You asked to join this group. You can read and write here once an admin "
@@ -2185,12 +2268,12 @@ msgstr ""
 "Du hast um Aufnahme in diese Gruppe gebeten. Lesen und schreiben kannst du "
 "hier, sobald ein Admin zustimmt."
 
-#: pages/ChatPage.qml:594
+#: pages/ChatPage.qml:619
 #, kde-format
 msgid "You are no longer a member of this group."
 msgstr "Du bist kein Mitglied dieser Gruppe mehr."
 
-#: pages/ChatPage.qml:595
+#: pages/ChatPage.qml:620
 #, kde-format
 msgid ""
 "You blocked this chat. You will not receive messages until you unblock it."
@@ -2198,88 +2281,88 @@ msgstr ""
 "Du hast diesen Chat blockiert. Du erhältst keine Nachrichten, bis du die "
 "Blockierung aufhebst."
 
-#: pages/ChatPage.qml:610
+#: pages/ChatPage.qml:635
 #, kde-format
 msgctxt "@action:button"
 msgid "Withdraw request"
 msgstr "Anfrage zurückziehen"
 
-#: pages/ChatPage.qml:624
+#: pages/ChatPage.qml:649
 #, kde-format
 msgctxt "@action:button"
 msgid "Unblock"
 msgstr "Blockierung aufheben"
 
-#: pages/ChatPage.qml:641
+#: pages/ChatPage.qml:666
 #, kde-format
 msgid "The original message is no longer available."
 msgstr "Die ursprüngliche Nachricht ist nicht mehr verfügbar."
 
-#: pages/ChatPage.qml:731
+#: pages/ChatPage.qml:756
 #, kde-format
 msgctxt "@action:button"
 msgid "More reactions"
 msgstr "Weitere Reaktionen"
 
-#: pages/ChatPage.qml:748
+#: pages/ChatPage.qml:773
 #, kde-format
 msgctxt "@action"
 msgid "Reply"
 msgstr "Antworten"
 
-#: pages/ChatPage.qml:754
+#: pages/ChatPage.qml:779
 #, kde-format
 msgctxt "@action"
 msgid "Edit"
 msgstr "Bearbeiten"
 
-#: pages/ChatPage.qml:764
+#: pages/ChatPage.qml:789
 #, kde-format
 msgctxt "@action"
 msgid "Copy text"
 msgstr "Text kopieren"
 
-#: pages/ChatPage.qml:773
+#: pages/ChatPage.qml:798
 #, kde-format
 msgctxt "@action"
 msgid "Add sticker pack"
 msgstr "Stickerpaket hinzufügen"
 
-#: pages/ChatPage.qml:782
+#: pages/ChatPage.qml:807
 #, kde-format
 msgctxt "@action"
 msgid "Delete for me"
 msgstr "Für mich löschen"
 
-#: pages/ChatPage.qml:788
+#: pages/ChatPage.qml:813
 #, kde-format
 msgctxt "@action"
 msgid "Delete for everyone"
 msgstr "Für alle löschen"
 
-#: pages/ChatPage.qml:794
+#: pages/ChatPage.qml:819
 #, kde-format
 msgctxt "@action"
 msgid "Info"
 msgstr "Info"
 
-#: pages/ChatPage.qml:803
+#: pages/ChatPage.qml:828
 #, kde-format
 msgid "You already have this sticker pack."
 msgstr "Dieses Stickerpaket hast du schon."
 
-#: pages/ChatPage.qml:804
+#: pages/ChatPage.qml:829
 #, kde-format
 msgid "Sticker pack added."
 msgstr "Stickerpaket hinzugefügt."
 
-#: pages/ChatPage.qml:818
+#: pages/ChatPage.qml:843
 #, kde-format
 msgctxt "@title:dialog"
 msgid "Delete for everyone?"
 msgstr "Für alle löschen?"
 
-#: pages/ChatPage.qml:819
+#: pages/ChatPage.qml:844
 #, kde-format
 msgid ""
 "The message will be deleted for all recipients who use an up-to-date Signal "
@@ -2288,63 +2371,63 @@ msgstr ""
 "Die Nachricht wird für alle Empfänger gelöscht, die eine aktuelle Signal-App "
 "verwenden."
 
-#: pages/ChatPage.qml:838
+#: pages/ChatPage.qml:863
 #, kde-format
 msgctxt "@title:dialog"
 msgid "Message details"
 msgstr "Nachrichtendetails"
 
-#: pages/ChatPage.qml:844 pages/ChatPage.qml:849
+#: pages/ChatPage.qml:869 pages/ChatPage.qml:874
 #, kde-format
 msgid "Sent:"
 msgstr "Gesendet:"
 
-#: pages/ChatPage.qml:844
+#: pages/ChatPage.qml:869
 #, kde-format
 msgid "From:"
 msgstr "Von:"
 
-#: pages/ChatPage.qml:854
+#: pages/ChatPage.qml:879
 #, kde-format
 msgid "Received:"
 msgstr "Empfangen:"
 
-#: pages/ChatPage.qml:859
+#: pages/ChatPage.qml:884
 #, kde-format
 msgid "Status:"
 msgstr "Status:"
 
-#: pages/ChatPage.qml:860
+#: pages/ChatPage.qml:885
 #, kde-format
 msgid "Sending"
 msgstr "Wird gesendet"
 
-#: pages/ChatPage.qml:860
+#: pages/ChatPage.qml:885
 #, kde-format
 msgid "Sent"
 msgstr "Gesendet"
 
-#: pages/ChatPage.qml:860
+#: pages/ChatPage.qml:885
 #, kde-format
 msgid "Delivered"
 msgstr "Zugestellt"
 
-#: pages/ChatPage.qml:860
+#: pages/ChatPage.qml:885
 #, kde-format
 msgid "Read"
 msgstr "Gelesen"
 
-#: pages/ChatPage.qml:861
+#: pages/ChatPage.qml:886
 #, kde-format
 msgid "Not sent"
 msgstr "Nicht gesendet"
 
-#: pages/ChatPage.qml:865
+#: pages/ChatPage.qml:890
 #, kde-format
 msgid "Edited:"
 msgstr "Bearbeitet:"
 
-#: pages/ChatPage.qml:866
+#: pages/ChatPage.qml:891
 #, kde-format
 msgid "Yes"
 msgstr "Ja"
@@ -3701,47 +3784,47 @@ msgstr ""
 msgid "Your messages cannot be opened."
 msgstr "Deine Nachrichten können nicht geöffnet werden."
 
-#: ../src/app/Services.cpp:197
+#: ../src/app/Services.cpp:199
 #, kde-format
 msgctxt "@title notification"
 msgid "Sigmo cannot receive messages"
 msgstr "Sigmo kann keine Nachrichten empfangen"
 
-#: ../src/app/Services.cpp:197
+#: ../src/app/Services.cpp:199
 #, kde-format
 msgid "%1 Tap to open Sigmo."
 msgstr "%1 Tippe, um Sigmo zu öffnen."
 
-#: ../src/app/Services.cpp:251
+#: ../src/app/Services.cpp:253
 #, kde-format
 msgctxt "@title notification"
 msgid "Messages are waiting"
 msgstr "Nachrichten warten"
 
-#: ../src/app/Services.cpp:252
+#: ../src/app/Services.cpp:254
 #, kde-format
 msgid "Signal asks you to confirm that you are not a robot. Tap to open Sigmo."
 msgstr ""
 "Signal möchte bestätigt haben, dass du kein Roboter bist. Tippe, um Sigmo zu "
 "öffnen."
 
-#: ../src/app/Services.cpp:261
+#: ../src/app/Services.cpp:263
 #, kde-format
 msgid "Your account could not be loaded."
 msgstr "Dein Konto konnte nicht geladen werden."
 
-#: ../src/app/Services.cpp:263
+#: ../src/app/Services.cpp:265
 #, kde-format
 msgctxt "@title notification"
 msgid "Message not sent"
 msgstr "Nachricht nicht gesendet"
 
-#: ../src/app/Services.cpp:263
+#: ../src/app/Services.cpp:265
 #, kde-format
 msgid "Open Sigmo to see which message failed."
 msgstr "Öffne Sigmo, um zu sehen, welche Nachricht nicht gesendet wurde."
 
-#: ../src/app/Services.cpp:271
+#: ../src/app/Services.cpp:273
 #, kde-format
 msgid "This device is no longer linked to your Signal account."
 msgstr "Dieses Gerät ist nicht mehr mit deinem Signal-Konto gekoppelt."
@@ -3786,104 +3869,130 @@ msgstr "Für die vorhandenen Nachrichten ist kein Passwortspeicher verfügbar."
 msgid "The key file %1 could not be written: %2"
 msgstr "Die Schlüsseldatei %1 konnte nicht geschrieben werden: %2"
 
-#: ../src/models/CallSession.cpp:213
+#: ../src/models/CallSession.cpp:275
+#, kde-format
+msgctxt "@info call state"
+msgid "Incoming group call"
+msgstr "Eingehender Gruppenanruf"
+
+#: ../src/models/CallSession.cpp:276
+#, kde-format
+msgctxt "@info call state, %1 is a name"
+msgid "%1 is calling the group"
+msgstr "%1 ruft die Gruppe an"
+
+#: ../src/models/CallSession.cpp:279
 #, kde-format
 msgctxt "@info call state"
 msgid "Incoming video call"
 msgstr "Eingehender Videoanruf"
 
-#: ../src/models/CallSession.cpp:213
+#: ../src/models/CallSession.cpp:279
 #, kde-format
 msgctxt "@info call state"
 msgid "Incoming call"
 msgstr "Eingehender Anruf"
 
-#: ../src/models/CallSession.cpp:215
+#: ../src/models/CallSession.cpp:281
 #, kde-format
 msgctxt "@info call state"
 msgid "Calling…"
 msgstr "Anruf wird aufgebaut…"
 
-#: ../src/models/CallSession.cpp:217
+#: ../src/models/CallSession.cpp:283
 #, kde-format
 msgctxt "@info call state"
 msgid "Ringing…"
 msgstr "Klingelt…"
 
-#: ../src/models/CallSession.cpp:219
+#: ../src/models/CallSession.cpp:285
 #, kde-format
 msgctxt "@info call state"
 msgid "Connecting…"
 msgstr "Verbinden…"
 
-#: ../src/models/CallSession.cpp:221
+#: ../src/models/CallSession.cpp:287
 #, kde-format
 msgctxt "@info call state"
 msgid "Reconnecting…"
 msgstr "Verbindung wird wiederhergestellt…"
 
-#: ../src/models/CallSession.cpp:228
+#: ../src/models/CallSession.cpp:294
 #, kde-format
 msgctxt "@info call ended"
 msgid "Declined"
 msgstr "Abgelehnt"
 
-#: ../src/models/CallSession.cpp:230
+#: ../src/models/CallSession.cpp:296
 #, kde-format
 msgctxt "@info call ended"
 msgid "You declined"
 msgstr "Du hast abgelehnt"
 
-#: ../src/models/CallSession.cpp:232
+#: ../src/models/CallSession.cpp:298
 #, kde-format
 msgctxt "@info call ended"
 msgid "Busy"
 msgstr "Besetzt"
 
-#: ../src/models/CallSession.cpp:234
+#: ../src/models/CallSession.cpp:300
 #, kde-format
 msgctxt "@info call ended"
 msgid "Answered on another device"
 msgstr "Auf einem anderen Gerät angenommen"
 
-#: ../src/models/CallSession.cpp:236
+#: ../src/models/CallSession.cpp:302
 #, kde-format
 msgctxt "@info call ended"
 msgid "Declined on another device"
 msgstr "Auf einem anderen Gerät abgelehnt"
 
-#: ../src/models/CallSession.cpp:238
+#: ../src/models/CallSession.cpp:304
 #, kde-format
 msgctxt "@info call ended"
 msgid "Busy on another device"
 msgstr "Auf einem anderen Gerät besetzt"
 
-#: ../src/models/CallSession.cpp:240 ../src/models/CallSession.cpp:246
+#: ../src/models/CallSession.cpp:306 ../src/models/CallSession.cpp:312
 #, kde-format
 msgctxt "@info call ended"
 msgid "Missed call"
 msgstr "Verpasster Anruf"
 
-#: ../src/models/CallSession.cpp:240
+#: ../src/models/CallSession.cpp:306
 #, kde-format
 msgctxt "@info call ended"
 msgid "No answer"
 msgstr "Keine Antwort"
 
-#: ../src/models/CallSession.cpp:242
+#: ../src/models/CallSession.cpp:308
 #, kde-format
 msgctxt "@info call ended"
 msgid ""
 "The call could not be made. They have to accept your message request first."
-msgstr "Der Anruf kam nicht zustande. Die Person muss zuerst deine Nachrichtenanfrage annehmen."
+msgstr ""
+"Der Anruf kam nicht zustande. Die Person muss zuerst deine "
+"Nachrichtenanfrage annehmen."
 
-#: ../src/models/CallSession.cpp:244
+#: ../src/models/CallSession.cpp:310
 #, kde-format
 msgctxt "@info call ended"
 msgid "Connection failed"
 msgstr "Verbindung fehlgeschlagen"
 
-#: ../src/models/CallSession.cpp:247
+#: ../src/models/CallSession.cpp:314
+#, kde-format
+msgctxt "@info call ended"
+msgid "The call is full"
+msgstr "Der Anruf ist voll"
+
+#: ../src/models/CallSession.cpp:316
+#, kde-format
+msgctxt "@info call ended"
+msgid "You were removed from the call"
+msgstr "Du wurdest aus dem Anruf entfernt"
+
+#: ../src/models/CallSession.cpp:317
 #, kde-format
 msgctxt "@info call ended"
 msgid "Call ended"
@@ -4110,191 +4219,197 @@ msgstr "du hast diese Person blockiert"
 #: ../src/models/SigmoApi.cpp:308
 #, kde-format
 msgctxt "@info command failed"
+msgid "the call has reached its maximum number of participants"
+msgstr "der Anruf hat die Höchstzahl an Teilnehmern erreicht"
+
+#: ../src/models/SigmoApi.cpp:310
+#, kde-format
+msgctxt "@info command failed"
 msgid "this version of Sigmo cannot make calls"
 msgstr "diese Version von Sigmo kann nicht telefonieren"
 
-#: ../src/models/SigmoApi.cpp:310
+#: ../src/models/SigmoApi.cpp:312
 #, kde-format
 msgctxt "@info command failed"
 msgid "not available in this version"
 msgstr "in dieser Version nicht verfügbar"
 
-#: ../src/models/SigmoApi.cpp:316
+#: ../src/models/SigmoApi.cpp:318
 #, kde-format
 msgctxt "@info failed action"
 msgid "Sending failed"
 msgstr "Senden fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:318
+#: ../src/models/SigmoApi.cpp:320
 #, kde-format
 msgctxt "@info failed action"
 msgid "Scheduling the message failed"
 msgstr "Planen der Nachricht fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:320
+#: ../src/models/SigmoApi.cpp:322
 #, kde-format
 msgctxt "@info failed action"
 msgid "Reaction failed"
 msgstr "Reaktion fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:322
+#: ../src/models/SigmoApi.cpp:324
 #, kde-format
 msgctxt "@info failed action"
 msgid "Editing failed"
 msgstr "Bearbeiten fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:324 ../src/models/SigmoApi.cpp:326
+#: ../src/models/SigmoApi.cpp:326 ../src/models/SigmoApi.cpp:328
 #, kde-format
 msgctxt "@info failed action"
 msgid "Deleting failed"
 msgstr "Löschen fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:328
+#: ../src/models/SigmoApi.cpp:330
 #, kde-format
 msgctxt "@info failed action"
 msgid "Call failed"
 msgstr "Anruf fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:330
+#: ../src/models/SigmoApi.cpp:332
 #, kde-format
 msgctxt "@info failed action"
 msgid "Download failed"
 msgstr "Download fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:332
+#: ../src/models/SigmoApi.cpp:334
 #, kde-format
 msgctxt "@info failed action"
 msgid "Loading the stickers failed"
 msgstr "Laden der Sticker fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:334
+#: ../src/models/SigmoApi.cpp:336
 #, kde-format
 msgctxt "@info failed action"
 msgid "Changing the poll failed"
 msgstr "Ändern der Umfrage fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:336
+#: ../src/models/SigmoApi.cpp:338
 #, kde-format
 msgctxt "@info failed action"
 msgid "Opening failed"
 msgstr "Öffnen fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:338
+#: ../src/models/SigmoApi.cpp:340
 #, kde-format
 msgctxt "@info failed action"
 msgid "Joining the group failed"
 msgstr "Beitritt zur Gruppe fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:340
+#: ../src/models/SigmoApi.cpp:342
 #, kde-format
 msgctxt "@info failed action"
 msgid "Changing the group failed"
 msgstr "Ändern der Gruppe fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:342
+#: ../src/models/SigmoApi.cpp:344
 #, kde-format
 msgctxt "@info failed action"
 msgid "Changing the chat failed"
 msgstr "Ändern des Chats fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:344
+#: ../src/models/SigmoApi.cpp:346
 #, kde-format
 msgctxt "@info failed action"
 msgid "Saving the profile failed"
 msgstr "Speichern des Profils fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:346
+#: ../src/models/SigmoApi.cpp:348
 #, kde-format
 msgctxt "@info failed action"
 msgid "Saving the setting failed"
 msgstr "Speichern der Einstellung fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:348
+#: ../src/models/SigmoApi.cpp:350
 #, kde-format
 msgctxt "@info failed action"
 msgid "Search failed"
 msgstr "Suche fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:350
+#: ../src/models/SigmoApi.cpp:352
 #, kde-format
 msgctxt "@info failed action"
 msgid "Linking failed"
 msgstr "Koppeln fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:352
+#: ../src/models/SigmoApi.cpp:354
 #, kde-format
 msgctxt "@info failed action"
 msgid "Registration failed"
 msgstr "Registrierung fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:354
+#: ../src/models/SigmoApi.cpp:356
 #, kde-format
 msgctxt "@info failed action"
 msgid "Action failed"
 msgstr "Aktion fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:355
+#: ../src/models/SigmoApi.cpp:357
 #, kde-format
 msgctxt "@info failed action: reason"
 msgid "%1: %2"
 msgstr "%1: %2"
 
-#: ../src/models/SigmoApi.cpp:1064 ../src/models/SigmoApi.cpp:1112
+#: ../src/models/SigmoApi.cpp:1066 ../src/models/SigmoApi.cpp:1114
 #, kde-format
 msgctxt "the user themself"
 msgid "You"
 msgstr "Du"
 
-#: ../src/models/SigmoApi.cpp:1173 ../src/models/SigmoApi.cpp:1194
+#: ../src/models/SigmoApi.cpp:1175 ../src/models/SigmoApi.cpp:1196
 #, kde-format
 msgid "Yesterday"
 msgstr "Gestern"
 
-#: ../src/models/SigmoApi.cpp:1192
+#: ../src/models/SigmoApi.cpp:1194
 #, kde-format
 msgid "Today"
 msgstr "Heute"
 
-#: ../src/models/SigmoApi.cpp:1217
+#: ../src/models/SigmoApi.cpp:1219
 #, kde-format
 msgid "Muted"
 msgstr "Stumm"
 
-#: ../src/models/SigmoApi.cpp:1220
+#: ../src/models/SigmoApi.cpp:1222
 #, kde-format
 msgctxt "@info muted until <time>"
 msgid "Muted until %1"
 msgstr "Stumm bis %1"
 
-#: ../src/models/SigmoApi.cpp:1228
+#: ../src/models/SigmoApi.cpp:1230
 #, kde-format
 msgid "%1 week"
 msgid_plural "%1 weeks"
 msgstr[0] "%1 Woche"
 msgstr[1] "%1 Wochen"
 
-#: ../src/models/SigmoApi.cpp:1230
+#: ../src/models/SigmoApi.cpp:1232
 #, kde-format
 msgid "%1 day"
 msgid_plural "%1 days"
 msgstr[0] "%1 Tag"
 msgstr[1] "%1 Tage"
 
-#: ../src/models/SigmoApi.cpp:1232
+#: ../src/models/SigmoApi.cpp:1234
 #, kde-format
 msgid "%1 hour"
 msgid_plural "%1 hours"
 msgstr[0] "%1 Stunde"
 msgstr[1] "%1 Stunden"
 
-#: ../src/models/SigmoApi.cpp:1234
+#: ../src/models/SigmoApi.cpp:1236
 #, kde-format
 msgid "%1 minute"
 msgid_plural "%1 minutes"
 msgstr[0] "%1 Minute"
 msgstr[1] "%1 Minuten"
 
-#: ../src/models/SigmoApi.cpp:1235
+#: ../src/models/SigmoApi.cpp:1237
 #, kde-format
 msgid "%1 second"
 msgid_plural "%1 seconds"
@@ -4448,80 +4563,116 @@ msgstr "Antwort nicht gesendet"
 msgid "Open the chat to try again."
 msgstr "Öffne den Chat, um es erneut zu versuchen."
 
-#: ../src/platform/Notifier.cpp:279 ../src/platform/Notifier.cpp:418
-#: ../src/platform/Notifier.cpp:494
+#: ../src/platform/Notifier.cpp:283 ../src/platform/Notifier.cpp:449
+#: ../src/platform/Notifier.cpp:524
 #, kde-format
 msgctxt "@action open the chat"
 msgid "Open"
 msgstr "Öffnen"
 
-#: ../src/platform/Notifier.cpp:287
+#: ../src/platform/Notifier.cpp:291
 #, kde-format
 msgctxt "@action mark the chat as read"
 msgid "Mark as Read"
 msgstr "Als gelesen markieren"
 
-#: ../src/platform/Notifier.cpp:292 ../src/platform/Notifier.cpp:305
+#: ../src/platform/Notifier.cpp:296 ../src/platform/Notifier.cpp:309
 #, kde-format
 msgctxt "@action reply to a message"
 msgid "Reply"
 msgstr "Antworten"
 
-#: ../src/platform/Notifier.cpp:293
+#: ../src/platform/Notifier.cpp:297
 #, kde-format
 msgctxt "@info:placeholder"
 msgid "Write a reply…"
 msgstr "Antwort schreiben…"
 
-#: ../src/platform/Notifier.cpp:381
+#: ../src/platform/Notifier.cpp:389
+#, kde-format
+msgctxt "@title notification"
+msgid "Incoming group call"
+msgstr "Eingehender Gruppenanruf"
+
+#: ../src/platform/Notifier.cpp:390
+#, kde-format
+msgctxt "@title notification, %1 is a name"
+msgid "%1 is calling the group"
+msgstr "%1 ruft die Gruppe an"
+
+#: ../src/platform/Notifier.cpp:392
 #, kde-format
 msgctxt "@title notification"
 msgid "Incoming video call"
 msgstr "Eingehender Videoanruf"
 
-#: ../src/platform/Notifier.cpp:381
+#: ../src/platform/Notifier.cpp:392
 #, kde-format
 msgctxt "@title notification"
 msgid "Incoming call"
 msgstr "Eingehender Anruf"
 
-#: ../src/platform/Notifier.cpp:383
+#: ../src/platform/Notifier.cpp:395
 #, kde-format
 msgctxt "@action show the call"
 msgid "Show"
 msgstr "Anzeigen"
 
-#: ../src/platform/Notifier.cpp:387
+#: ../src/platform/Notifier.cpp:399
 #, kde-format
 msgctxt "@action take the call"
 msgid "Accept"
 msgstr "Annehmen"
 
-#: ../src/platform/Notifier.cpp:391
+#: ../src/platform/Notifier.cpp:403
 #, kde-format
 msgctxt "@action turn the call down"
 msgid "Decline"
 msgstr "Ablehnen"
 
-#: ../src/platform/Notifier.cpp:416
+#: ../src/platform/Notifier.cpp:426
+#, kde-format
+msgctxt "@title notification"
+msgid "Missed group call"
+msgstr "Verpasster Gruppenanruf"
+
+#: ../src/platform/Notifier.cpp:427
 #, kde-format
 msgctxt "@title notification"
 msgid "Missed video call"
 msgstr "Verpasster Videoanruf"
 
-#: ../src/platform/Notifier.cpp:416
+#: ../src/platform/Notifier.cpp:428
 #, kde-format
 msgctxt "@title notification"
 msgid "Missed call"
 msgstr "Verpasster Anruf"
 
-#: ../src/platform/Notifier.cpp:423
+#: ../src/platform/Notifier.cpp:429
 #, kde-format
 msgctxt "@action call the person back"
 msgid "Call back"
 msgstr "Zurückrufen"
 
-#: ../src/platform/Notifier.cpp:446
+#: ../src/platform/Notifier.cpp:436
+#, kde-format
+msgctxt "@title notification"
+msgid "A group call started"
+msgstr "Ein Gruppenanruf hat begonnen"
+
+#: ../src/platform/Notifier.cpp:437
+#, kde-format
+msgctxt "@title notification, %1 is a name"
+msgid "%1 started a group call"
+msgstr "%1 hat einen Gruppenanruf begonnen"
+
+#: ../src/platform/Notifier.cpp:438
+#, kde-format
+msgctxt "@action join the group call"
+msgid "Join"
+msgstr "Beitreten"
+
+#: ../src/platform/Notifier.cpp:476
 #, kde-format
 msgctxt "@action open the app"
 msgid "Open"

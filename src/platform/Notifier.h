@@ -22,10 +22,12 @@ class KNotification;
 //
 // Calls (core event call_state): a call ringing here gets a notification of category "call.incoming" with critical
 // urgency, "Accept" and "Decline"; its event "call" plays the ringtone in a loop until the ringing ends (answered,
-// declined, ended or answered elsewhere). A call that rang here unanswered leaves a "missed call" notification per
-// chat with "Call back", withdrawn with the chat's notifications. Calls ring also when message notifications are off
-// (own event and category, as Signal); a missed call is a message notification and follows their rules. Whether a
-// call in a muted chat rings, the core decides (it does not announce a call that must not ring).
+// declined, ended or answered elsewhere); a group call names who lets it ring. A call that rang here unanswered
+// leaves a "missed call" notification per chat with "Call back", a group call that someone else started and that
+// does not ring here (notify kind "group_call") one with "Join"; both are withdrawn with the chat's notifications.
+// Calls ring also when message notifications are off (own event and category, as Signal); a missed or started call
+// is a message notification and follows their rules. Whether a call in a muted chat rings or is announced, the core
+// decides (it does not announce a call that must not ring).
 //
 // "Reply" is a plain action by default (replyRequested: open the chat with the input focused). Inline replies
 // (KNotificationReplyAction) are opt-in: Plasma Mobile 6.7 shows the field but drops the text, and its popups hide
@@ -100,7 +102,7 @@ Q_SIGNALS:
     void acceptCallRequested(const QString &callId, bool video, const QString &activationToken);
     void declineCallRequested(const QString &callId);
     void openCallRequested(const QString &activationToken);
-    // "Call back" on a missed call.
+    // "Call back" on a missed call, "Join" on a group call: a call in the chat (a group's joins its running one).
     void callBackRequested(const QString &thread, bool video, const QString &activationToken);
 
 private:
@@ -132,9 +134,14 @@ private:
     QString mentionName(const QString &aci) const;
     // Caller name and picture as the preview setting allows.
     void setCaller(KNotification *n, const QString &thread);
-    void ring(const QString &callId, const QString &thread, bool video);
+    // ringer: the name of who lets a group call ring, else empty.
+    void ring(const QString &callId, const QString &thread, bool video, const QString &ringer);
     void stopRinging();
     void showMissedCall(const QString &thread, bool video);
+    // Someone else started a call in the group thread (starter: their name).
+    void showGroupCall(const QString &thread, const QString &starter);
+    // A call notification of the chat (missed, started) with "Open" and an action that calls (callText).
+    void showCallNote(const QString &event, const QString &thread, const QString &title, const QString &callText, bool video);
 
     QPointer<CoreBackend> m_core;
     QPointer<ContactDirectory> m_contacts;
@@ -150,7 +157,7 @@ private:
     QPointer<KNotification> m_problem;
     QPointer<KNotification> m_ring;
     QString m_ringCallId;
-    // Missed calls per chat.
-    QHash<QString, QPointer<KNotification>> m_missed;
+    // Missed or started calls per chat.
+    QHash<QString, QPointer<KNotification>> m_callNotes;
     bool m_enabled = true;
 };

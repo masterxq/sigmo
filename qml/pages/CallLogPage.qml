@@ -29,8 +29,9 @@ Kirigami.ScrollablePage {
         }
     ]
 
+    // A person, or a group (joins its call or starts one that rings).
     function canCall(row) {
-        return Sigmo.call.available && Sigmo.registered && !row.group && row.threadId.startsWith("c:");
+        return Sigmo.call.available && Sigmo.registered && (row.threadId.startsWith("c:") || row.threadId.startsWith("g:"));
     }
 
     CallLogModel {
@@ -58,7 +59,8 @@ Kirigami.ScrollablePage {
             required property var durationMs
             required property string timeText
             required property bool group
-            readonly property bool missed: incoming && outcome !== "accepted"
+            // Rang here and was not taken (a group call that only ran is no missed one).
+            readonly property bool missed: incoming && outcome !== "accepted" && outcome !== "started"
 
             width: ListView.view.width
             implicitHeight: Math.round(Kirigami.Units.gridUnit * 3.6)
@@ -112,7 +114,9 @@ Kirigami.ScrollablePage {
                             color: Kirigami.Theme.disabledTextColor
                             elide: Text.ElideRight
                             text: {
-                                const kind = row.group ? i18n("Group call")
+                                const kind = row.group ? (row.outcome === "missed" ? i18n("Missed group call")
+                                                          : row.outcome === "declined" ? i18n("Declined group call")
+                                                          : row.incoming ? i18n("Group call") : i18n("You started a group call"))
                                            : row.missed ? (row.video ? i18n("Missed video call") : i18n("Missed call"))
                                            : row.incoming ? (row.video ? i18n("Incoming video call") : i18n("Incoming call"))
                                            : (row.video ? i18n("Outgoing video call") : i18n("Outgoing call"));

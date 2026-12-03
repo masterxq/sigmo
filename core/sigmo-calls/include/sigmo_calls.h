@@ -438,13 +438,9 @@ int32_t sigmo_calls_cancel_group_ring(SigmoCallsEngine *engine, SigmoCallsBytes 
  * 180, 270) to show upright. Copied; dropped (SIGMO_CALLS_ERR_NO_CALL) without a main engine. */
 int32_t sigmo_calls_video_send_frame(uint32_t width, uint32_t height, int32_t format, int32_t rotation,
                                      const uint8_t *data, size_t len);
-/* Each frame received by the main engine, upright, as packed I420 (len = w*h + 2 * ((w+1)/2 * (h+1)/2)), from a
- * decoder thread: copy it and return. fn NULL removes the sink; returns after a running call of the old one ended. */
-void sigmo_calls_video_set_sink(void (*fn)(void *user_data, uint32_t width, uint32_t height, const uint8_t *i420,
-                                           size_t len),
-                                void *user_data);
-/* As sigmo_calls_video_set_sink(), with the demux id of the sending device of a group call (any number in 1:1
- * calls); replaces the sink set by either function. sigmo_calls_video_set_sink() is the older form without it. */
+/* Each frame received by the main engine, upright, as packed I420 (len = w*h + 2 * ((w+1)/2 * (h+1)/2)), with the
+ * demux id of the sending device of a group call (any number in 1:1 calls), from a decoder thread: copy it and
+ * return. fn NULL removes the sink; returns after a running call of the old one ended. */
 void sigmo_calls_video_set_remote_sink(void (*fn)(void *user_data, uint32_t demux_id, uint32_t width, uint32_t height,
                                                   const uint8_t *i420, size_t len),
                                        void *user_data);

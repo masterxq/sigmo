@@ -2,8 +2,10 @@
 // Calls on the real QML with the demo counterpart (a second call engine in the core whose microphone is a tone): it
 // rings, the call page takes it by touch, back leaves the call running behind a bar, the bar leads back, mute and
 // hang up; the other side hanging up and a missed call; calling from the chat header; a video call with generated
-// camera pictures (SIGMO_CAMERA_SOURCE=test) and the counterpart's test picture. Skipped in builds without calls.
+// camera pictures (SIGMO_CAMERA_SOURCE=test) and the counterpart's test picture; group calls on the demo SFU
+// (joining the running one, a member's ring, starting one). Skipped in builds without calls.
 #include "CallLogModel.h"
+#include "CallParticipantModel.h"
 #include "CallSession.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
@@ -58,11 +60,21 @@ class TestCalls : public QObject
         for (QQuickItem *child : item->childItems())
             collect(child, name, out);
     }
-    QQuickItem *shown(const QString &name) const
+    QList<QQuickItem *> allShown(const QString &name) const
     {
         QList<QQuickItem *> items;
         collect(window->contentItem(), name, items);
+        return items;
+    }
+    QQuickItem *shown(const QString &name) const
+    {
+        const QList<QQuickItem *> items = allShown(name);
         return items.isEmpty() ? nullptr : items.first();
+    }
+    void openThread(const QString &thread)
+    {
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, thread));
+        QTest::qWait(800);
     }
     QQuickItem *callItem(const QString &name) const
     {
@@ -193,8 +205,7 @@ private Q_SLOTS:
         waitEndedAndClosed();
         CallLogModel log;
         QCOMPARE(log.index(0).data(CallLogModel::OutcomeRole).toString(), u"missed"_s);
-        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, mia));
-        QTest::qWait(800);
+        openThread(mia);
         QTRY_VERIFY(shown(u"callBackButton"_s));
     }
 
@@ -242,6 +253,78 @@ private Q_SLOTS:
         call->hangup();
         waitEndedAndClosed();
         QVERIFY(!call->keepScreenOn());
+    }
+
+    // A call runs in the family group from the start: opening the group shows it above the messages and on its
+    // call line; joining shows the two others as tiles, the speaker framed; leaving brings the bar back.
+    void groupJoin()
+    {
+        const QString family = session->threadByTitle(u"Familie"_s);
+        openThread(family);
+        QTRY_VERIFY_WITH_TIMEOUT(shown(u"groupCallBar"_s), 5000);
+        QTRY_VERIFY(shown(u"joinCallButton"_s));
+        tap(shown(u"joinGroupCallButton"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(call->state(), u"connected"_s, 5000);
+        QVERIFY(call->group());
+        QTRY_VERIFY(callPageShown());
+        QTRY_COMPARE_WITH_TIMEOUT(call->participants()->count(), 2, 5000);
+        QCOMPARE(call->count(), 3);
+        QTRY_COMPARE(allShown(u"callTile"_s).size(), 2);
+        QVERIFY(callItem(u"callState"_s)->property("text").toString().contains(u"3 people"_s));
+        // The demo members take turns speaking.
+        QTRY_VERIFY_WITH_TIMEOUT(shown(u"speakingFrame"_s), 5000);
+        tap(callItem(u"micButton"_s));
+        QTRY_VERIFY(!call->mic());
+        tap(callItem(u"hangupButton"_s));
+        waitEndedAndClosed();
+        QCOMPARE(call->reason(), u"hangup_local"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(shown(u"groupCallBar"_s), 10000);
+    }
+
+    // A member lets it ring in the hiking group: the page names them, a tap takes it; given up, it is missed.
+    void groupRing()
+    {
+        const QString hike = session->threadByTitle(u"Wandergruppe"_s);
+        session->groupCall(hike, true);
+        QTRY_COMPARE_WITH_TIMEOUT(call->state(), u"incoming"_s, 5000);
+        QVERIFY(call->group());
+        QTRY_VERIFY(callPageShown());
+        QVERIFY(callItem(u"callState"_s)->property("text").toString().contains(u"is calling the group"_s));
+        tap(callItem(u"acceptButton"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(call->state(), u"connected"_s, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(call->participants()->count(), 1, 5000);
+        tap(callItem(u"hangupButton"_s));
+        waitEndedAndClosed();
+        session->endGroupCall(hike);
+
+        session->groupCall(hike, true);
+        QTRY_COMPARE_WITH_TIMEOUT(call->state(), u"incoming"_s, 5000);
+        session->endGroupCall(hike);
+        waitEndedAndClosed();
+        QCOMPARE(call->reason(), u"missed"_s);
+        CallLogModel log;
+        QCOMPARE(log.index(0).data(CallLogModel::OutcomeRole).toString(), u"missed"_s);
+        QVERIFY(log.index(0).data(CallLogModel::GroupRole).toBool());
+    }
+
+    // The phone button of a group starts a call that rings at the others; alone, the page waits, then a member
+    // joins as a tile.
+    void groupStartFromChat()
+    {
+        const QString group = session->threadByTitle(u"Balkonkraftwerk"_s);
+        QVERIFY(!group.isEmpty());
+        openThread(group);
+        QTRY_VERIFY(shown(u"callButton"_s));
+        tap(shown(u"callButton"_s));
+        QTRY_VERIFY_WITH_TIMEOUT(call->active() && call->group(), 5000);
+        QCOMPARE(call->thread(), group);
+        QTRY_VERIFY(callPageShown());
+        QTRY_COMPARE_WITH_TIMEOUT(call->state(), u"connected"_s, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(call->participants()->count() > 0, 10000);
+        QVERIFY(call->callId() != u"0"_s);
+        QTRY_COMPARE(allShown(u"callTile"_s).size(), call->participants()->count());
+        tap(callItem(u"hangupButton"_s));
+        waitEndedAndClosed();
     }
 };
 

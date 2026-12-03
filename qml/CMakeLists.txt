@@ -19,11 +19,13 @@ qt_add_qml_module(sigmo_qml
         components/BusyBar.qml
         components/CallBar.qml
         components/CallButton.qml
+        components/CallTile.qml
         components/Composer.qml
         components/ContactsPlaceholder.qml
         components/ContactDelegate.qml
         components/EmojiPicker.qml
         components/FloatingActionButton.qml
+        components/GroupCallBar.qml
         components/LazyPopup.qml
         components/MessageDelegate.qml
         components/MuteSheet.qml

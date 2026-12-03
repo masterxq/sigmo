@@ -832,6 +832,35 @@ private Q_SLOTS:
         QTRY_VERIFY(server.closed.contains(server.shown[8].id));
         QCOMPARE(server.shown.size(), 9);
 
+        // A group call rings (who lets it ring is named when the contacts know them); missed, it says so.
+        const QString group = u"g:"_s + QString(64, u'a');
+        const auto groupCall = [&core, &group](const QString &state, const QString &reason = {}) {
+            core.emitEvent(u"call_state"_s, QJsonObject{{u"call_id"_s, u"8"_s}, {u"thread"_s, group}, {u"direction"_s, u"incoming"_s},
+                                                        {u"video"_s, false}, {u"state"_s, state}, {u"reason"_s, reason},
+                                                        {u"group"_s, true}, {u"ringer"_s, u"aci-ringer"_s}, {u"connected_at"_s, 0}});
+        };
+        groupCall(u"incoming"_s);
+        QTRY_COMPARE(server.shown.size(), 10);
+        QCOMPARE(server.shown[9].summary, u"Incoming group call"_s);
+        groupCall(u"ended"_s, u"missed"_s);
+        QTRY_COMPARE(server.shown.size(), 11);
+        QCOMPARE(server.shown[10].summary, u"Missed group call"_s);
+
+        // Someone else started a group call that does not ring here: "Join" calls in the group, replacing the
+        // chat's earlier call notification.
+        core.emitEvent(u"notify"_s, QJsonObject{{u"thread"_s, group}, {u"message_id"_s, 42}, {u"title"_s, u"Family"_s},
+                                                {u"body"_s, QString()}, {u"kind"_s, u"group_call"_s}, {u"author"_s, u"aci-mia"_s},
+                                                {u"sender_name"_s, u"Mia"_s}});
+        QTRY_COMPARE(server.shown.size(), 12);
+        QTRY_VERIFY(server.closed.contains(server.shown[10].id));
+        const uint started = server.shown[11].id;
+        QCOMPARE(server.shown[11].summary, u"Mia started a group call"_s);
+        server.invoke(started, server.actionId(started, u"Join"_s));
+        QTRY_COMPARE(callBack.size(), 2);
+        QCOMPARE(callBack[1][0].toString(), group);
+        QVERIFY(!callBack[1][1].toBool());
+        QTRY_VERIFY(server.closed.contains(started));
+
         bus.unregisterService(u"org.freedesktop.Notifications"_s);
         bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
     }

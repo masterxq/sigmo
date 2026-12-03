@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include <QJsonObject>
 #include <QObject>
 #include <QTemporaryDir>
 
@@ -59,11 +60,15 @@ public:
     void incomingCall(const QString &thread, bool video);
     // The demo person ends the call (also one still ringing).
     void endCall();
+    // A member of the group starts a call in it (with ring, it rings here) or joins the running one; all demo
+    // people leave it.
+    void groupCall(const QString &thread, bool ring);
+    void endGroupCall(const QString &thread);
     void sendCaptcha();
     void unlink();
 
 private:
-    void demoCommand(const QString &action, const QString &thread = {}, bool video = false);
+    void demoCommand(const QString &action, const QString &thread = {}, QJsonObject fields = {});
 
     QTemporaryDir m_dir;
     RustCore *m_core;

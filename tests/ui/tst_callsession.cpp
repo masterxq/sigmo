@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // CallSession against a stand-in core: state from call_state and call_active, commands with the call id, a build
-// without calls, the log model; CallVideo with frames from a foreign thread and the generated test cameras.
+// without calls, the log model, group calls (participants, video sizes, peeks); CallVideo with frames from a foreign
+// thread (also per device of a group call) and the generated test cameras.
 #include "CallLogModel.h"
+#include "CallParticipantModel.h"
 #include "CallSession.h"
 #include "CallVideo.h"
 #include "CameraCapture.h"
@@ -36,6 +38,35 @@ QJsonObject callState(const QString &state, const QString &direction = u"incomin
                        {u"remote_audio"_s, true},
                        {u"connected_at"_s, state == "connected"_L1 ? 1000 : 0},
                        {u"relayed"_s, false}};
+}
+
+QJsonObject participant(int demuxId, const QString &aci, bool video = false, qint64 speakerAt = 0)
+{
+    return QJsonObject{{u"demux_id"_s, demuxId}, {u"aci"_s, aci},        {u"audio"_s, true},       {u"video"_s, video},
+                       {u"speaking"_s, false},   {u"presenting"_s, false}, {u"speaker_at"_s, speakerAt}, {u"added_at"_s, demuxId}};
+}
+
+QJsonObject groupState(const QString &callId, const QString &state, const QJsonArray &participants, const QString &reason = {})
+{
+    return QJsonObject{{u"call_id"_s, callId},
+                       {u"thread"_s, u"g:group"_s},
+                       {u"direction"_s, u"outgoing"_s},
+                       {u"video"_s, false},
+                       {u"state"_s, state},
+                       {u"reason"_s, reason},
+                       {u"mic"_s, true},
+                       {u"local_video"_s, false},
+                       {u"remote_video"_s, false},
+                       {u"remote_audio"_s, false},
+                       {u"connected_at"_s, state == "connected"_L1 ? 1000 : 0},
+                       {u"relayed"_s, false},
+                       {u"group"_s, true},
+                       {u"ringer"_s, QString()},
+                       {u"local_demux_id"_s, state == "connected"_L1 ? 1 : 0},
+                       {u"speaking"_s, false},
+                       {u"count"_s, int(participants.size()) + (state == "connected"_L1 ? 1 : 0)},
+                       {u"full"_s, false},
+                       {u"participants"_s, participants}};
 }
 }
 
@@ -204,6 +235,105 @@ private Q_SLOTS:
         QCOMPARE(model.callIds(), (QStringList{u"3"_s, u"11"_s}));
     }
 
+    // A group call: started here it is "0" until the SFU names it, the same call afterwards; its devices are a model
+    // whose rows stay in place while devices come, change and go.
+    void groupCall()
+    {
+        CallSession *call = api->call();
+        CallParticipantModel *model = call->participants();
+        QSignalSpy started(call, &CallSession::started);
+        QSignalSpy inserted(model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed(model, &QAbstractItemModel::rowsRemoved);
+        QSignalSpy moved(model, &QAbstractItemModel::rowsMoved);
+        QSignalSpy changedRows(model, &QAbstractItemModel::dataChanged);
+        QSignalSpy reset(model, &QAbstractItemModel::modelReset);
+
+        QVERIFY(call->start(u"g:group"_s, false) > 0);
+        QCOMPARE(lastCommand().value(u"thread").toString(), u"g:group"_s);
+        core->emitEvent(u"call_state"_s, groupState(u"0"_s, u"connecting"_s, {}));
+        QCOMPARE(started.size(), 1);
+        QVERIFY(call->group());
+        QCOMPARE(call->stateText(), u"Connecting…"_s);
+        QCOMPARE(model->count(), 0);
+
+        core->emitEvent(u"call_state"_s, groupState(u"77"_s, u"connected"_s, {participant(10, u"aci-a"_s), participant(20, u"aci-b"_s, true)}));
+        QCOMPARE(started.size(), 1);
+        QCOMPARE(call->callId(), u"77"_s);
+        QCOMPARE(call->count(), 3);
+        QCOMPARE(model->demuxIds(), (QList<quint32>{10, 20}));
+        QCOMPARE(inserted.size(), 2);
+        QCOMPARE(model->index(1).data(CallParticipantModel::VideoRole).toBool(), true);
+        QCOMPARE(model->index(0).data(CallParticipantModel::AciRole).toString(), u"aci-a"_s);
+        QVERIFY(!model->index(0).data(CallParticipantModel::NameRole).toString().isEmpty());
+        QCOMPARE(model->mainSpeaker(), 0);
+        // Another device has its camera on: the screen stays on.
+        QVERIFY(call->keepScreenOn());
+
+        // b speaks and turns the camera off, c joins, a leaves: one removal, one insertion, changes in place.
+        inserted.clear();
+        changedRows.clear();
+        QJsonObject b = participant(20, u"aci-b"_s, false, 5000);
+        b.insert(u"speaking"_s, true);
+        core->emitEvent(u"call_state"_s, groupState(u"77"_s, u"connected"_s, {b, participant(30, u"aci-c"_s)}));
+        QCOMPARE(model->demuxIds(), (QList<quint32>{20, 30}));
+        QCOMPARE(removed.size(), 1);
+        QCOMPARE(inserted.size(), 1);
+        QCOMPARE(moved.size(), 0);
+        QCOMPARE(reset.size(), 0);
+        QVERIFY(changedRows.size() >= 1);
+        QVERIFY(model->index(0).data(CallParticipantModel::SpeakingRole).toBool());
+        QCOMPARE(model->mainSpeaker(), 20);
+        QVERIFY(model->index(0).data(CallParticipantModel::MainSpeakerRole).toBool());
+        QVERIFY(!model->index(1).data(CallParticipantModel::MainSpeakerRole).toBool());
+        QVERIFY(!call->keepScreenOn());
+
+        // A new order moves rows instead of rebuilding them.
+        core->emitEvent(u"call_state"_s, groupState(u"77"_s, u"connected"_s, {participant(30, u"aci-c"_s), participant(20, u"aci-b"_s, false, 5000)}));
+        QCOMPARE(model->demuxIds(), (QList<quint32>{30, 20}));
+        QCOMPARE(moved.size(), 1);
+        QCOMPARE(reset.size(), 0);
+
+        // The tiles' sizes go to the SFU, the devices without a tile on screen get none; the same sizes once.
+        call->requestVideo({QVariantMap{{u"demux_id"_s, 30}, {u"width"_s, 400}, {u"height"_s, 300}}});
+        QCOMPARE(lastCommand().value(u"cmd").toString(), u"call_video_request"_s);
+        QCOMPARE(lastCommand().value(u"call_id").toString(), u"77"_s);
+        const QJsonArray requests = lastCommand().value(u"requests").toArray();
+        QCOMPARE(requests.size(), 2);
+        QCOMPARE(requests[0][u"demux_id"].toInt(), 30);
+        QCOMPARE(requests[0][u"width"].toInt(), 400);
+        QCOMPARE(requests[1][u"demux_id"].toInt(), 20);
+        QCOMPARE(requests[1][u"height"].toInt(), 0);
+        const qsizetype sent = core->commands.size();
+        call->requestVideo({QVariantMap{{u"demux_id"_s, 30}, {u"width"_s, 400}, {u"height"_s, 300}}});
+        QCOMPARE(core->commands.size(), sent);
+
+        // Leaving: the model empties, the end is readable; starting again (still "0") is a new call.
+        core->emitEvent(u"call_state"_s, groupState(u"77"_s, u"ended"_s, {}, u"full"_s));
+        QCOMPARE(model->count(), 0);
+        QCOMPARE(call->stateText(), u"The call is full"_s);
+        core->emitEvent(u"call_state"_s, groupState(u"0"_s, u"ended"_s, {}, u"failed"_s));
+        core->emitEvent(u"call_state"_s, groupState(u"0"_s, u"connecting"_s, {}));
+        QCOMPARE(started.size(), 2);
+        core->emitEvent(u"call_state"_s, groupState(u"0"_s, u"ended"_s, {}, u"hangup_local"_s));
+
+        // Opening a group asks for its call, quietly; a person's chat has none.
+        call->peek(u"g:group"_s);
+        QCOMPARE(lastCommand().value(u"cmd").toString(), u"group_call_peek"_s);
+        QSignalSpy failed(api, &SigmoApi::commandFailed);
+        answer(false, u"not_member"_s);
+        QCOMPARE(failed.size(), 0);
+        const qsizetype peeked = core->commands.size();
+        call->peek(u"c:peer"_s);
+        QCOMPARE(core->commands.size(), peeked);
+    }
+
+    // A full call and a group we are not in say why joining failed.
+    void groupErrors()
+    {
+        QCOMPARE(api->errorText(u"call_start"_s, u"full"_s), u"Call failed: the call has reached its maximum number of participants"_s);
+        QCOMPARE(api->errorText(u"call_start"_s, u"not_member"_s), u"Call failed: you are not a member of this group"_s);
+    }
+
     // Frames of the other side come from a thread of the call library and are drawn in the Qt thread.
     void remoteFrames()
     {
@@ -213,9 +343,9 @@ private Q_SLOTS:
         // 4x2 packed I420: Y 8 bytes, U and V 2 bytes each.
         const QByteArray frame = QByteArray(8, char(200)) + QByteArray(2, char(90)) + QByteArray(2, char(240));
         std::thread library([&video, &frame] {
-            video.deliverRemote(4, 2, reinterpret_cast<const uchar *>(frame.constData()), frame.size());
+            video.deliverRemote(7, 4, 2, reinterpret_cast<const uchar *>(frame.constData()), frame.size());
             // Too short for its size: dropped.
-            video.deliverRemote(64, 64, reinterpret_cast<const uchar *>(frame.constData()), frame.size());
+            video.deliverRemote(7, 64, 64, reinterpret_cast<const uchar *>(frame.constData()), frame.size());
         });
         library.join();
         QTRY_VERIFY(sink.videoFrame().isValid());
@@ -228,6 +358,41 @@ private Q_SLOTS:
         shown.unmap();
         video.clearRemote();
         QVERIFY(!sink.videoFrame().isValid());
+    }
+
+    // In a group call each device's frames go to its tile; the 1:1 picture and devices without a tile get none.
+    void groupFrames()
+    {
+        CallVideo video;
+        QVideoSink single, first, second;
+        video.setRemoteSink(&single);
+        video.setGroup(true);
+        video.setParticipantSink(1, &first);
+        video.setParticipantSink(2, &second);
+        QCOMPARE(video.participantSink(2), &second);
+        const QByteArray frame = QByteArray(8, char(200)) + QByteArray(4, char(128));
+        std::thread library([&video, &frame] {
+            const auto *data = reinterpret_cast<const uchar *>(frame.constData());
+            video.deliverRemote(2, 4, 2, data, frame.size());
+            video.deliverRemote(3, 4, 2, data, frame.size());
+        });
+        library.join();
+        QTRY_VERIFY(second.videoFrame().isValid());
+        QTest::qWait(50);
+        QVERIFY(!first.videoFrame().isValid());
+        QVERIFY(!single.videoFrame().isValid());
+        {
+            // A tile that went away takes its sink with it.
+            auto *gone = new QVideoSink;
+            video.setParticipantSink(4, gone);
+            delete gone;
+            QCOMPARE(video.participantSink(4), nullptr);
+        }
+        video.clearRemote();
+        QVERIFY(!second.videoFrame().isValid());
+        video.setGroup(false);
+        video.deliverRemote(2, 4, 2, reinterpret_cast<const uchar *>(frame.constData()), frame.size());
+        QTRY_VERIFY(single.videoFrame().isValid());
     }
 
     // Sent frames are turned upright from the camera's mounting (libcamera, anticlockwise) and how the device is held

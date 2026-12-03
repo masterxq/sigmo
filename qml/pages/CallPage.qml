@@ -9,15 +9,18 @@ import org.sigmo.ui
 
 // The call (Sigmo.call) over the whole window: who, its state or duration, and the controls. While it rings here,
 // "Decline" and "Accept" (for a video call also "Without video"). In a video call the picture of the other side
-// fills the page and the own camera is a small picture in a corner. Back (button, system back) leaves the page,
-// the call goes on; the chat list then shows a bar that leads back here. An ended call says how it ended and closes.
+// fills the page and the own camera is a small picture in a corner. A group call shows its devices as tiles
+// (CallTile) once others are in it; their sizes go to the SFU. Back (button, system back) leaves the page, the call
+// goes on; the chat list then shows a bar that leads back here. An ended call says how it ended and closes.
 Kirigami.Page {
     id: page
 
     readonly property var call: Sigmo.call
     readonly property bool ringing: call.state === "incoming"
     readonly property bool ended: call.state === "ended"
-    readonly property bool showRemoteVideo: call.video && call.remoteVideo && !ended
+    readonly property bool showRemoteVideo: !call.group && call.video && call.remoteVideo && !ended
+    // A group call with others in it: tiles instead of the big avatar.
+    readonly property bool showTiles: call.group && !ringing && !ended && call.participants.count > 0
     property real now: Date.now()
 
     // Closes the page (Main).
@@ -61,7 +64,73 @@ Kirigami.Page {
     Binding {
         target: page.call
         property: "remoteVideoSink"
-        value: remoteVideo.videoSink
+        value: page.call.group ? null : remoteVideo.videoSink
+    }
+
+    // ---- the devices of a group call
+    GridView {
+        id: tiles
+        objectName: "callTiles"
+        visible: page.showTiles
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: info.bottom
+        anchors.bottom: callControls.top
+        anchors.margins: Kirigami.Units.smallSpacing
+        anchors.topMargin: Kirigami.Units.largeSpacing
+        anchors.bottomMargin: Kirigami.Units.gridUnit
+        model: page.showTiles ? page.call.participants : null
+        clip: true
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+
+        // Columns that give the largest tiles of a portrait shape on a phone and a landscape one on a wide
+        // window; tiles fill the area, below a minimum height the grid scrolls.
+        readonly property int columns: {
+            const n = Math.max(1, page.call.participants.count);
+            const aspect = width > height ? 4 / 3 : 3 / 4;
+            let best = 1, bestSize = 0;
+            for (let c = 1; c <= n; ++c) {
+                const size = Math.min(width / c / aspect, height / Math.ceil(n / c));
+                if (size > bestSize + 0.5) {
+                    best = c;
+                    bestSize = size;
+                }
+            }
+            return best;
+        }
+        readonly property int rows: Math.ceil(Math.max(1, page.call.participants.count) / columns)
+        cellWidth: Math.floor(width / columns)
+        cellHeight: Math.floor(Math.max(height / rows, Kirigami.Units.gridUnit * 7))
+
+        delegate: CallTile {
+            width: tiles.cellWidth
+            height: tiles.cellHeight
+        }
+
+        // The SFU sends each device's video in the size of its tile; tiles out of view get none.
+        function requestSizes() {
+            const ratio = Screen.devicePixelRatio || 1;
+            const requests = [];
+            for (const item of contentItem.children) {
+                if (item.demuxId === undefined || !item.visible)
+                    continue;
+                const shown = item.y + item.height > contentY && item.y < contentY + height;
+                if (shown)
+                    requests.push({ demux_id: item.demuxId, width: Math.round(item.width * ratio), height: Math.round(item.height * ratio) });
+            }
+            page.call.requestVideo(requests);
+        }
+        onCellWidthChanged: sizeTimer.restart()
+        onCellHeightChanged: sizeTimer.restart()
+        onCountChanged: sizeTimer.restart()
+        onContentYChanged: sizeTimer.restart()
+        onVisibleChanged: sizeTimer.restart()
+        Timer {
+            id: sizeTimer
+            interval: 300
+            onTriggered: if (tiles.visible) tiles.requestSizes()
+        }
     }
 
     // ---- who and how long
@@ -69,12 +138,13 @@ Kirigami.Page {
         id: info
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        anchors.topMargin: page.showRemoteVideo ? Kirigami.Units.gridUnit * 2 : Math.round(parent.height * 0.12)
+        anchors.topMargin: page.showRemoteVideo || page.showTiles ? Math.max(backButton.height, Kirigami.Units.gridUnit * 2) - Kirigami.Units.largeSpacing
+                                                                  : Math.round(parent.height * 0.12)
         width: parent.width - Kirigami.Units.gridUnit * 2
-        spacing: Kirigami.Units.largeSpacing
+        spacing: page.showTiles ? 0 : Kirigami.Units.largeSpacing
 
         ThreadAvatar {
-            visible: !page.showRemoteVideo
+            visible: !page.showRemoteVideo && !page.showTiles
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: Math.round(Kirigami.Units.gridUnit * 7)
             Layout.preferredHeight: Layout.preferredWidth
@@ -84,8 +154,10 @@ Kirigami.Page {
         }
         Kirigami.Heading {
             Layout.fillWidth: true
+            Layout.leftMargin: page.showTiles ? backButton.width : 0
+            Layout.rightMargin: Layout.leftMargin
             horizontalAlignment: Text.AlignHCenter
-            level: 1
+            level: page.showTiles ? 3 : 1
             color: "white"
             wrapMode: Text.Wrap
             maximumLineCount: 2
@@ -99,23 +171,29 @@ Kirigami.Page {
             wrapMode: Text.Wrap
             color: Qt.rgba(1, 1, 1, 0.85)
             text: {
-                if (page.call.stateText.length > 0 || page.call.connectedAt <= 0)
+                if (page.call.stateText.length > 0)
                     return page.call.stateText;
+                if (page.call.group && page.call.participants.count === 0)
+                    return i18nc("@info group call without others", "Waiting for others to join…");
+                if (page.call.connectedAt <= 0)
+                    return "";
                 const parts = [Style.formatDuration(page.now - page.call.connectedAt)];
-                if (!page.call.remoteAudio)
+                if (page.call.group)
+                    parts.push(i18ncp("people in a group call, this device included", "%1 person", "%1 people", Math.max(1, page.call.count)));
+                else if (!page.call.remoteAudio)
                     parts.push(i18nc("the other side turned off their microphone", "muted"));
                 return parts.join(" · ");
             }
         }
     }
 
-    // ---- own camera, small
+    // ---- own camera, small: top right, in a group call with tiles above the controls
     Rectangle {
+        objectName: "localPreview"
         anchors.right: parent.right
-        anchors.top: parent.top
         anchors.margins: Kirigami.Units.largeSpacing
-        anchors.topMargin: backButton.height + Kirigami.Units.largeSpacing * 2
-        width: Math.round(Math.min(parent.width, parent.height) * 0.28)
+        y: page.showTiles ? callControls.y - height - Kirigami.Units.largeSpacing : backButton.height + Kirigami.Units.largeSpacing * 2
+        width: Math.round(Math.min(parent.width, parent.height) * (page.showTiles ? 0.22 : 0.28))
         height: Math.round(width * 4 / 3)
         radius: Kirigami.Units.largeSpacing
         color: "black"
@@ -131,6 +209,15 @@ Kirigami.Page {
                 origin.x: localVideo.width / 2
                 xScale: page.call.frontCamera ? -1 : 1
             }
+        }
+        // Speaking in a group call: a frame as on the tiles.
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: "transparent"
+            border.width: Math.max(2, Math.round(Kirigami.Units.smallSpacing * 0.75))
+            border.color: "white"
+            visible: page.call.group && page.call.speaking
         }
     }
     Binding {

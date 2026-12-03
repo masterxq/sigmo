@@ -99,12 +99,22 @@ void DemoSession::typing(const QString &thread)
 
 void DemoSession::incomingCall(const QString &thread, bool video)
 {
-    demoCommand(u"call"_s, thread, video);
+    demoCommand(u"call"_s, thread, {{u"video"_s, video}});
 }
 
 void DemoSession::endCall()
 {
     demoCommand(u"call_end"_s);
+}
+
+void DemoSession::groupCall(const QString &thread, bool ring)
+{
+    demoCommand(u"group_call"_s, thread, {{u"ring"_s, ring}});
+}
+
+void DemoSession::endGroupCall(const QString &thread)
+{
+    demoCommand(u"group_call_end"_s, thread);
 }
 
 void DemoSession::sendCaptcha()
@@ -117,14 +127,12 @@ void DemoSession::unlink()
     demoCommand(u"unlink"_s);
 }
 
-void DemoSession::demoCommand(const QString &action, const QString &thread, bool video)
+void DemoSession::demoCommand(const QString &action, const QString &thread, QJsonObject fields)
 {
-    QJsonObject cmd{{u"cmd"_s, u"demo"_s}, {u"action"_s, action}};
+    fields.insert(u"cmd"_s, u"demo"_s);
+    fields.insert(u"action"_s, action);
     if (!thread.isEmpty()) {
-        cmd.insert(u"thread"_s, thread);
+        fields.insert(u"thread"_s, thread);
     }
-    if (video) {
-        cmd.insert(u"video"_s, true);
-    }
-    m_core->command(cmd);
+    m_core->command(fields);
 }

@@ -2,6 +2,7 @@
 #include "SigmoModels.h"
 
 #include "CallLogModel.h"
+#include "CallParticipantModel.h"
 #include "CallSession.h"
 #include "ContactModel.h"
 #include "GroupMemberModel.h"
@@ -43,6 +44,7 @@ SigmoApi *initialize(CoreBackend *core, ContactDirectory *contacts)
         qmlRegisterType<VoiceRecorder>(uri, 1, 0, "VoiceRecorder");
         qmlRegisterType<CallLogModel>(uri, 1, 0, "CallLogModel");
         qmlRegisterUncreatableType<CallSession>(uri, 1, 0, "CallSession", QStringLiteral("Sigmo.call is the only one"));
+        qmlRegisterUncreatableType<CallParticipantModel>(uri, 1, 0, "CallParticipantModel", QStringLiteral("Sigmo.call.participants"));
         TouchInput::install();
     }
     return instance;

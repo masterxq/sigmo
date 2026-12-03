@@ -39,14 +39,16 @@ Item {
     required property var story
     required property var storyReply
     required property var sharedContacts
-    // Kind "call": {call_id, direction, video, outcome, duration_ms, group}
+    // Kind "call": {call_id, direction, video, outcome, duration_ms, group, creator}
     required property var call
 
     property bool isGroup: false
     property real maxBubbleWidth: Kirigami.Units.gridUnit * 20
     property bool selected: false
-    // The chat can call: a call line offers to call back.
+    // The chat can call: a call line offers to call back, or to join the group call that still runs.
     property bool canCall: false
+    // call_id of the group's running call (thread.group_call) while this device is not in it, "" otherwise.
+    property string runningCallId: ""
     // Search text to mark in the body ("" for none).
     property string highlightText: ""
 
@@ -141,7 +143,7 @@ Item {
         case "message_unpinned":
             return self ? i18n("You unpinned a message.") : i18n("%1 unpinned a message.", actor);
         case "group_call":
-            return self ? i18n("You started a group call.") : i18n("%1 started a group call. Group calls are not supported in Sigmo yet.", actor);
+            return self ? i18n("You started a group call.") : i18n("%1 started a group call.", actor);
         case "payment":
             return self ? i18n("You sent a payment. Sigmo cannot show payments; see your phone.")
                         : i18n("%1 sent a payment. Sigmo cannot show payments; see your phone.", actor);
@@ -163,11 +165,11 @@ Item {
         return i18n("Chat settings were changed.");
     }
 
-    // "Missed video call", "Outgoing call · 3:24", ...
+    // "Missed video call", "Outgoing call · 3:24", "Mia started a group call", ...
     function callText(c) {
         const incoming = c.direction === "incoming";
         if (c.group)
-            return i18n("Group call. Group calls are not supported in Sigmo yet.");
+            return groupCallText(c, incoming);
         let text;
         switch (c.outcome) {
         case "accepted":
@@ -188,6 +190,21 @@ Item {
             return c.video ? i18n("Video call failed") : i18n("Call failed");
         }
         return c.video ? i18n("Unanswered video call") : i18n("Unanswered call");
+    }
+    function groupCallText(c, incoming) {
+        switch (c.outcome) {
+        case "missed":
+            return i18n("Missed group call");
+        case "declined":
+            return i18n("Declined group call");
+        case "accepted": {
+            const text = incoming ? i18n("Group call") : i18n("You started a group call");
+            return c.duration_ms > 0 ? i18nc("kind of call · duration", "%1 · %2", text, Style.formatDuration(c.duration_ms)) : text;
+        }
+        }
+        if (!c.creator)
+            return i18n("Group call");
+        return c.creator === Sigmo.aci ? i18n("You started a group call") : i18n("%1 started a group call", Sigmo.contactName(c.creator));
     }
 
     function flash() {
@@ -268,7 +285,10 @@ Item {
                 id: callLine
                 readonly property var c: root.call || ({})
                 readonly property bool incoming: c.direction === "incoming"
-                readonly property bool missed: c.outcome !== "accepted" && incoming
+                // Rang here and was not taken (a group call that only ran is no missed one).
+                readonly property bool missed: incoming && c.outcome !== "accepted" && c.outcome !== "started"
+                // The group call of this line still runs, without this device.
+                readonly property bool joinable: !!c.group && root.runningCallId.length > 0 && root.runningCallId === c.call_id
                 implicitHeight: callPill.implicitHeight + Kirigami.Units.smallSpacing
                 Rectangle {
                     id: callPill
@@ -305,10 +325,11 @@ Item {
                         }
                         QQC2.ToolButton {
                             id: callBackButton
-                            objectName: "callBackButton"
-                            visible: root.canCall && !callLine.c.group && callLine.c.outcome !== "accepted"
+                            objectName: callLine.joinable ? "joinCallButton" : "callBackButton"
+                            visible: root.canCall && (callLine.joinable || (!callLine.c.group && callLine.c.outcome !== "accepted"))
                             implicitHeight: Style.touchTarget
-                            text: callLine.incoming ? i18nc("@action:button", "Call back") : i18nc("@action:button", "Call again")
+                            text: callLine.joinable ? i18nc("@action:button join the group call", "Join")
+                                : callLine.incoming ? i18nc("@action:button", "Call back") : i18nc("@action:button", "Call again")
                             onClicked: root.callBack(!!callLine.c.video)
                         }
                     }

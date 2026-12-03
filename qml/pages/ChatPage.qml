@@ -18,8 +18,10 @@ Kirigami.Page {
     readonly property string displayTitle: thread.title || ""
     // Nothing can be sent from an unlinked device (its chats stay readable), a blocked chat or a group we left.
     readonly property bool canWrite: Sigmo.registered && !thread.blocked && !thread.left
-    // One-to-one calls with someone else; group calls are not supported yet.
-    readonly property bool canCall: canWrite && threadId.startsWith("c:") && Sigmo.call.available
+    // Calls with someone else or in a group (joins the group's call, or starts one that rings).
+    readonly property bool canCall: canWrite && (threadId.startsWith("c:") || isGroup) && Sigmo.call.available
+    // The group's running call (thread.group_call), null when none runs or this is no group.
+    readonly property var groupCall: isGroup && thread.group_call ? thread.group_call : null
     // Message the menu is open for (model row data).
     property var menuMessage: null
     // View-once media opened in another application: seen once the chat is left.
@@ -114,17 +116,29 @@ Kirigami.Page {
         onActivated: page.openSearch()
     }
 
-    // Above the messages: the running call (one column; two columns show it over the chat list), the search.
+    // Above the messages: the running call (one column; two columns show it over the chat list), a call in the
+    // group that this device is not in, the search.
+    // (Their own conditions: an item in a hidden parent reads as invisible, the header would stay hidden.)
+    readonly property bool showCallBar: Sigmo.call.active && !win.twoColumns && !win.callPageShown
     header: ColumnLayout {
         spacing: 0
-        visible: callBar.visible || searchBar.visible
+        visible: page.showCallBar || groupCallBar.wanted || page.searching
         height: visible ? implicitHeight : 0
 
         CallBar {
             id: callBar
             Layout.fillWidth: true
-            visible: Sigmo.call.active && !page.win.twoColumns && !page.win.callPageShown
+            visible: page.showCallBar
             onClicked: page.win.showCall()
+        }
+
+        GroupCallBar {
+            id: groupCallBar
+            objectName: "groupCallBar"
+            Layout.fillWidth: true
+            groupCall: page.groupCall
+            canJoin: page.canCall
+            onJoin: Sigmo.call.start(page.threadId, false)
         }
 
         QQC2.ToolBar {
@@ -189,6 +203,10 @@ Kirigami.Page {
     function reloadThread() {
         thread = Sigmo.thread(threadId);
     }
+    // Opening a group asks whether a call runs in it (thread.group_call follows); other chats are left alone.
+    function peekGroupCall() {
+        Sigmo.call.peek(threadId);
+    }
 
     onThreadIdChanged: {
         if (composer.threadId === threadId)
@@ -197,12 +215,14 @@ Kirigami.Page {
         finishViewOnce();
         composer.storeDraft();
         reloadThread();
+        peekGroupCall();
         composer.load(threadId, thread.draft || "");
         markReadTimer.restart();
     }
     Component.onCompleted: {
         settleTimer.restart();
         reloadThread();
+        peekGroupCall();
         composer.load(threadId, thread.draft || "");
     }
     Component.onDestruction: {
@@ -225,6 +245,7 @@ Kirigami.Page {
             return;
         }
         reloadThread();
+        peekGroupCall();
         list.positionViewAtBeginning();
         settleTimer.restart();
         markReadTimer.restart();
@@ -357,7 +378,8 @@ Kirigami.Page {
             }
         }
 
-        // Calls with the person of a one-to-one chat; during a call they lead back to it.
+        // Calls with the person of a one-to-one chat, or in the group (joining its running call); during a call they
+        // lead back to it.
         Repeater {
             model: page.canCall ? [false, true] : []
             delegate: QQC2.ToolButton {
@@ -367,7 +389,9 @@ Kirigami.Page {
                 implicitHeight: Style.touchTarget
                 icon.name: modelData ? "camera-video" : "call-start"
                 display: QQC2.AbstractButton.IconOnly
-                text: modelData ? i18nc("@action:button", "Video call") : i18nc("@action:button", "Call")
+                text: page.groupCall ? (modelData ? i18nc("@action:button", "Join the call with video") : i18nc("@action:button", "Join the call"))
+                    : page.isGroup ? (modelData ? i18nc("@action:button", "Group video call") : i18nc("@action:button", "Group call"))
+                    : (modelData ? i18nc("@action:button", "Video call") : i18nc("@action:button", "Call"))
                 QQC2.ToolTip.text: text
                 QQC2.ToolTip.visible: hovered
                 onClicked: Sigmo.call.active ? page.win.showCall() : Sigmo.call.start(page.threadId, modelData)
@@ -464,6 +488,7 @@ Kirigami.Page {
         delegate: MessageDelegate {
             isGroup: page.isGroup
             canCall: page.canCall
+            runningCallId: page.groupCall && !page.groupCall.joined ? page.groupCall.call_id : ""
             maxBubbleWidth: list.bubbleMax
             selected: (page.menuMessage !== null && page.menuMessage.id === messageId && messageMenu.opened)
                       || (page.searchIndex >= 0 && page.searchIndex < page.searchHits.length && page.searchHits[page.searchIndex].id === messageId)

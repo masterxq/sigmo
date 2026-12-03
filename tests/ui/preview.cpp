@@ -6,11 +6,15 @@
 //   sigmo-ui-preview --states unlinked,chat:Mia,menu:Mia --out DIR   (the phone unlinks the demo device first)
 //   sigmo-ui-preview --states call:Mia,accept,callbar,chat:Mia,hangup --out DIR   (a call with the demo person;
 //                                     videocall:Mia for video, SIGMO_CAMERA_SOURCE=test for a camera picture)
+//   sigmo-ui-preview --states chat:Familie,groupcall:Familie,hangup,groupring:Wander --out DIR   (group calls: the
+//                                     running call of the family joined, a member letting it ring in the hiking group;
+//                                     groupvideocall:<thread> joins with the camera)
 //   sigmo-ui-preview --check          load all pages offscreen, exit 1 on QML warnings
 //   sigmo-ui-preview --states chatlist,chat:Mia --count --delay 1500
 //                                     object counts per state; with QT_LOGGING_RULES=sigmo.perf.debug=true also the
 //                                     time until each navigation step is on screen
 //   sigmo-ui-preview                  interactive window with live simulation
+#include "CallParticipantModel.h"
 #include "CallSession.h"
 #include "PerfDiagnostics.h"
 #include "SigmoApi.h"
@@ -265,6 +269,17 @@ int main(int argc, char **argv)
                 session.incomingCall(arg, name == QLatin1String("videocall"));
                 if (!waitForCall({QStringLiteral("incoming")}))
                     qWarning("no incoming call from the demo counterpart");
+            } else if (name == QLatin1String("groupcall") || name == QLatin1String("groupvideocall")) {
+                // Joins the group's call or starts one (with the camera); shown once others are in it.
+                call->start(arg, name == QLatin1String("groupvideocall"));
+                for (int i = 0; i < 100 && (call->state() != QLatin1String("connected") || call->participants()->count() == 0); ++i)
+                    wait(100);
+                if (call->participants()->count() == 0)
+                    qWarning("nobody in the group call");
+            } else if (name == QLatin1String("groupring")) {
+                session.groupCall(arg, true);
+                if (!waitForCall({QStringLiteral("incoming")}))
+                    qWarning("no ringing group call");
             } else if (name == QLatin1String("accept")) {
                 call->accept(call->video());
                 waitForCall({QStringLiteral("connected")});
@@ -273,6 +288,7 @@ int main(int argc, char **argv)
                 waitForCall({QStringLiteral("ended")});
             }
             const QString hookName = name == QLatin1String("videocall") || name == QLatin1String("accept") || name == QLatin1String("hangup")
+                    || name == QLatin1String("groupcall") || name == QLatin1String("groupvideocall") || name == QLatin1String("groupring")
                 ? QStringLiteral("call")
                 : name;
             // The phone unlinks this device; every later state shows the read-only chats.

@@ -126,7 +126,6 @@ pub struct SigmoCallsIceServer {
 }
 
 type LogFn = unsafe extern "C" fn(*mut c_void, i32, *const c_char, *const c_char);
-type VideoFn = unsafe extern "C" fn(*mut c_void, u32, u32, *const u8, usize);
 type RemoteVideoFn = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *const u8, usize);
 
 /// The caller's `user_data`; the caller vouches that callbacks may use it from any thread.
@@ -516,15 +515,8 @@ impl Events {
 // Video of the main engine.
 
 static MAIN_ENGINE: RwLock<Option<Weak<Shared>>> = RwLock::new(None);
-/// The sink of received video: with the demux id of the sending device (group calls), or without (the older
-/// function for 1:1 calls).
-#[derive(Clone, Copy)]
-enum Sink {
-    Plain(VideoFn),
-    Remote(RemoteVideoFn),
-}
-
-static VIDEO_SINK: RwLock<Option<(Sink, UserData)>> = RwLock::new(None);
+/// The sink of received video, called with the demux id of the sending device.
+static VIDEO_SINK: RwLock<Option<(RemoteVideoFn, UserData)>> = RwLock::new(None);
 
 /// Hands frames received by the main engine to the sink of the C++ side, upright and packed.
 #[derive(Clone)]
@@ -542,10 +534,7 @@ impl VideoSink for MainVideoSink {
         let (cw, ch) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
         let len = w as usize * h as usize + 2 * cw * ch;
         // SAFETY: an I420 buffer whose planes are contiguous holds `len` bytes.
-        match f {
-            Sink::Plain(f) => unsafe { f(user_data.0, w, h, data.as_ptr(), len) },
-            Sink::Remote(f) => unsafe { f(user_data.0, demux_id, w, h, data.as_ptr(), len) },
-        }
+        unsafe { f(user_data.0, demux_id, w, h, data.as_ptr(), len) };
     }
 
     fn box_clone(&self) -> Box<dyn VideoSink> {
@@ -1232,19 +1221,10 @@ pub unsafe extern "C" fn sigmo_calls_video_send_frame(
     })
 }
 
-fn set_sink(new: Option<(Sink, UserData)>) {
-    // The write lock waits for a frame being delivered to the old sink.
-    if let Ok(mut sink) = VIDEO_SINK.write() {
-        *sink = new;
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn sigmo_calls_video_set_sink(f: Option<VideoFn>, user_data: *mut c_void) {
-    set_sink(f.map(|f| (Sink::Plain(f), UserData(user_data))));
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn sigmo_calls_video_set_remote_sink(f: Option<RemoteVideoFn>, user_data: *mut c_void) {
-    set_sink(f.map(|f| (Sink::Remote(f), UserData(user_data))));
+    // The write lock waits for a frame being delivered to the old sink.
+    if let Ok(mut sink) = VIDEO_SINK.write() {
+        *sink = f.map(|f| (f, UserData(user_data)));
+    }
 }
