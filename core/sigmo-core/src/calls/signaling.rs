@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `CallMessage` (Signal protocol) <-> the signaling primitives of RingRTC.
 //!
 //! The mapping follows Whisperfish (`whisperfish/src/worker/client/call.rs` and `call/call_manager.rs`,

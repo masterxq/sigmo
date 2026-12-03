@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 //! libsigmo_calls.so: RingRTC (CallManager with its native platform) and Signal's WebRTC behind the C interface
 //! of `include/sigmo_calls.h`, which documents the functions. The binding follows RingRTC's `electron.rs`, the one
 //! Signal Desktop uses: an engine per CallManager, events copied out of RingRTC's threads to the caller, video

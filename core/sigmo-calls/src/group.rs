@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Group calls through Signal's SFU (section "Group calls" of `include/sigmo_calls.h`). Like RingRTC's `electron.rs`
 //! (AGPL-3.0-only, https://github.com/signalapp/ringrtc), which Signal Desktop uses: the caller makes the HTTP
 //! requests of the SFU client, provides membership proof and member list on request, and gets every group update

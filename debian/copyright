@@ -12,6 +12,15 @@ Files: *
 Copyright: 2026 masterxq and the Sigmo contributors
 License: AGPL-3.0-or-later
 
+Files: core/sigmo-calls/src/lib.rs core/sigmo-calls/src/group.rs
+ core/sigmo-core/src/calls/signaling.rs
+Copyright: 2026 masterxq and the Sigmo contributors
+ 2019-2026 Signal Messenger, LLC
+ Ruben De Smet and the Whisperfish contributors
+License: AGPL-3.0-only
+Comment: The binding follows RingRTC's electron.rs, the signaling mapping follows
+ Whisperfish (worker/client/call.rs); both are AGPL-3.0-only.
+
 Files: core/vendor/presage/*
 Copyright: Gabriel Féron and the presage contributors
  2026 masterxq and the Sigmo contributors (the changes marked "Sigmo:")
