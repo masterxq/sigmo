@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS threads (
     last_ranges TEXT NOT NULL DEFAULT '[]',
     last_kind TEXT NOT NULL DEFAULT '',
     last_id INTEGER NOT NULL DEFAULT 0,
-    group_call TEXT NOT NULL DEFAULT ''
+    group_call TEXT NOT NULL DEFAULT '',
+    announcements_only INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -263,6 +264,10 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !has_column("threads", "group_call")? {
         // The group call running in a group as last seen (`thread.group_call`), empty for none.
         conn.execute_batch("ALTER TABLE threads ADD COLUMN group_call TEXT NOT NULL DEFAULT ''")?;
+    }
+    if !has_column("threads", "announcements_only")? {
+        // Only admins may send in the group; known with the next group state from the server.
+        conn.execute_batch("ALTER TABLE threads ADD COLUMN announcements_only INTEGER NOT NULL DEFAULT 0")?;
     }
     let storage_exists: bool = conn.prepare("SELECT 1 FROM sqlite_master WHERE name = 'storage_records'")?.exists([])?;
     conn.execute_batch(STORAGE_SCHEMA)?;
@@ -1287,6 +1292,17 @@ impl Timeline {
             .unwrap_or(false))
     }
 
+    /// Whether only admins may send in the group `id` (and ring its calls), and whether `aci` is one of them.
+    pub fn group_admins_only(&self, id: &str, aci: &str) -> Result<(bool, bool)> {
+        let row: Option<(bool, String)> = self
+            .conn
+            .query_row("SELECT announcements_only, members FROM threads WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((only, members)) = row else { return Ok((false, false)) };
+        let list: Vec<Value> = serde_json::from_str(&members).unwrap_or_default();
+        Ok((only, list.iter().any(|m| m["aci"].as_str() == Some(aci) && m["role"] == "admin")))
+    }
+
     /// Whether `aci` is a full member of the group `id`. Unknown when the member list was never read (`None`).
     pub fn group_member(&self, id: &str, aci: &str) -> Result<Option<bool>> {
         let members: Option<String> =
@@ -1656,6 +1672,8 @@ pub enum ThreadField {
     JoinRequested,
     /// The group call running in the group as last seen: `thread.group_call` as JSON, empty for none.
     GroupCall,
+    /// Only admins may send messages and ring group calls.
+    AnnouncementsOnly,
 }
 
 impl ThreadField {
@@ -1680,6 +1698,7 @@ impl ThreadField {
             ThreadField::Requesting => "requesting",
             ThreadField::JoinRequested => "join_requested",
             ThreadField::GroupCall => "group_call",
+            ThreadField::AnnouncementsOnly => "announcements_only",
         }
     }
 }

@@ -996,7 +996,7 @@ pub(crate) async fn send_to_contact(core: &Rc<Core>, to: ServiceId, body: impl I
 }
 
 /// The library found no device to encrypt for (`NoMessagesToSend`).
-fn no_messages_to_send(e: &anyhow::Error) -> bool {
+pub(crate) fn no_messages_to_send(e: &anyhow::Error) -> bool {
     type PresageError = presage::Error<presage_store_sqlite::SqliteStoreError>;
     e.chain().any(|c| {
         matches!(c.downcast_ref::<PresageError>(),

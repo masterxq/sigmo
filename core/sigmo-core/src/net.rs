@@ -109,6 +109,15 @@ impl Net {
         }
     }
 
+    /// Sends a call message to our own other devices only (`send` makes a message to ourselves a sent transcript,
+    /// which only data messages have). The demo account has no other devices.
+    pub async fn send_to_own_devices(&mut self, body: impl Into<ContentBody>, ts: u64) -> Result<()> {
+        match self {
+            Net::Signal(m) => Ok(m.send_to_own_devices(body, ts).await?),
+            Net::Demo(_) => Ok(()),
+        }
+    }
+
     /// Sends one content to all members of a group.
     pub async fn send_to_group(&mut self, mk: &[u8; 32], body: impl Into<ContentBody>, ts: u64) -> Result<()> {
         match self {

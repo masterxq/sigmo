@@ -501,14 +501,18 @@ endgültigen `call_id` folgt.
 Läuft gerade ein Anruf in der Gruppe? Feld `thread.group_call` (siehe Objekte): `null` oder
 `{call_id, count, acis, creator, full, joined}`
 - `count`: Geräte im Anruf (alle Teilnehmer, auch dieses Gerät, wenn es drin ist), `acis`: die Personen darin
-  (jede einmal, in der Reihenfolge des Beitritts), `creator`: wer den Anruf begonnen hat (ACI, leer wenn unbekannt),
+  (jede einmal, in der Reihenfolge des SFU), `creator`: wer den Anruf begonnen hat (ACI, leer wenn unbekannt),
   `full`: der Anruf hat die Höchstzahl an Geräten erreicht (Beitreten scheitert mit `full`), `joined`: dieses
   Gerät ist drin.
 - Quelle ist der letzte Peek (Abfrage beim SFU). Der Kern peekt bei `group_call_peek`, wenn ein Mitglied einen
-  Anruf meldet (`GroupCallUpdate` in einer Nachricht, kommt beim Beitreten und Verlassen), wenn es klingelt, und
-  laufend, solange dieses Gerät im Anruf ist. Die Oberfläche schickt `group_call_peek` beim Öffnen eines
-  Gruppenchats (wie Desktop). Der Wert ist nicht dauerhaft: nach dem Start des Kerns ist er `null` bis zum
-  nächsten Peek. Ändert er sich, kommt `thread_updated`.
+  Anruf meldet (`GroupCallUpdate` in einer Nachricht, kommt beim Beitreten und Verlassen; eine Sekunde später, wie
+  Desktop), wenn es klingelt, und laufend, solange dieses Gerät im Anruf ist. Je Gruppe läuft ein Peek zur Zeit;
+  wird währenddessen erneut gepeekt, folgt einer, und `group_call_peek` antwortet bis dahin mit dem bisherigen
+  Wert. Die Oberfläche schickt `group_call_peek` beim Öffnen eines Gruppenchats (wie Desktop). Der Wert ist nicht
+  dauerhaft: nach dem Start des Kerns ist er `null` bis zum nächsten Peek. Ändert er sich, kommt `thread_updated`.
+- Abweichung von Desktop: eine Meldung, die älter als eine Stunde ist (etwa nach langer Zeit ohne Netz), löst
+  keinen Peek aus. Ein Peek startet die Anruf-Engine (WebRTC), die Desktop immer geladen hat; auf dem Telefon soll
+  sie nicht für längst vergangene Anrufe anlaufen. Das Öffnen des Chats peekt trotzdem.
 
 Zusätzliche Felder von `call_state` bei Gruppen (bei 1:1 fehlen sie):
 `{group:true, ringer, local_demux_id, speaking, count, full, participants:[{demux_id, aci, audio, video, speaking, presenting, speaker_at, added_at}]}`
@@ -544,17 +548,24 @@ Beitreten und Klingeln:
 - Klingelt es hier, kommt `call_state` mit `state:"incoming"`; `call_accept` tritt bei, `call_decline` lehnt ab
   (die anderen eigenen Geräte erfahren es, der Anrufer nicht).
 - Regeln vor dem Klingeln (wie Desktop): es klingelt nicht in blockierten Gruppen, in Gruppen, die wir verlassen
-  haben oder in die wir nur eingeladen sind, wenn der Anrufer nicht (mehr) Mitglied ist, während eines anderen
+  haben oder in die wir nur eingeladen sind, wenn der Anrufer nicht (mehr) Mitglied ist, in Gruppen, in denen nur
+  Admins senden dürfen, wenn er kein Admin ist (diese drei ohne Eintrag in der Anrufliste), während eines anderen
   Anrufs (dem Anrufer wird `busy` gemeldet) und in stummgeschalteten Gruppen (still, als `started` in der
-  Anrufliste). Ein Klingeln, das ein anderes eigenes Gerät schon beantwortet hat, klingelt nicht mehr.
+  Anrufliste). Ein Klingeln, das schon beendet wurde (vom Anrufer, abgelaufen oder von einem anderen eigenen Gerät
+  beantwortet), klingelt nicht mehr, auch nach einem Neustart (der Kern merkt sich das 30 Minuten, wie Desktop).
 
 Anrufliste und Chat: Jeder Gruppenanruf, von dem der Kern erfährt (Nachricht mit `GroupCallUpdate`, Peek, Klingeln,
-eigener Beitritt, Sync), hinterlässt genau eine Nachricht der Art `call` mit `call.group:true` (wie Desktop). Sie
+eigener Beitritt, Sync), hinterlässt genau eine Nachricht der Art `call` mit `call.group:true` (wie Desktop). Eine
+`GroupCallUpdate` legt keinen neuen Eintrag an, wenn sie von einem eigenen Gerät stammt oder in einer Gruppe, in der
+nur Admins senden dürfen, von jemandem, der kein Admin ist (Desktop). Sie
 ersetzt die frühere Systemnachricht `group_call`. `author` ist, wer den Anruf als erstes gemeldet hat, `call.creator`
 wer ihn begonnen hat (sobald bekannt). Ist `thread.group_call.call_id` gleich `message.call.call_id`, läuft dieser
 Anruf noch: die Zeile bekommt "Beitreten". `call.outcome` bei Gruppen:
 - `started`: der Anruf lief, dieses Konto war nicht drin und es hat nicht geklingelt (Desktop `GenericGroupCall`),
-- `accepted`: wir waren drin (beigetreten, angenommen oder klingeln lassen; auch an einem anderen Gerät),
+- `accepted`: wir waren drin (beigetreten, angenommen oder klingeln lassen; auch an einem anderen Gerät). Das bleibt
+  nach dem Verlassen so (wie Android). Desktop macht aus einem Anruf, dem es ohne Klingeln beigetreten ist oder den
+  es selbst begonnen hat, beim Verlassen wieder einen bloß stattgefundenen; seine anderen Geräte behalten aber
+  „beigetreten“, und die Liste soll zeigen, dass man drin war.
 - `declined`: das Klingeln wurde abgelehnt (hier oder anderswo), `missed`: es klingelte und niemand nahm an.
 `direction` ist `outgoing`, wenn wir den Anruf begonnen haben, sonst `incoming`; `duration_ms`: wie lange dieses
 Gerät drin war; `video` ist bei Gruppen immer `false`. Ergebnisse gehen wie bei 1:1 als `CallEvent` (Art

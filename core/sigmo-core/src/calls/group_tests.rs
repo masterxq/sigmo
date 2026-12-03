@@ -380,6 +380,11 @@ fn a_ring_rings_and_is_accepted_or_declined() {
         assert_eq!((s["state"].as_str(), s["reason"].as_str()), (Some("ended"), Some("declined_local")));
         assert_eq!(g.calls()[0]["call"]["outcome"], "declined");
         assert_eq!(g.call_events().last().unwrap().event(), call_event::Event::NotAccepted);
+        // The ringer gives up later: still declined, and the ring does not come back.
+        g.ring(g.f.bob, RingUpdate::CancelledByRinger);
+        assert_eq!(g.calls()[0]["call"]["outcome"], "declined");
+        g.ring(g.f.bob, RingUpdate::Requested);
+        assert!(g.states().is_empty());
     });
 }
 
@@ -389,18 +394,23 @@ fn rings_end_elsewhere_or_by_the_ringer() {
         let g = Groups::new().await;
         g.ring(g.f.bob, RingUpdate::Requested);
         g.states();
-        g.ring(g.f.bob, RingUpdate::AcceptedElsewhere);
+        // The answer of another device of ours comes from our own account; Bob stays the one who rang.
+        g.ring(g.f.me, RingUpdate::AcceptedElsewhere);
         assert_eq!(g.states().pop().unwrap()["reason"], "accepted_elsewhere");
-        assert_eq!(g.calls()[0]["call"]["outcome"], "accepted");
-        // As Desktop, the new status goes to the other devices as well.
-        assert_eq!(g.call_events().pop().unwrap().event(), call_event::Event::Accepted);
+        let call = g.calls()[0]["call"].clone();
+        assert_eq!((call["outcome"].as_str(), call["direction"].as_str()), (Some("accepted"), Some("incoming")));
+        assert_eq!(call["creator"], g.f.bob.to_string());
+        // That device tells our others itself.
+        assert!(g.call_events().is_empty());
 
-        // A ring whose end came first never rings.
+        // A ring whose end came first never rings; declined on another device, it is declined here too.
         let g2 = Groups::new().await;
-        g2.ring(g2.f.bob, RingUpdate::DeclinedElsewhere);
+        g2.ring(g2.f.me, RingUpdate::DeclinedElsewhere);
         g2.ring(g2.f.bob, RingUpdate::Requested);
         assert!(g2.states().is_empty());
         assert_eq!(g2.engine.take(), vec!["cancel ring 32 85 None"]);
+        assert_eq!(g2.calls()[0]["call"]["outcome"], "declined");
+        assert!(g2.call_events().is_empty());
     });
     run(async {
         let g = Groups::new().await;
@@ -449,6 +459,24 @@ fn rings_follow_the_rules() {
         assert!(g.states().is_empty());
         assert_eq!(g.calls()[0]["call"]["outcome"], "started");
     });
+    run(async {
+        // Only admins may send: a member's ring and call update count for nothing, an admin's ring rings.
+        let g = Groups::new().await;
+        g.f.core.db.borrow().set_thread_field(&g.thread, ThreadField::AnnouncementsOnly, 1i64.into()).unwrap();
+        g.ring(g.f.bob, RingUpdate::Requested);
+        assert!(g.states().is_empty());
+        assert!(g.calls().is_empty());
+        super::group::update_message(&g.f.core, &g.thread, &g.carol.to_string(), 1000, Some(ERA));
+        assert!(g.calls().is_empty());
+        let members = json!([{"aci": g.f.me.to_string(), "role": "admin"}, {"aci": g.f.bob.to_string(), "role": "admin"}]);
+        g.f.core.db.borrow().set_thread_field(&g.thread, ThreadField::Members, members.to_string().into()).unwrap();
+        g.ring(g.f.bob, RingUpdate::Requested);
+        assert_eq!(g.states().pop().unwrap()["state"], "incoming");
+        // Our own update (from another device of ours) makes no call entry either.
+        let g2 = Groups::new().await;
+        super::group::update_message(&g2.f.core, &g2.thread, &g2.f.me.to_string(), 1000, Some(ERA));
+        assert!(g2.calls().is_empty());
+    });
 }
 
 #[test]
@@ -472,7 +500,8 @@ fn a_call_update_makes_one_call_message_and_peeks_show_who_is_in_it() {
         let c = &messages[0]["call"];
         assert_eq!((c["outcome"].as_str(), c["group"].as_bool(), c["creator"].as_str()), (Some("started"), Some(true), Some("")));
         assert_eq!(messages[0]["author"], bob.to_string());
-        // A fresh update makes the core look at the call (here: token only, the test has no network).
+        // An update makes the core look at the call after a moment (here: token only, the test has no network).
+        tokio::time::sleep(Duration::from_millis(1100)).await;
         g.settle().await;
         assert_eq!(g.sent(), vec![format!("token {}", g.thread)]);
         assert!(g.engine.take()[0].starts_with("peek 1 proof=token members=3"));

@@ -639,6 +639,8 @@ async fn apply_group(core: &Rc<Core>, mk: &[u8; 32], group: &Group) -> String {
         set(ThreadField::Pending, Value::Array(pending).to_string().into());
         set(ThreadField::MemberCount, (group.members.len() as i64).into());
         set(ThreadField::IAmAdmin, i64::from(i_am_admin).into());
+        let admins_only = group.access_control.as_ref().is_some_and(|a| a.announcements_only);
+        set(ThreadField::AnnouncementsOnly, i64::from(admins_only).into());
         set(ThreadField::Left, i64::from(left).into());
         set(ThreadField::Requesting, Value::Array(requesting).to_string().into());
         if !left {

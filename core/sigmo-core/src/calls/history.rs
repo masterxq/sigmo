@@ -480,8 +480,9 @@ impl GroupStatus {
 }
 
 /// Desktop `transitionGroupCallStatus`; None: the event does not apply to group calls (Desktop rejects
-/// `NotAccepted` from other devices for them). Unlike Desktop, a call this account was in stays so: Desktop turns
-/// `Joined` back into `GenericGroupCall` when the join state falls back to "not joined" after leaving.
+/// `NotAccepted` from other devices for them). Unlike Desktop, a call this account was in stays so (Desktop turns
+/// `Joined` back into `GenericGroupCall` when the join state falls back to "not joined" after leaving), and a
+/// declined ring does not become missed when the ringer gives up.
 pub fn transition_group(prev: Option<GroupStatus>, event: Event, incoming: bool) -> Option<GroupStatus> {
     use Event as E;
     use GroupStatus as G;
@@ -498,6 +499,8 @@ pub fn transition_group(prev: Option<GroupStatus>, event: Event, incoming: bool)
         E::Started => prev.unwrap_or(G::Generic),
         E::Ringing if !incoming => G::OutgoingRing,
         E::Ringing => G::Ringing,
+        // A ring declined stays so when the ringer gives up or it expires.
+        E::Missed if prev == Some(G::Declined) => G::Declined,
         E::Missed => G::Missed,
         E::Declined => G::Declined,
         E::Hangup if incoming => G::Declined,
@@ -557,6 +560,14 @@ pub fn group_event(core: &Rc<Core>, call: &GroupCall, event: Event, duration_ms:
         }
         Ok(_) => {}
         Err(e) => warn!(call_id = call.call_id, error = %e, "cannot record the group call"),
+    }
+}
+
+/// Applies what another device of ours did with a ring here (accepted or declined it, as RingRTC tells): that
+/// device tells the others itself.
+pub fn group_event_elsewhere(core: &Rc<Core>, call: &GroupCall, event: Event) {
+    if let Err(e) = apply_group(core, call, event, None) {
+        warn!(call_id = call.call_id, error = %e, "cannot record the group call");
     }
 }
 

@@ -10,7 +10,7 @@
 //! AGPL-3.0-only). A group call counts like a 1:1 call: at most one call at a time.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -40,10 +40,15 @@ const LEVELS_MS: u32 = 200;
 /// A participant speaks while their level is above this (of 32767), and for a moment after.
 const SPEAKING_LEVEL: u16 = 1500;
 const SPEAKING_HOLD_MS: i64 = 500;
-/// A `GroupCallUpdate` older than this does not make the core look at the call (the chat does when opened).
+/// A `GroupCallUpdate` older than this does not make the core look at the call: a peek starts the call engine,
+/// which should not happen for calls long over (after a long time offline); the chat peeks when opened. Desktop,
+/// which always has its engine, peeks at every update.
 const FRESH_UPDATE_MS: i64 = 60 * 60 * 1000;
-/// Rings that ended before they arrived (answered on another device first) are remembered this long.
-const CANCELLED_RING_MS: i64 = 30 * 60 * 1000;
+/// A peek right after a message about the call may still show the old state (Desktop waits as long).
+const PEEK_DELAY: Duration = Duration::from_secs(1);
+/// Ended rings are remembered this long (Desktop), under this key of the database.
+const ENDED_RING_MS: i64 = 30 * 60 * 1000;
+const ENDED_RINGS: &str = "group_rings_ended";
 /// Video asked of each participant until the interface tells the sizes it shows (`call_video_request`).
 const DEFAULT_VIDEO: (u16, u16) = (640, 480);
 const DEFAULT_VIDEO_MANY: (u16, u16) = (320, 240);
@@ -72,10 +77,8 @@ pub struct State {
     /// Peeks without a group call client, by request id.
     peeks: RefCell<HashMap<u32, tokio::sync::oneshot::Sender<std::result::Result<Peek, u16>>>>,
     next_request: Cell<u32>,
-    /// Groups with a peek under way.
-    peeking: RefCell<HashSet<String>>,
-    /// Rings that ended before they arrived: ring id -> when (ms).
-    cancelled_rings: RefCell<HashMap<i64, i64>>,
+    /// Groups with a peek under way, and whether another one was asked for meanwhile (it follows).
+    peeking: RefCell<HashMap<String, bool>>,
     /// What unit tests without the demo service would have sent or fetched (they never reach the network).
     #[cfg(test)]
     pub(crate) test_log: RefCell<Vec<String>>,
@@ -472,14 +475,36 @@ pub async fn peek(core: &Rc<Core>, thread: &str) -> Result<Value> {
     }
     usable(core, thread)?;
     let joined_here = core.calls.group.active.borrow().as_ref().is_some_and(|a| a.thread == thread && a.client.is_some());
-    if joined_here || !core.calls.group.peeking.borrow_mut().insert(thread.to_owned()) {
+    if joined_here {
         return Ok(core.db.borrow().group_call(thread)?);
     }
-    let result = stateless_peek(core, thread).await;
-    core.calls.group.peeking.borrow_mut().remove(thread);
-    let peek = result?;
-    take_peek(core, thread, &peek, false);
-    Ok(core.db.borrow().group_call(thread)?)
+    // One peek per group at a time; asked again meanwhile, one more follows (Desktop's queue of the latest).
+    if let Some(again) = core.calls.group.peeking.borrow_mut().get_mut(thread) {
+        *again = true;
+        return Ok(core.db.borrow().group_call(thread)?);
+    }
+    core.calls.group.peeking.borrow_mut().insert(thread.to_owned(), false);
+    loop {
+        let result = stateless_peek(core, thread).await;
+        let again = {
+            let mut peeking = core.calls.group.peeking.borrow_mut();
+            let again = peeking.get(thread).copied().unwrap_or(false);
+            if again {
+                peeking.insert(thread.to_owned(), false);
+            } else {
+                peeking.remove(thread);
+            }
+            again
+        };
+        match result {
+            Ok(peek) => take_peek(core, thread, &peek, false),
+            Err(e) if !again => return Err(e),
+            Err(e) => debug!(thread = %thread, error = %e, "peek failed, another follows"),
+        }
+        if !again {
+            return Ok(core.db.borrow().group_call(thread)?);
+        }
+    }
 }
 
 async fn stateless_peek(core: &Rc<Core>, thread: &str) -> Result<Peek> {
@@ -505,10 +530,11 @@ async fn stateless_peek(core: &Rc<Core>, thread: &str) -> Result<Peek> {
     }
 }
 
-/// Peeks in the background (errors only go to the log).
+/// Peeks in the background, after a moment (errors only go to the log).
 fn peek_later(core: &Rc<Core>, thread: &str) {
     let (core, thread) = (core.clone(), thread.to_owned());
     tokio::task::spawn_local(async move {
+        tokio::time::sleep(PEEK_DELAY).await;
         if let Err(e) = peek(&core, &thread).await {
             debug!(thread = %thread, error = %e, "no peek at the group call");
         }
@@ -603,13 +629,23 @@ fn notify_started(core: &Core, thread: &str, call_id: u64, creator: &str) {
     );
 }
 
-/// A `GroupCallUpdate` in a group message: someone joined or left the call of era `era`. The call gets its message
-/// (Desktop `updateLocalHistoryFromGroupCallUpdateMessage`), and a fresh update a peek.
+/// A `GroupCallUpdate` in a group message: someone joined or left the call of era `era`. The core looks at the
+/// call (a fresh update), and a call new here gets its message, unless the update is our own (from another device of ours) or
+/// comes from someone who is no admin of a group where only admins may send (Desktop
+/// `handleGroupCallUpdateMessage`).
 pub fn update_message(core: &Rc<Core>, thread: &str, author: &str, ts: i64, era: Option<&str>) {
     let Some(group) = group_of(thread) else { return };
     if let Some(era) = era.filter(|e| !e.is_empty()) {
         let call = GroupCall { call_id: call_id_from_era(era), group, creator: None, reporter: Some(author.to_owned()), ts };
-        history::group_event(core, &call, HistoryEvent::Started, None);
+        let may_create = {
+            let db = core.db.borrow();
+            let (admins_only, admin) = db.group_admins_only(thread, author).unwrap_or_default();
+            author != db.self_aci() && (!admins_only || admin)
+        };
+        let known = || core.db.borrow().call_message(&call.call_id.to_string()).ok().flatten().is_some();
+        if may_create || known() {
+            history::group_event(core, &call, HistoryEvent::Started, None);
+        }
     }
     if now_ms() - ts < FRESH_UPDATE_MS && super::available(core) {
         peek_later(core, thread);
@@ -663,7 +699,8 @@ fn engine_of(core: &Core) -> Option<Rc<dyn Engine>> {
     core.calls.engine.borrow().clone()
 }
 
-/// An opaque call message to one account (media keys of a group call, ring responses to our own devices).
+/// An opaque call message to one account (media keys of a group call), or to our own other devices (answers to a
+/// ring, which end the ring there).
 fn send_message(core: &Rc<Core>, recipient: Uuid, message: Vec<u8>, urgent: bool) {
     if offline(core, || format!("message {recipient} urgent={urgent}")) {
         return;
@@ -671,9 +708,21 @@ fn send_message(core: &Rc<Core>, recipient: Uuid, message: Vec<u8>, urgent: bool
     let core = core.clone();
     tokio::task::spawn_local(async move {
         let cm = super::signaling::opaque_to_proto(message, urgent);
-        let to = ServiceId::Aci(Aci::from(recipient));
-        if let Err(e) = crate::send::send_to_contact(&core, to, cm, now_ms() as u64).await {
-            warn!(error = %e, "group call message not sent");
+        let ts = now_ms() as u64;
+        let own = core.db.borrow().self_aci() == recipient.to_string();
+        let result = if own {
+            match core.net() {
+                Ok(mut net) => match net.send_to_own_devices(cm, ts).await {
+                    Err(e) if crate::send::no_messages_to_send(&e) => Ok(()),
+                    other => other,
+                },
+                Err(e) => Err(e),
+            }
+        } else {
+            crate::send::send_to_contact(&core, ServiceId::Aci(Aci::from(recipient)), cm, ts).await
+        };
+        if let Err(e) = result {
+            warn!(own, error = %e, "group call message not sent");
         }
     });
 }
@@ -986,16 +1035,41 @@ fn ended(core: &Rc<Core>, client: u32, reason: GroupEnd) {
     peek_later(core, &a.thread);
 }
 
-/// Whether a ring from `ringer` may ring here (Desktop `#handleGroupCallRingUpdate`): not in blocked groups,
-/// groups we left or are only invited to, or when the ringer is no member (any more).
-fn ring_allowed(core: &Core, thread: &str, ringer: &str) -> std::result::Result<(), &'static str> {
+/// Whether a ring (or its end) counts here (Desktop `#handleGroupCallRingUpdate`): not in blocked groups, groups
+/// we left or are only invited to, not when the ringer is no member (any more), and in a group where only admins
+/// may send only from an admin. `ringer` is None for the answer of another device of ours.
+fn ring_allowed(core: &Core, thread: &str, ringer: Option<&str>) -> std::result::Result<(), &'static str> {
     if usable(core, thread).is_err() {
         return Err("not a usable group");
     }
-    if core.db.borrow().group_member(thread, ringer).unwrap_or(None) == Some(false) {
+    let Some(ringer) = ringer else { return Ok(()) };
+    let db = core.db.borrow();
+    if db.group_member(thread, ringer).unwrap_or(None) == Some(false) {
         return Err("the ringer is no member");
     }
+    if db.group_admins_only(thread, ringer).unwrap_or_default() == (true, false) {
+        return Err("the ringer is no admin of a group where only admins may send");
+    }
     Ok(())
+}
+
+/// Rings that ended (here, on another device of ours, by the ringer): ring id -> when (ms). Kept in the database,
+/// as Desktop does: the end of a ring may arrive before the ring, also across a restart.
+fn ended_rings(core: &Core) -> HashMap<i64, i64> {
+    let now = now_ms();
+    let stored = core.db.borrow().kv_get(ENDED_RINGS).ok().flatten();
+    let mut rings: HashMap<i64, i64> = stored.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    rings.retain(|_, t| now - *t < ENDED_RING_MS);
+    rings
+}
+
+fn remember_ended_ring(core: &Core, ring_id: i64) {
+    let mut rings = ended_rings(core);
+    rings.insert(ring_id, now_ms());
+    let stored = serde_json::to_string(&rings).unwrap_or_default();
+    if let Err(e) = core.db.borrow().kv_set(ENDED_RINGS, &stored) {
+        warn!(error = %e, "cannot remember the end of a ring");
+    }
 }
 
 fn ring(core: &Rc<Core>, group: Vec<u8>, ring_id: i64, sender: Uuid, update: RingUpdate) {
@@ -1005,7 +1079,10 @@ fn ring(core: &Rc<Core>, group: Vec<u8>, ring_id: i64, sender: Uuid, update: Rin
     let call_id = ring_id as u64;
     let now = now_ms();
     info!(call_id, update = ?update, thread = %thread, "group ring");
-    let call = GroupCall { call_id, group: group_hex.clone(), creator: Some(ringer.clone()), reporter: Some(ringer.clone()), ts: now };
+    // The answer of another device of ours comes from our own account, everything else from the ringer.
+    let from_ringer = ringer != core.db.borrow().self_aci();
+    let ringer_known = from_ringer.then(|| ringer.clone());
+    let call = GroupCall { call_id, group: group_hex.clone(), creator: ringer_known.clone(), reporter: ringer_known.clone(), ts: now };
     if update != RingUpdate::Requested {
         // The ring ended: on another device of ours, by the ringer, or it expired.
         let ringing = core.calls.group.active.borrow().as_ref().is_some_and(|a| a.ring.as_ref().is_some_and(|r| r.0 == ring_id) && a.state == "incoming");
@@ -1018,20 +1095,19 @@ fn ring(core: &Rc<Core>, group: Vec<u8>, ring_id: i64, sender: Uuid, update: Rin
                 RingUpdate::Expired | RingUpdate::CancelledByRinger | RingUpdate::Requested => "missed",
             };
             finish(core, reason);
-        } else {
-            let mut cancelled = core.calls.group.cancelled_rings.borrow_mut();
-            cancelled.retain(|_, t| now - *t < CANCELLED_RING_MS);
-            cancelled.insert(ring_id, now);
         }
-        // Desktop `ringUpdateToEvent`.
-        let event = if update == RingUpdate::AcceptedElsewhere { HistoryEvent::Accepted } else { HistoryEvent::Missed };
-        if ring_allowed(core, &thread, &ringer).is_ok() {
-            history::group_event(core, &call, event, None);
+        if ring_allowed(core, &thread, ringer_known.as_deref()).is_ok() {
+            remember_ended_ring(core, ring_id);
+            match update {
+                RingUpdate::AcceptedElsewhere => history::group_event_elsewhere(core, &call, HistoryEvent::Accepted),
+                RingUpdate::DeclinedElsewhere => history::group_event_elsewhere(core, &call, HistoryEvent::Declined),
+                _ => history::group_event(core, &call, HistoryEvent::Missed, None),
+            }
         }
         return;
     }
     peek_later(core, &thread);
-    if let Err(why) = ring_allowed(core, &thread, &ringer) {
+    if let Err(why) = ring_allowed(core, &thread, ringer_known.as_deref()) {
         info!(call_id, why, "group ring ignored");
         return;
     }
@@ -1042,7 +1118,7 @@ fn ring(core: &Rc<Core>, group: Vec<u8>, ring_id: i64, sender: Uuid, update: Rin
             }
         }
     };
-    let ring_here = if core.calls.group.cancelled_rings.borrow().contains_key(&ring_id) {
+    let ring_here = if ended_rings(core).contains_key(&ring_id) {
         info!(call_id, "group ring was answered before it arrived");
         cancel(None);
         false

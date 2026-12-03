@@ -109,7 +109,7 @@ cubeb-sys = { path = "third_party/cubeb-sys" }
 # storage service (reading and writing) are left to the client; contact syncs are handed out
 # (`Received::Contacts.contacts`); debug logs without message content; `groups_manager` is public and
 # all groups managers of an account share one credentials cache (`SharedCredentialsCache`); group messages carry
-# the own profile key; each send logs the devices of every recipient and whether sealed sender was used; a group the group server refuses to us is marked as left; sync requests for contacts, block list and settings are left to the client, which can send a contact sync (`send_contacts_sync`); contact discovery takes ACI/access key pairs (`discover_contacts_with_access_keys`) and a message can carry the PNI signature (`send_message_with_pni_signature`); TURN credentials for calls
+# the own profile key; each send logs the devices of every recipient and whether sealed sender was used; a group the group server refuses to us is marked as left; sync requests for contacts, block list and settings are left to the client, which can send a contact sync (`send_contacts_sync`); contact discovery takes ACI/access key pairs (`discover_contacts_with_access_keys`) and a message can carry the PNI signature (`send_message_with_pni_signature`); call messages to our own other devices (`send_to_own_devices`); the group's `announcements_only` is kept in its stored access control; TURN credentials for calls
 # (`calling_relays`). The patch also applies to
 # presage-store-sqlite, which depends on presage by path inside the same repository.
 [patch."https://github.com/whisperfish/presage"]

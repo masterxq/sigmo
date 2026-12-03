@@ -1135,6 +1135,26 @@ impl<S: Store> Manager<S, Registered> {
         self.send_message_with_pni_signature(recipient, message, timestamp, false).await
     }
 
+    /// Sigmo: sends a message that is no data message to the account's other devices only (call messages to
+    /// ourselves, such as RingRTC's answers to a group ring). [`Self::send_message`] turns a message to our own
+    /// ACI into a sent transcript, which exists only for data messages. Not stored.
+    pub async fn send_to_own_devices(
+        &mut self,
+        message: impl Into<ContentBody>,
+        timestamp: u64,
+    ) -> Result<(), Error<S::Error>> {
+        let mut sender = self.new_message_sender().await?;
+        let me: ServiceId = self.state.data.service_ids.aci().into();
+        let results = sender
+            .send_message_to_group([(me, None, false)], message, timestamp, false)
+            .await;
+        for result in results {
+            log_send_result(timestamp, &result);
+            result?;
+        }
+        Ok(())
+    }
+
     /// Sigmo: like [`Self::send_message`]; with `include_pni_signature` the message proves that our PNI belongs
     /// to our ACI (the recipient wrote to our PNI and does not know the ACI yet).
     pub async fn send_message_with_pni_signature(

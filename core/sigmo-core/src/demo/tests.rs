@@ -819,11 +819,15 @@ fn unlinking_gives_up_queued_and_scheduled_messages() {
     assert_eq!(sent_in_mia, 1);
 }
 
+/// A process has at most one main call engine: demo cores with calls take turns.
+static ENGINE: Mutex<()> = Mutex::new(());
+
 /// A call with the demo partner (a second call engine in this process): ours rings two seconds and is accepted,
 /// the person's call is accepted here, a stranger's does not ring; each call leaves one entry in the history.
 /// Needs `libsigmo_calls.so` (feature `calls`); without it the call commands answer `calls_unavailable`.
 #[test]
 fn calls_with_the_demo_partner() {
+    let _engine = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
     // No audio devices in tests: our side sends a tone as well.
     std::env::set_var("SIGMO_CALLS_AUDIO", "tone");
     let d = Demo::start(json!({}));
@@ -857,7 +861,7 @@ fn calls_with_the_demo_partner() {
     let ended = d.wait("ended", state("ended"));
     assert_eq!(ended["reason"], "hangup_local");
     assert_eq!(d.q(json!({"q": "call_active"})), Value::Null);
-    let calls = d.q(json!({"q": "calls"}));
+    let calls = one_to_one(&d);
     assert_eq!(calls.as_array().unwrap().len(), 1, "{calls}");
     assert_eq!(calls[0]["thread"], mia.as_str());
     assert_eq!(calls[0]["call"]["outcome"], "accepted");
@@ -874,7 +878,7 @@ fn calls_with_the_demo_partner() {
     assert_eq!(d.cmd(json!({"cmd": "demo", "action": "call_end"}))["ok"], true);
     let ended = d.wait("ended", |e| e["ev"] == "call_state" && e["call_id"] == id.as_str() && e["state"] == "ended");
     assert_eq!(ended["reason"], "hangup_remote");
-    let calls = d.q(json!({"q": "calls"}));
+    let calls = one_to_one(&d);
     assert_eq!(calls.as_array().unwrap().len(), 2);
     assert_eq!((calls[0]["call"]["call_id"].as_str(), calls[0]["call"]["outcome"].as_str()), (Some(id.as_str()), Some("accepted")));
 
@@ -887,4 +891,142 @@ fn calls_with_the_demo_partner() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(!d.events.0.lock().unwrap().iter().any(|e| e["ev"] == "call_state" && e["thread"] == paula_thread.as_str()));
     assert_eq!(d.q(json!({"q": "call_active"})), Value::Null);
+}
+
+/// The call list without the group calls (the sample account has one in the family group).
+fn one_to_one(d: &Demo) -> Value {
+    d.q(json!({"q": "calls"})).as_array().unwrap().iter().filter(|c| c["call"]["group"] == false).cloned().collect()
+}
+
+/// Group calls on the demo SFU through the whole core: peek, joining the running call, participants and speakers,
+/// leaving; a member's ring declined, accepted, and ended by the ringer; a call we start rings and a member joins.
+/// Each call leaves one entry in the call list. Needs `libsigmo_calls.so` like the 1:1 calls.
+#[test]
+fn group_calls_on_the_demo_sfu() {
+    let _engine = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("SIGMO_CALLS_AUDIO", "tone");
+    let d = Demo::start(json!({}));
+    d.connect();
+    let person = |key: &str| super::fixtures::people().people.into_iter().find(|p| p.key == key).unwrap().aci.service_id_string();
+    let family = d.thread_of("Familie")["id"].as_str().unwrap().to_owned();
+    let peek = d.cmd(json!({"cmd": "group_call_peek", "thread": family}));
+    if !cfg!(feature = "calls") || peek["error"].as_str().is_some_and(|e| e.starts_with("calls_unavailable")) {
+        assert!(peek["error"].as_str().unwrap().starts_with("calls_unavailable"), "{peek}");
+        eprintln!("calling library not available, demo group calls skipped");
+        return;
+    }
+    // The call running at start: Thomas and Sabine, started by Thomas; the family group is muted, no notification.
+    assert_eq!(peek["ok"], true, "{peek}");
+    let running = peek["data"]["group_call"].clone();
+    let call_id = crate::calls::group::call_id_from_era("demo").to_string();
+    assert_eq!(running["call_id"], call_id.as_str());
+    assert_eq!((running["count"].as_u64(), running["joined"].as_bool()), (Some(2), Some(false)));
+    assert_eq!(running["creator"], person("papa").as_str());
+    assert_eq!(running["acis"], json!([person("papa"), person("mama")]));
+    assert_eq!(d.thread_of("Familie")["group_call"], running);
+    let entry = |id: &str| {
+        let calls = d.q(json!({"q": "calls"}));
+        calls.as_array().unwrap().iter().find(|c| c["call"]["call_id"] == id).cloned().unwrap_or(Value::Null)
+    };
+    assert_eq!((entry(&call_id)["call"]["outcome"].as_str(), entry(&call_id)["call"]["creator"].as_str()), (Some("started"), Some(person("papa").as_str())));
+    assert!(!d.events.0.lock().unwrap().iter().any(|e| e["ev"] == "notify" && e["kind"] == "group_call"));
+
+    // Joining: connected with the two, speakers change, then leaving.
+    let state = |thread: &str, s: &'static str| {
+        let thread = thread.to_owned();
+        move |e: &Value| e["ev"] == "call_state" && e["thread"] == thread.as_str() && e["state"] == s
+    };
+    let started = d.cmd(json!({"cmd": "call_start", "thread": family, "video": false}));
+    assert_eq!(started["data"]["call_id"], call_id.as_str(), "{started}");
+    let connected = d.wait("joined", |e| state(&family, "connected")(e) && e["count"] == 3 && e["participants"].as_array().is_some_and(|p| p.len() == 2));
+    assert_eq!((connected["group"].as_bool(), connected["count"].as_u64(), connected["direction"].as_str()), (Some(true), Some(3), Some("outgoing")));
+    assert!(connected["local_demux_id"].as_u64().unwrap() > 0 && connected["connected_at"].as_i64().unwrap() > 0);
+    assert_eq!(connected["participants"][0]["aci"], person("papa").as_str());
+    assert_eq!(d.q(json!({"q": "call_active"}))["call_id"], call_id.as_str());
+    d.wait("a speaker", |e| state(&family, "connected")(e) && e["participants"].as_array().unwrap().iter().any(|p| p["speaking"] == true));
+    let demux = connected["participants"][0]["demux_id"].clone();
+    let asked = d.cmd(json!({"cmd": "call_video_request", "call_id": call_id, "requests": [{"demux_id": demux, "width": 320, "height": 240}]}));
+    assert_eq!(asked["ok"], true, "{asked}");
+    assert_eq!(d.cmd(json!({"cmd": "call_set", "call_id": call_id, "mic": false}))["ok"], true);
+    d.wait("muted", |e| state(&family, "connected")(e) && e["mic"] == false);
+    assert_eq!(d.cmd(json!({"cmd": "group_call_peek", "thread": family}))["data"]["group_call"]["joined"], true);
+    assert_eq!(d.cmd(json!({"cmd": "call_hangup", "call_id": call_id}))["ok"], true);
+    assert_eq!(d.wait("left", state(&family, "ended"))["reason"], "hangup_local");
+    assert_eq!(d.q(json!({"q": "call_active"})), Value::Null);
+    let call = entry(&call_id)["call"].clone();
+    assert_eq!((call["outcome"].as_str(), call["direction"].as_str()), (Some("accepted"), Some("incoming")), "{call}");
+    assert!(call["duration_ms"].as_i64().unwrap() > 0);
+    // The others are still in it.
+    let until = Instant::now() + Duration::from_secs(10);
+    while d.thread_of("Familie")["group_call"]["joined"] != false {
+        assert!(Instant::now() < until, "no peek after leaving");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(d.thread_of("Familie")["group_call"]["count"], 2);
+
+    // A call Lena starts in the hiking group without ringing: a notification.
+    let hike = d.thread_of("Wandergruppe Harz")["id"].as_str().unwrap().to_owned();
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "group_call", "thread": hike, "from": "lena"}))["ok"], true);
+    let notify = d.wait("notified", |e| e["ev"] == "notify" && e["kind"] == "group_call" && e["thread"] == hike.as_str());
+    assert_eq!(notify["author"], person("lena").as_str());
+    let first = d.thread_of("Wandergruppe Harz")["group_call"]["call_id"].as_str().unwrap().to_owned();
+    assert_eq!(entry(&first)["call"]["outcome"], "started");
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "group_call_end", "thread": hike}))["ok"], true);
+
+    // Lena's ring: declined here.
+    let ring = |n: usize| {
+        assert_eq!(d.cmd(json!({"cmd": "demo", "action": "group_call", "thread": hike, "from": "lena", "ring": true}))["ok"], true);
+        let all = || d.events.0.lock().unwrap().iter().filter(|e| state(&hike, "incoming")(e)).cloned().collect::<Vec<_>>();
+        let until = Instant::now() + Duration::from_secs(10);
+        while all().len() < n {
+            assert!(Instant::now() < until, "no ring {n}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let incoming = all()[n - 1].clone();
+        assert_eq!((incoming["ringer"].as_str(), incoming["direction"].as_str()), (Some(person("lena").as_str()), Some("incoming")));
+        incoming["call_id"].as_str().unwrap().to_owned()
+    };
+    let ended = |id: &str| {
+        let id = id.to_owned();
+        d.wait("ended", move |e| e["ev"] == "call_state" && e["call_id"] == id.as_str() && e["state"] == "ended")
+    };
+    let declined = ring(1);
+    assert_eq!(d.cmd(json!({"cmd": "call_decline", "call_id": declined}))["ok"], true);
+    assert_eq!(ended(&declined)["reason"], "declined_local");
+    assert_eq!(entry(&declined)["call"]["outcome"], "declined");
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "group_call_end", "thread": hike}))["ok"], true);
+
+    // Accepted: in the call with Lena until we leave.
+    let accepted = ring(2);
+    assert_eq!(d.cmd(json!({"cmd": "call_accept", "call_id": accepted, "video": false}))["ok"], true);
+    let joined = d.wait("accepted", |e| state(&hike, "connected")(e) && e["participants"].as_array().is_some_and(|p| p.len() == 1));
+    assert_eq!((joined["call_id"].as_str(), joined["direction"].as_str()), (Some(accepted.as_str()), Some("incoming")));
+    assert_eq!(d.cmd(json!({"cmd": "call_hangup", "call_id": accepted}))["ok"], true);
+    assert_eq!(ended(&accepted)["reason"], "hangup_local");
+    assert_eq!(entry(&accepted)["call"]["outcome"], "accepted");
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "group_call_end", "thread": hike}))["ok"], true);
+
+    // Lena gives up ringing: missed.
+    let missed = ring(3);
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "group_call_end", "thread": hike}))["ok"], true);
+    assert_eq!(ended(&missed)["reason"], "missed");
+    assert_eq!(entry(&missed)["call"]["outcome"], "missed");
+
+    // A call we start in the moving group rings at the others, David joins.
+    let moving = d.thread_of("Umzug Oktober")["id"].as_str().unwrap().to_owned();
+    let ours = d.cmd(json!({"cmd": "call_start", "thread": moving, "video": true}));
+    assert_eq!(ours["data"]["call_id"], "0", "{ours}");
+    let with_david = d.wait("a member answered", |e| {
+        state(&moving, "connected")(e) && e["participants"].as_array().is_some_and(|p| p.iter().any(|p| p["aci"] == person("david").as_str()))
+    });
+    assert_eq!((with_david["video"].as_bool(), with_david["local_video"].as_bool()), (Some(true), Some(true)));
+    let id = with_david["call_id"].as_str().unwrap().to_owned();
+    assert_ne!(id, "0");
+    assert_eq!(d.thread_of("Umzug Oktober")["group_call"]["creator"], d.q(json!({"q": "account"}))["aci"]);
+    assert_eq!(d.cmd(json!({"cmd": "call_hangup", "call_id": id}))["ok"], true);
+    ended(&id);
+    let call = entry(&id)["call"].clone();
+    assert_eq!((call["outcome"].as_str(), call["direction"].as_str()), (Some("accepted"), Some("outgoing")), "{call}");
+    let group_calls = d.q(json!({"q": "calls"})).as_array().unwrap().iter().filter(|c| c["call"]["group"] == true).count();
+    assert_eq!(group_calls, 6);
 }

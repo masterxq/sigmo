@@ -15,6 +15,10 @@ pub struct AccessControl {
     pub add_from_invite_link: AccessRequired,
     #[serde(default = "default_access_required")]
     pub member_label: AccessRequired,
+    /// Sigmo: only administrators may send messages (and ring group calls). A field of the group itself, kept
+    /// here because the store saves the access control as a whole and has no column for it.
+    #[serde(default)]
+    pub announcements_only: bool,
 }
 
 /// According to https://github.com/signalapp/Signal-Desktop/blob/9c246150585a65b6c3be324e2c214cb4f62c6102/ts/groups.preload.ts#L503.
@@ -81,7 +85,10 @@ impl From<libsignal_service::groups_v2::Group> for Group {
             title: val.title,
             avatar: val.avatar,
             disappearing_messages_timer: val.disappearing_messages_timer,
-            access_control: val.access_control.map(Into::into),
+            access_control: val.access_control.map(|a| AccessControl {
+                announcements_only: val.announcements_only,
+                ..a.into()
+            }),
             revision: val.version,
             members: val.members.into_iter().map(Into::into).collect(),
             pending_members: val
@@ -142,6 +149,7 @@ impl From<libsignal_service::groups_v2::AccessControl> for AccessControl {
             members: val.members,
             add_from_invite_link: val.add_from_invite_link,
             member_label: val.member_label,
+            announcements_only: false,
         }
     }
 }
