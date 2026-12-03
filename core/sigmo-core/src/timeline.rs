@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Value};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Prefix of a contact key that is a PNI (`ids::contact_key`).
 pub(crate) const PNI_PREFIX: &str = "PNI:";
@@ -76,6 +76,11 @@ CREATE INDEX IF NOT EXISTS messages_thread_ts ON messages (thread, ts, id);
 CREATE INDEX IF NOT EXISTS messages_unread ON messages (thread)
     WHERE outgoing = 0 AND is_read = 0 AND deleted = 0 AND kind = 'text';
 CREATE INDEX IF NOT EXISTS messages_expiring ON messages (expires_in) WHERE expires_in > 0;
+CREATE INDEX IF NOT EXISTS messages_calls ON messages (ts, id) WHERE kind = 'call';
+CREATE TABLE IF NOT EXISTS call_tombstones (
+    call_id TEXT PRIMARY KEY,
+    ts INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS reactions (
     message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
     author TEXT NOT NULL,
@@ -251,7 +256,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch(
             "ALTER TABLE threads ADD COLUMN last_id INTEGER NOT NULL DEFAULT 0;
              UPDATE threads SET last_id = COALESCE((SELECT m.id FROM messages m WHERE m.thread = threads.id
-                 AND m.deleted = 0 AND m.kind NOT IN ('system', 'story') ORDER BY m.ts DESC, m.id DESC LIMIT 1), 0);",
+                 AND m.deleted = 0 AND m.kind NOT IN ('system', 'story', 'call') ORDER BY m.ts DESC, m.id DESC LIMIT 1), 0);",
         )?;
     }
     let storage_exists: bool = conn.prepare("SELECT 1 FROM sqlite_master WHERE name = 'storage_records'")?.exists([])?;
@@ -342,6 +347,17 @@ pub struct NewMessage {
     pub quote_ranges: Vec<Value>,
     /// Content beyond text and files (`poll`, `view_once`, `story`, `story_reply`, `contacts`); null for none.
     pub extra: Value,
+}
+
+/// A call message (`Timeline::call_message`).
+#[derive(Debug, Clone)]
+pub struct CallRow {
+    pub id: i64,
+    pub thread: String,
+    pub ts: i64,
+    pub author: String,
+    /// `extra.call` as stored (with the private `_status`).
+    pub call: Value,
 }
 
 /// An entry of the outgoing queue.
@@ -460,7 +476,7 @@ impl Timeline {
         self.conn.execute_batch(
             "DELETE FROM outbox; DELETE FROM scheduled; DELETE FROM reactions; DELETE FROM edits; DELETE FROM receipts; DELETE FROM poll_votes;
              DELETE FROM messages; DELETE FROM threads; DELETE FROM contacts; DELETE FROM kv WHERE k NOT LIKE 'opt.%';
-             DELETE FROM storage_records; DELETE FROM storage_pending;",
+             DELETE FROM storage_records; DELETE FROM storage_pending; DELETE FROM call_tombstones;",
         )?;
         self.self_aci.clear();
         Ok(())
@@ -537,8 +553,8 @@ impl Timeline {
         thread_json(&self.conn, id)
     }
 
-    /// Recomputes last activity, snippet and unread counter of a thread. System messages count as activity
-    /// but do not provide the snippet (their body is a machine-readable code).
+    /// Recomputes last activity, snippet and unread counter of a thread. System messages and calls count as
+    /// activity but do not provide the snippet (their body is empty or a machine-readable code).
     pub fn refresh_thread(&self, id: &str) -> Result<()> {
         // Time and snippet come from the same message: system entries (safety number changed, group updates) and
         // stories do not move a chat up, unless the chat has nothing else (a group just joined, only a story).
@@ -556,7 +572,7 @@ impl Timeline {
                 )
                 .optional()?)
         };
-        let last = match newest("AND kind NOT IN ('system', 'story')")? {
+        let last = match newest("AND kind NOT IN ('system', 'story', 'call')")? {
             Some(m) => Some(m),
             None => newest("AND kind = 'story'")?,
         };
@@ -1418,6 +1434,120 @@ impl Timeline {
 
     // ----------------------------------------------------------------------------------------------- outbox
 
+    // ------------------------------------------------------------------------------------------------ calls
+
+    /// The message of a call (`extra.call.call_id`): its id, thread, timestamp, author and call object.
+    pub fn call_message(&self, call_id: &str) -> Result<Option<CallRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, thread, ts, author, extra FROM messages
+                 WHERE kind = 'call' AND json_extract(extra, '$.call.call_id') = ?1",
+                [call_id],
+                |r| {
+                    let extra: String = r.get(4)?;
+                    let extra: Value = serde_json::from_str(&extra).unwrap_or(Value::Null);
+                    Ok(CallRow { id: r.get(0)?, thread: r.get(1)?, ts: r.get(2)?, author: r.get(3)?, call: extra["call"].clone() })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Replaces the call object of a call message.
+    pub fn set_call(&self, id: i64, call: &Value) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET extra = json_set(extra, '$.call', json(?2)) WHERE id = ?1",
+            params![id, call.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// The newest call message (for clearing the history up to it): call id, timestamp, thread.
+    pub fn newest_call(&self) -> Result<Option<(String, i64, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(extra, '$.call.call_id'), ts, thread FROM messages WHERE kind = 'call'
+                 ORDER BY ts DESC, id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    /// Removes call messages and remembers their calls as deleted, so that later events about them (another
+    /// device's result) do not bring them back. `thread`: only calls of that chat; `up_to_ts`: only calls up to
+    /// that time; `ids`: only these calls. Returns the removed messages with their threads.
+    pub fn delete_calls(&self, ids: Option<&[String]>, thread: Option<&str>, up_to_ts: Option<i64>) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, thread, json_extract(extra, '$.call.call_id'), ts FROM messages
+             WHERE kind = 'call' AND (?1 IS NULL OR thread = ?1) AND (?2 IS NULL OR ts <= ?2)",
+        )?;
+        let rows = stmt
+            .query_map(params![thread, up_to_ts], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, i64>(3)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut removed = Vec::new();
+        let mut threads = Vec::new();
+        for (id, t, call_id, ts) in rows {
+            let call_id = call_id.unwrap_or_default();
+            if ids.is_some_and(|ids| !ids.contains(&call_id)) {
+                continue;
+            }
+            self.conn.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+            self.add_call_tombstone(&call_id, ts)?;
+            if !threads.contains(&t) {
+                threads.push(t.clone());
+            }
+            removed.push((id, t));
+        }
+        for t in &threads {
+            self.refresh_thread(t)?;
+        }
+        // Tombstones of calls that are not in the history at all (deleted before they reached this device).
+        for call_id in ids.into_iter().flatten() {
+            if !self.call_deleted(call_id)? {
+                self.add_call_tombstone(call_id, now_ms())?;
+            }
+        }
+        Ok(removed)
+    }
+
+    fn add_call_tombstone(&self, call_id: &str, ts: i64) -> Result<()> {
+        if !call_id.is_empty() {
+            self.conn.execute("INSERT OR IGNORE INTO call_tombstones (call_id, ts) VALUES (?1, ?2)", params![call_id, ts])?;
+        }
+        Ok(())
+    }
+
+    /// Whether the call was deleted from the history (here or on another device).
+    pub fn call_deleted(&self, call_id: &str) -> Result<bool> {
+        Ok(self.conn.prepare("SELECT 1 FROM call_tombstones WHERE call_id = ?1")?.exists([call_id])?)
+    }
+
+    /// Whether `aci` accepted us as a contact the way Signal counts it for calls: in the address book of the
+    /// primary device, sharing profiles (storage service `whitelisted`), or we wrote to them.
+    pub fn contact_accepted(&self, aci: &str) -> Result<bool> {
+        let thread = format!("c:{aci}");
+        let named: bool = self
+            .conn
+            .prepare("SELECT 1 FROM contacts WHERE aci = ?1 AND name <> ''")?
+            .exists([aci])?;
+        let wrote: bool = self
+            .conn
+            .prepare("SELECT 1 FROM messages WHERE thread = ?1 AND outgoing = 1 AND kind IN ('text', 'call') LIMIT 1")?
+            .exists([&thread])?;
+        if named || wrote {
+            return Ok(true);
+        }
+        let record: Option<Vec<u8>> = self
+            .conn
+            .query_row("SELECT record FROM storage_records WHERE thread = ?1 AND kind = ?2", params![thread, crate::storage::records::CONTACT], |r| r.get(0))
+            .optional()?;
+        Ok(record.and_then(|r| crate::storage::records::parse(&r).ok()).and_then(|p| p.contact).is_some_and(|c| c.whitelisted))
+    }
+
     pub fn outbox_push(&self, kind: &str, thread: &str, payload: &Value, message_id: Option<i64>) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO outbox (kind, thread, payload, message_id, created) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1790,10 +1920,11 @@ fn message_from_row(conn: &Connection, self_aci: &str, r: &Row) -> Result<Value>
         "story": extra["story"],
         "story_reply": story_reply,
         "contacts": if extra["contacts"].is_array() { extra["contacts"].clone() } else { json!([]) },
+        "call": if extra["call"].is_object() { public_attachment(extra["call"].clone()) } else { Value::Null },
     }))
 }
 
-/// Strips private fields (the encrypted pointer) from an attachment entry.
+/// Strips private fields (`_` prefix: the encrypted pointer of an attachment, the call history status of a call).
 fn public_attachment(mut a: Value) -> Value {
     if let Some(o) = a.as_object_mut() {
         o.retain(|k, _| !k.starts_with('_'));
@@ -1810,6 +1941,22 @@ pub fn message_json(conn: &Connection, id: i64) -> Result<Option<Value>> {
         Some(r) => Ok(Some(message_from_row(conn, &self_aci, r)?)),
         None => Ok(None),
     }
+}
+
+/// The call history: messages of kind `call` of all chats, newest first.
+fn calls_json(conn: &Connection, before_ts: Option<i64>, limit: i64) -> Result<Value> {
+    let self_aci = kv_get(conn, "aci")?.unwrap_or_default();
+    let limit = if limit <= 0 { 50 } else { limit.min(500) };
+    let sql = format!(
+        "SELECT {MSG_COLS} FROM messages WHERE kind = 'call' AND ts < ?1 ORDER BY ts DESC, id DESC LIMIT ?2"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(params![before_ts.unwrap_or(i64::MAX), limit])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        out.push(message_from_row(conn, &self_aci, r)?);
+    }
+    Ok(Value::Array(out))
 }
 
 fn messages_json(conn: &Connection, thread: &str, before_id: Option<i64>, limit: i64) -> Result<Value> {
@@ -2123,6 +2270,7 @@ pub fn query(conn: &Connection, q: &Value) -> Result<Value> {
         "unread_total" => Ok(json!(unread_total(conn, now_ms())?)),
         "options" => Ok(crate::options::options_json(conn)),
         "scheduled" => scheduled_json(conn, q["thread"].as_str()),
+        "calls" => calls_json(conn, q["before_ts"].as_i64().filter(|t| *t > 0), q["limit"].as_i64().unwrap_or(50)),
         other => anyhow::bail!("unknown query: {other}"),
     }
 }

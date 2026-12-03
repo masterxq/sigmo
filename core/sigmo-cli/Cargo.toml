@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+calls = ["sigmo-core/calls"]
+
 [dependencies]
 sigmo-core.workspace = true
 anyhow.workspace = true

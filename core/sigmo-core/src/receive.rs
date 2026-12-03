@@ -10,7 +10,7 @@ use futures::{FutureExt, StreamExt};
 use presage::libsignal_service::content::{Content, ContentBody};
 use presage::libsignal_service::prelude::ProtobufMessage;
 use presage::libsignal_service::proto::{
-    body_range, call_message, data_message, receipt_message, sync_message, typing_message, AttachmentPointer,
+    body_range, data_message, receipt_message, sync_message, typing_message, AttachmentPointer,
     BodyRange, DataMessage, EditMessage, StoryMessage,
 };
 use presage::libsignal_service::protocol::ServiceId;
@@ -395,6 +395,8 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 Some(sync_message::Content::Request(r)) => crate::sync::answer_request(core, r.r#type()),
                 Some(sync_message::Content::MessageRequestResponse(r)) => crate::deletes::apply_request_response(core, r),
                 Some(sync_message::Content::DeleteForMe(d)) => crate::deletes::apply_sync(core, d),
+                Some(sync_message::Content::CallEvent(e)) => crate::calls::history::remote_event(core, e),
+                Some(sync_message::Content::CallLogEvent(e)) => crate::calls::history::remote_log_event(core, e),
                 Some(sync_message::Content::Sent(_)) | None => {}
                 Some(other) => trace!(kind = sync_kind(other), "sync message not handled"),
             }
@@ -462,12 +464,7 @@ pub async fn ingest(core: &Rc<Core>, content: &Content) -> Result<()> {
                 expire_typing(core, thread, sender);
             }
         }
-        ContentBody::CallMessage(cm) => {
-            if let Some(offer) = &cm.offer {
-                let video = offer.r#type() == call_message::offer::Type::OfferVideoCall;
-                core.emit.emit("call_incoming", json!({"thread": ids::contact_thread(&sender), "video": video}));
-            }
-        }
+        ContentBody::CallMessage(cm) => crate::calls::on_message(core, content, cm).await,
         ContentBody::NullMessage(_) => {}
         ContentBody::StoryMessage(sm) => {
             let thread = match story_group(sm) {

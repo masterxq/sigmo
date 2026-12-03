@@ -168,6 +168,14 @@ impl Net {
         }
     }
 
+    /// Short-lived TURN servers for the next call. None in the demo: both ends of a demo call are in this process.
+    pub async fn turn_servers(&self) -> Result<Vec<presage::libsignal_service::websocket::calling::TurnServer>> {
+        match self {
+            Net::Signal(m) => m.calling_relays().await.map_err(|e| anyhow!("calling relays: {e}")),
+            Net::Demo(_) => Ok(Vec::new()),
+        }
+    }
+
     // ------------------------------------------------------------------------------------------- profiles
 
     /// Fetches and decrypts the profile of `aci`; error `not_found` when there is none.

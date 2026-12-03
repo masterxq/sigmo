@@ -818,3 +818,73 @@ fn unlinking_gives_up_queued_and_scheduled_messages() {
     let sent_in_mia = d.count(|e| e["ev"] == "message_updated" && e["message"]["status"] == "sent" && e["message"]["thread"] == mia);
     assert_eq!(sent_in_mia, 1);
 }
+
+/// A call with the demo partner (a second call engine in this process): ours rings two seconds and is accepted,
+/// the person's call is accepted here, a stranger's does not ring; each call leaves one entry in the history.
+/// Needs `libsigmo_calls.so` (feature `calls`); without it the call commands answer `calls_unavailable`.
+#[test]
+fn calls_with_the_demo_partner() {
+    // No audio devices in tests: our side sends a tone as well.
+    std::env::set_var("SIGMO_CALLS_AUDIO", "tone");
+    let d = Demo::start(json!({}));
+    d.connect();
+    let mia = d.thread_of("Mia Hoffmann")["id"].as_str().unwrap().to_owned();
+    let started = d.cmd(json!({"cmd": "call_start", "thread": mia, "video": false}));
+    if !cfg!(feature = "calls") || started["error"].as_str().is_some_and(|e| e.starts_with("calls_unavailable")) {
+        assert!(started["error"].as_str().unwrap().starts_with("calls_unavailable"), "{started}");
+        assert!(d.cmd(json!({"cmd": "demo", "action": "call", "thread": mia}))["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("calls_unavailable"));
+        eprintln!("calling library not available, demo call skipped");
+        return;
+    }
+    assert_eq!(started["ok"], true, "{started}");
+    let call_id = started["data"]["call_id"].as_str().unwrap().to_owned();
+    let state = |s: &'static str| {
+        let id = call_id.clone();
+        move |e: &Value| e["ev"] == "call_state" && e["call_id"] == id.as_str() && e["state"] == s
+    };
+    d.wait("outgoing", state("outgoing"));
+    d.wait("ringing at the partner", state("ringing"));
+    let connected = d.wait("accepted after ringing", state("connected"));
+    assert!(connected["connected_at"].as_i64().unwrap() > 0);
+    assert_eq!(d.q(json!({"q": "call_active"}))["call_id"], call_id.as_str());
+    assert_eq!(d.cmd(json!({"cmd": "call_set", "call_id": call_id, "mic": false}))["ok"], true);
+    d.wait("muted", |e| e["ev"] == "call_state" && e["mic"] == false);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(d.cmd(json!({"cmd": "call_hangup", "call_id": call_id}))["ok"], true);
+    let ended = d.wait("ended", state("ended"));
+    assert_eq!(ended["reason"], "hangup_local");
+    assert_eq!(d.q(json!({"q": "call_active"})), Value::Null);
+    let calls = d.q(json!({"q": "calls"}));
+    assert_eq!(calls.as_array().unwrap().len(), 1, "{calls}");
+    assert_eq!(calls[0]["thread"], mia.as_str());
+    assert_eq!(calls[0]["call"]["outcome"], "accepted");
+    assert_eq!(calls[0]["call"]["direction"], "outgoing");
+    assert!(calls[0]["call"]["duration_ms"].as_i64().unwrap() >= 400);
+
+    // Mia calls with video; accepted here, she hangs up.
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "call", "thread": mia, "video": true}))["ok"], true);
+    let incoming = d.wait("incoming", |e| e["ev"] == "call_state" && e["state"] == "incoming");
+    assert_eq!((incoming["direction"].as_str(), incoming["video"].as_bool()), (Some("incoming"), Some(true)));
+    let id = incoming["call_id"].as_str().unwrap().to_owned();
+    assert_eq!(d.cmd(json!({"cmd": "call_accept", "call_id": id, "video": false}))["ok"], true);
+    d.wait("connected", |e| e["ev"] == "call_state" && e["call_id"] == id.as_str() && e["state"] == "connected");
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "call_end"}))["ok"], true);
+    let ended = d.wait("ended", |e| e["ev"] == "call_state" && e["call_id"] == id.as_str() && e["state"] == "ended");
+    assert_eq!(ended["reason"], "hangup_remote");
+    let calls = d.q(json!({"q": "calls"}));
+    assert_eq!(calls.as_array().unwrap().len(), 2);
+    assert_eq!((calls[0]["call"]["call_id"].as_str(), calls[0]["call"]["outcome"].as_str()), (Some(id.as_str()), Some("accepted")));
+
+    // A stranger's call does not ring: a missed call, and the stranger learns that we have to accept first.
+    let paula = super::fixtures::people().people.into_iter().find(|p| p.key == "paula").unwrap().aci;
+    let paula_thread = crate::ids::contact_thread(&paula.service_id_string());
+    assert_eq!(d.cmd(json!({"cmd": "demo", "action": "call", "thread": paula_thread}))["ok"], true);
+    let missed = d.wait("missed call", |e| e["ev"] == "message_new" && e["message"]["kind"] == "call" && e["message"]["thread"] == paula_thread.as_str());
+    assert_eq!(missed["message"]["call"]["outcome"], "missed");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!d.events.0.lock().unwrap().iter().any(|e| e["ev"] == "call_state" && e["thread"] == paula_thread.as_str()));
+    assert_eq!(d.q(json!({"q": "call_active"})), Value::Null);
+}

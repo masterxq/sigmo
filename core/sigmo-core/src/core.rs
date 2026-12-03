@@ -104,6 +104,8 @@ pub struct CoreHandle {
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     sink: Arc<Gate>,
     data_dir: PathBuf,
+    /// The active call, for the query `call_active`.
+    call: crate::calls::Shared,
     /// `shutdown` was called (dropping the handle then does not wait again).
     stopping: AtomicBool,
 }
@@ -134,6 +136,9 @@ impl CoreHandle {
         }
         if q["q"] == "paths" {
             return json!({"data": self.data_dir, "attachments": self.data_dir.join("attachments")}).to_string();
+        }
+        if q["q"] == "call_active" {
+            return self.call.get().to_string();
         }
         let reader = match self.reader.lock() {
             Ok(r) => r,
@@ -276,7 +281,7 @@ fn start_inner(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
     let sink = Arc::new(Gate { sink, open: RwLock::new(true) });
 
     let (tx, rx) = mpsc::unbounded_channel();
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<crate::calls::Shared>>();
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let thread_sink = sink.clone();
     let thread = std::thread::Builder::new()
@@ -305,7 +310,7 @@ fn start_inner(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
                 if core.demo.is_some() {
                     Box::pin(crate::account::load_on_start(&core)).await;
                 }
-                let _ = ready_tx.send(Ok(()));
+                let _ = ready_tx.send(Ok(core.calls.shared.clone()));
                 run(core, rx).await;
             });
             // Let in-flight tasks finish their database writes before the runtime goes away.
@@ -314,8 +319,8 @@ fn start_inner(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
             drop(dir_lock);
             let _ = done_tx.send(());
         })?;
-    match ready_rx.recv() {
-        Ok(Ok(())) => {}
+    let call = match ready_rx.recv() {
+        Ok(Ok(call)) => call,
         Ok(Err(e)) => {
             let _ = thread.join();
             return Err(e);
@@ -324,7 +329,7 @@ fn start_inner(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
             let _ = thread.join();
             return Err(anyhow!("core thread failed to start"));
         }
-    }
+    };
     Ok(CoreHandle {
         tx,
         next_id: AtomicU64::new(1),
@@ -333,6 +338,7 @@ fn start_inner(config: Config, sink: Box<dyn EventSink>) -> Result<CoreHandle> {
         thread: Mutex::new(Some(thread)),
         sink,
         data_dir,
+        call,
         stopping: AtomicBool::new(false),
     })
 }
@@ -455,9 +461,17 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "schedule_send_now" => crate::scheduled::send_now(core, cmd),
         "sticker_packs" => crate::stickers::packs(core).await,
         "sticker_pack_install" => crate::stickers::install(core, cmd).await,
+        "call_start" => crate::calls::start(core, cmd),
+        "call_accept" => crate::calls::accept(core, cmd),
+        "call_decline" => crate::calls::decline(core, cmd),
+        "call_hangup" => crate::calls::hangup(core, cmd),
+        "call_set" => crate::calls::set(core, cmd),
+        "call_log_delete" => crate::calls::history::delete(core, cmd),
+        "call_log_clear" => crate::calls::history::clear(core),
         "demo" => crate::demo::command(core, cmd).await,
         "network" => {
             core.metered.set(cmd["metered"].as_bool().unwrap_or(false));
+            crate::calls::network_changed(core);
             Ok(json!({"metered": core.metered.get()}))
         }
         other => {
@@ -546,6 +560,8 @@ pub struct Core {
     pub typing_seq: RefCell<HashMap<String, u64>>,
     /// The local stand-in for the service in demo mode.
     pub demo: Option<Rc<crate::demo::Server>>,
+    /// 1:1 calls: the active call and the call engine.
+    pub calls: crate::calls::Calls,
 }
 
 impl Core {
@@ -584,6 +600,7 @@ impl Core {
             typing: RefCell::new(HashMap::new()),
             typing_seq: RefCell::new(HashMap::new()),
             demo,
+            calls: Default::default(),
         }
     }
 

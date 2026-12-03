@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The engine of builds with the `calls` feature: `libsigmo_calls.so` through `sigmo-calls-sys`. Its events
+//! arrive on RingRTC's threads; the handler only translates them and puts them into the core's channel.
+
+use anyhow::{anyhow, Result};
+use sigmo_calls_sys as sys;
+use tokio::sync::mpsc::UnboundedSender;
+use tracing::{debug, error, info, trace, warn};
+use uuid::Uuid;
+
+use super::engine::{EndReason, Engine, Event, IceServer, Offer, State};
+use super::signaling::{HangupKind, Signal};
+
+/// The main engine of the process (the C++ side sends and shows video through it), with the audio devices.
+/// `SIGMO_CALLS_AUDIO=tone` replaces them by a tone and discards what is received (tests without audio devices).
+pub fn create(events: UnboundedSender<Event>, me: Uuid) -> Result<Box<dyn Engine>> {
+    route_library_log();
+    let audio = match std::env::var("SIGMO_CALLS_AUDIO").as_deref() {
+        Ok("tone") => sys::Audio::Tone { hz: 660 },
+        _ => sys::Audio::Devices,
+    };
+    let config = sys::EngineConfig { audio, main: true, field_trials: String::new() };
+    Ok(Box::new(SysEngine::new(&config, events, me)?))
+}
+
+/// An engine of `libsigmo_calls.so` with the core's view of it.
+pub struct SysEngine(sys::Engine);
+
+impl SysEngine {
+    pub fn new(config: &sys::EngineConfig, events: UnboundedSender<Event>, me: Uuid) -> Result<Self> {
+        let engine = sys::Engine::new(config, move |ev| {
+            if let Some(ev) = translate(ev) {
+                // The core thread is gone only while the process ends.
+                let _ = events.send(ev);
+            }
+        })
+        .map_err(error)?;
+        engine.set_self_uuid(me.as_bytes()).map_err(error)?;
+        Ok(Self(engine))
+    }
+}
+
+/// `calls_unavailable` when the library is missing, `not_found` for an unknown call, else the library's error.
+fn error(e: sys::Error) -> anyhow::Error {
+    match e {
+        sys::Error::Unavailable(why) => anyhow!("calls_unavailable: {why}"),
+        sys::Error::NoCall => anyhow!("not_found"),
+        other => anyhow!("{other}"),
+    }
+}
+
+/// The library logs through the core's log (`sigmo_core::calls::library`), at most at the level of the core's
+/// filter; once per process.
+fn route_library_log() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let max = if tracing::enabled!(target: "sigmo_core::calls::library", tracing::Level::DEBUG) {
+            sys::LogLevel::Debug
+        } else {
+            sys::LogLevel::Info
+        };
+        let result = sys::set_logger(
+            |level, target, message| match level {
+                sys::LogLevel::Error => error!(target: "sigmo_core::calls::library", module = target, "{message}"),
+                sys::LogLevel::Warn => warn!(target: "sigmo_core::calls::library", module = target, "{message}"),
+                sys::LogLevel::Info => info!(target: "sigmo_core::calls::library", module = target, "{message}"),
+                sys::LogLevel::Debug => debug!(target: "sigmo_core::calls::library", module = target, "{message}"),
+                sys::LogLevel::Trace => trace!(target: "sigmo_core::calls::library", module = target, "{message}"),
+            },
+            max,
+        );
+        if let Err(e) = result {
+            debug!(error = %e, "no log of the calling library");
+        }
+    });
+}
+
+fn media(video: bool) -> sys::Media {
+    if video { sys::Media::Video } else { sys::Media::Audio }
+}
+
+fn hangup_to_sys(h: HangupKind) -> (sys::HangupType, Option<u32>) {
+    match h {
+        HangupKind::Normal => (sys::HangupType::Normal, None),
+        HangupKind::AcceptedOnAnotherDevice(d) => (sys::HangupType::Accepted, Some(d)),
+        HangupKind::DeclinedOnAnotherDevice(d) => (sys::HangupType::Declined, Some(d)),
+        HangupKind::BusyOnAnotherDevice(d) => (sys::HangupType::Busy, Some(d)),
+        HangupKind::NeedPermission(d) => (sys::HangupType::NeedPermission, d),
+    }
+}
+
+fn hangup_from_sys(kind: sys::HangupType, device: Option<u32>) -> HangupKind {
+    let d = device.unwrap_or(0);
+    match kind {
+        sys::HangupType::Normal => HangupKind::Normal,
+        sys::HangupType::Accepted => HangupKind::AcceptedOnAnotherDevice(d),
+        sys::HangupType::Declined => HangupKind::DeclinedOnAnotherDevice(d),
+        sys::HangupType::Busy => HangupKind::BusyOnAnotherDevice(d),
+        sys::HangupType::NeedPermission => HangupKind::NeedPermission(device),
+    }
+}
+
+pub(crate) fn signal_from_sys(s: sys::Signal) -> Signal {
+    match s {
+        sys::Signal::Offer { media, opaque } => Signal::Offer { video: media == sys::Media::Video, opaque },
+        sys::Signal::Answer { opaque } => Signal::Answer { opaque },
+        sys::Signal::Ice { candidates } => Signal::Ice { candidates },
+        sys::Signal::Hangup { kind, device_id } => Signal::Hangup(hangup_from_sys(kind, device_id)),
+        sys::Signal::Busy => Signal::Busy,
+    }
+}
+
+/// An event of the library as the core sees it (on RingRTC's thread: no locks, no blocking).
+pub(crate) fn translate(ev: sys::Event) -> Option<Event> {
+    Some(match ev {
+        sys::Event::Send { peer, call_id, device_id, signal } => {
+            Event::Send { peer, call_id, device: device_id, signal: signal_from_sys(signal) }
+        }
+        sys::Event::State { peer, call_id, state } => match state {
+            sys::CallState::Incoming(m) => Event::Start { peer, call_id, outgoing: false, video: m == sys::Media::Video },
+            sys::CallState::Outgoing(m) => Event::Start { peer, call_id, outgoing: true, video: m == sys::Media::Video },
+            sys::CallState::Ringing => Event::State { call_id, state: State::Ringing },
+            sys::CallState::Connected => Event::State { call_id, state: State::Connected },
+            sys::CallState::Reconnecting => Event::State { call_id, state: State::Reconnecting },
+            sys::CallState::Ended(r) => Event::Ended { call_id, reason: end_reason(r) },
+            sys::CallState::Rejected(r) => Event::Ended {
+                call_id,
+                reason: match r {
+                    sys::RejectReason::OfferExpired => EndReason::OfferExpired,
+                    sys::RejectReason::WhileActive => EndReason::OfferWhileActive,
+                    sys::RejectReason::GlareFailure | sys::RejectReason::OfferWithGlare => EndReason::OfferGlare,
+                },
+            },
+            sys::CallState::Concluded => return None,
+        },
+        sys::Event::RemoteMedia { peer, kind, enabled } => match kind {
+            sys::RemoteMedia::Audio => Event::RemoteMedia { peer, video: false, enabled },
+            sys::RemoteMedia::Video => Event::RemoteMedia { peer, video: true, enabled },
+            sys::RemoteMedia::Screen => return None,
+        },
+        sys::Event::NetworkRoute { local_relayed, remote_relayed, .. } => {
+            Event::Relayed { relayed: local_relayed || remote_relayed }
+        }
+        // Group calls, audio levels and bandwidth hints are not used yet.
+        sys::Event::SendCallMessage { .. } | sys::Event::AudioLevels { .. } | sys::Event::LowBandwidthForVideo { .. } => {
+            return None
+        }
+    })
+}
+
+fn end_reason(r: sys::EndReason) -> EndReason {
+    use sys::EndReason as S;
+    match r {
+        S::LocalHangup => EndReason::LocalHangup,
+        S::RemoteHangup => EndReason::RemoteHangup,
+        S::RemoteNeedPermission => EndReason::RemoteNeedPermission,
+        S::AcceptedElsewhere => EndReason::AcceptedElsewhere,
+        S::DeclinedElsewhere => EndReason::DeclinedElsewhere,
+        S::BusyElsewhere => EndReason::BusyElsewhere,
+        S::RemoteBusy => EndReason::RemoteBusy,
+        S::Glare => EndReason::Glare,
+        S::Recall => EndReason::Recall,
+        S::Timeout => EndReason::Timeout,
+        S::InternalFailure => EndReason::InternalFailure,
+        S::SignalingFailure => EndReason::SignalingFailure,
+        S::ConnectionFailure => EndReason::ConnectionFailure,
+        S::Dropped => EndReason::Dropped,
+        S::Other => EndReason::Other,
+    }
+}
+
+impl Engine for SysEngine {
+    fn start(&self, peer: &str, video: bool, local_device: u32) -> Result<u64> {
+        self.0.start(peer, media(video), local_device).map_err(error)
+    }
+
+    fn proceed(&self, call_id: u64, ice: Vec<IceServer>, low_data: bool) -> Result<()> {
+        let servers: Vec<sys::IceServer> = ice
+            .into_iter()
+            .map(|s| sys::IceServer { username: s.username, password: s.password, hostname: s.hostname, urls: s.urls })
+            .collect();
+        self.0.set_ice_servers(&servers).map_err(error)?;
+        let mode = if low_data { sys::DataMode::Low } else { sys::DataMode::Normal };
+        self.0.proceed(call_id, false, mode, None).map_err(error)
+    }
+
+    fn accept(&self, call_id: u64) -> Result<()> {
+        self.0.accept(call_id).map_err(error)
+    }
+
+    fn hangup(&self) -> Result<()> {
+        self.0.hangup().map_err(error)
+    }
+
+    fn set_mic(&self, on: bool) -> Result<()> {
+        self.0.set_audio_enabled(on).map_err(error)
+    }
+
+    fn set_video(&self, on: bool) -> Result<()> {
+        self.0.set_video_enabled(on).map_err(error)
+    }
+
+    fn set_low_data(&self, low: bool) -> Result<()> {
+        self.0.set_data_mode(if low { sys::DataMode::Low } else { sys::DataMode::Normal }).map_err(error)
+    }
+
+    fn received_offer(&self, peer: &str, call_id: u64, offer: Offer) -> Result<()> {
+        self.0
+            .received_offer(&sys::ReceivedOffer {
+                peer,
+                sender_device_id: offer.sender_device,
+                local_device_id: offer.receiver_device,
+                age: offer.age,
+                call_id,
+                media: media(offer.video),
+                opaque: &offer.opaque,
+                sender_identity_key: &offer.sender_identity,
+                local_identity_key: &offer.receiver_identity,
+            })
+            .map_err(error)
+    }
+
+    fn received_answer(&self, peer: &str, call_id: u64, sender_device: u32, opaque: Vec<u8>, sender_identity: Vec<u8>, receiver_identity: Vec<u8>) -> Result<()> {
+        self.0
+            .received_answer(&sys::ReceivedAnswer {
+                peer,
+                sender_device_id: sender_device,
+                call_id,
+                opaque: &opaque,
+                sender_identity_key: &sender_identity,
+                local_identity_key: &receiver_identity,
+            })
+            .map_err(error)
+    }
+
+    fn received_ice(&self, peer: &str, call_id: u64, sender_device: u32, candidates: Vec<Vec<u8>>) -> Result<()> {
+        self.0.received_ice(peer, sender_device, call_id, &candidates).map_err(error)
+    }
+
+    fn received_hangup(&self, peer: &str, call_id: u64, sender_device: u32, hangup: HangupKind) -> Result<()> {
+        let (kind, device) = hangup_to_sys(hangup);
+        self.0.received_hangup(peer, sender_device, call_id, kind, device).map_err(error)
+    }
+
+    fn received_busy(&self, peer: &str, call_id: u64, sender_device: u32) -> Result<()> {
+        self.0.received_busy(peer, sender_device, call_id).map_err(error)
+    }
+
+    fn message_sent(&self, call_id: u64, ok: bool) -> Result<()> {
+        if ok { self.0.message_sent(call_id) } else { self.0.message_send_failed(call_id) }.map_err(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_events_become_core_events() {
+        let peer = || "p".to_owned();
+        let state = |state| sys::Event::State { peer: peer(), call_id: 3, state };
+        assert_eq!(
+            translate(state(sys::CallState::Incoming(sys::Media::Video))),
+            Some(Event::Start { peer: peer(), call_id: 3, outgoing: false, video: true })
+        );
+        assert_eq!(translate(state(sys::CallState::Ringing)), Some(Event::State { call_id: 3, state: State::Ringing }));
+        assert_eq!(
+            translate(state(sys::CallState::Rejected(sys::RejectReason::WhileActive))),
+            Some(Event::Ended { call_id: 3, reason: EndReason::OfferWhileActive })
+        );
+        assert_eq!(translate(state(sys::CallState::Concluded)), None);
+        let route = sys::Event::NetworkRoute { peer: peer(), adapter: sys::Adapter::Wifi, local_relayed: false, remote_relayed: true };
+        assert_eq!(translate(route), Some(Event::Relayed { relayed: true }));
+        for h in [
+            HangupKind::Normal,
+            HangupKind::AcceptedOnAnotherDevice(2),
+            HangupKind::DeclinedOnAnotherDevice(3),
+            HangupKind::BusyOnAnotherDevice(4),
+            HangupKind::NeedPermission(None),
+            HangupKind::NeedPermission(Some(5)),
+        ] {
+            let (kind, device_id) = hangup_to_sys(h);
+            assert_eq!(signal_from_sys(sys::Signal::Hangup { kind, device_id }), Signal::Hangup(h));
+        }
+    }
+
+    #[test]
+    fn without_the_library_calls_are_unavailable() {
+        if sys::available().is_ok() {
+            return;
+        }
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let err = create(tx, Uuid::new_v4()).err().expect("no engine without the library").to_string();
+        assert!(err.starts_with("calls_unavailable"), "{err}");
+    }
+}

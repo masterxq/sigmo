@@ -10,7 +10,11 @@ if(NOT _sigmo_prepare EQUAL 0)
     message(FATAL_ERROR "core/patches/prepare.sh failed")
 endif()
 
-corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml CRATES sigmo-ffi LOCKED)
+# 1:1 calls (option SIGMO_CALLS): the core loads libsigmo_calls.so at run time; without it calls are unavailable.
+if(SIGMO_CALLS)
+    set(_sigmo_ffi_features FEATURES calls)
+endif()
+corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml CRATES sigmo-ffi LOCKED ${_sigmo_ffi_features})
 
 # libsignal's build scripts need protoc; keep the configure-time value for builds started from an IDE.
 if(DEFINED ENV{PROTOC})

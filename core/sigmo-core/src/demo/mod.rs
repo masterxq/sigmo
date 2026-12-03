@@ -8,6 +8,7 @@
 //! The data directory of a demo core has to be empty or one of an earlier demo core (marker file), so a demo
 //! never opens the data of a real account.
 
+mod calls;
 mod fixtures;
 mod storage_service;
 pub mod media;
@@ -32,8 +33,8 @@ use presage::libsignal_service::groups_v2::{
 use presage::libsignal_service::prelude::ProtobufMessage;
 use presage::libsignal_service::profile_name::ProfileName;
 use presage::libsignal_service::proto::{
-    self, attachment_pointer, call_message, group_change::Actions, receipt_message, sync_message, typing_message,
-    AttachmentPointer, CallMessage, DataMessage, ReceiptMessage, SyncMessage, TypingMessage,
+    self, attachment_pointer, group_change::Actions, receipt_message, sync_message, typing_message,
+    AttachmentPointer, DataMessage, ReceiptMessage, SyncMessage, TypingMessage,
 };
 use presage::libsignal_service::protocol::{Aci, DeviceId, Pni, ServiceId};
 use presage::libsignal_service::push_service::{ProofRequired, ServiceError};
@@ -145,6 +146,8 @@ pub struct Server {
     /// Scripted answers to the next credential checks (`demo {action:"auth_answers"}`): HTTP status codes, or
     /// `"network"` for a check that does not reach the service.
     auth_answers: RefCell<VecDeque<Value>>,
+    /// The other end of calls with demo people.
+    calls: calls::Peer,
 }
 
 const OWN_NUMBER: &str = "+4915100000000";
@@ -202,6 +205,7 @@ impl Server {
             own_syncs: RefCell::new(Vec::new()),
             removed: Cell::new(false),
             auth_answers: RefCell::new(VecDeque::new()),
+            calls: Default::default(),
         }
     }
 
@@ -374,6 +378,10 @@ impl Server {
             ServiceId::Pni(p) => self.people.iter().find(|x| x.pni == p),
         };
         let person = person.filter(|p| p.reachable).ok_or(ServiceError::UnregisteredRecipient)?;
+        if let ContentBody::CallMessage(cm) = body {
+            self.calls.receive(self, person.aci, cm);
+            return Ok(());
+        }
         // Who was written to on the PNI proves in the answers that it belongs to the ACI.
         let via_pni = matches!(to, ServiceId::Pni(_)).then_some(person.pni);
         self.answer(person.aci, &body, ts, via_pni);
@@ -900,18 +908,6 @@ impl Server {
         self.push(Received::Content(Box::new(self.content(from, 1, ts, tm.into()))));
         Ok(())
     }
-
-    pub fn call(&self, thread: &str, video: bool) -> Result<()> {
-        let (from, _) = self.sender_of(thread)?;
-        let kind = if video { call_message::offer::Type::OfferVideoCall } else { call_message::offer::Type::OfferAudioCall };
-        let cm = CallMessage {
-            offer: Some(call_message::Offer { id: Some(1), r#type: Some(kind.into()), opaque: None }),
-            ..Default::default()
-        };
-        let ts = now_ms() as u64;
-        self.push(Received::Content(Box::new(self.content(from, 1, ts, cm.into()))));
-        Ok(())
-    }
 }
 
 fn profile(given: &str, family: &str, about: &str, avatar: Option<String>) -> Profile {
@@ -1057,7 +1053,11 @@ pub async fn command(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     match cmd["action"].as_str().unwrap_or_default() {
         "receive" => server.incoming_text(thread, cmd["body"].as_str().unwrap_or("Hallo! 👋"), cmd["from"].as_str())?,
         "typing" => server.typing(thread, cmd["started"].as_bool().unwrap_or(true))?,
-        "call" => server.call(thread, cmd["video"].as_bool().unwrap_or(false))?,
+        "call" => match server.sender_of(thread)? {
+            (person, None) => server.calls.call(&server, person, cmd["video"].as_bool().unwrap_or(false))?,
+            (_, Some(_)) => bail!("not_supported"),
+        },
+        "call_end" => server.calls.end()?,
         "send_captcha" => *server.challenge.borrow_mut() = Some(format!("demo-{}", Uuid::new_v4())),
         "ask_to_join" => server.ask_to_join(thread, cmd["who"].as_str().unwrap_or("paula"))?,
         "answer_join" => {

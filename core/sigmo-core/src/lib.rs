@@ -6,6 +6,7 @@
 pub mod account;
 pub mod attachments;
 pub mod audio;
+pub mod calls;
 pub mod chat_state;
 pub mod core;
 pub mod deletes;

@@ -33,16 +33,16 @@ impl EventSink for Collect {
     }
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     _dir: tempfile::TempDir,
-    core: Rc<Core>,
-    events: Arc<Mutex<Vec<Value>>>,
-    me: Uuid,
-    bob: Uuid,
+    pub(crate) core: Rc<Core>,
+    pub(crate) events: Arc<Mutex<Vec<Value>>>,
+    pub(crate) me: Uuid,
+    pub(crate) bob: Uuid,
 }
 
 impl Fixture {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let config = Config { data_dir: dir.path().to_owned(), db_key: String::new(), servers: SignalServers::Staging, demo: None };
         let timeline = Timeline::open(&dir.path().join("sigmo.db"), "").unwrap();
@@ -68,7 +68,7 @@ impl Fixture {
         Self { _dir: dir, core, events, me, bob: Uuid::new_v4() }
     }
 
-    fn content(&self, sender: Uuid, ts: u64, body: ContentBody) -> Content {
+    pub(crate) fn content(&self, sender: Uuid, ts: u64, body: ContentBody) -> Content {
         Content {
             metadata: Metadata {
                 sender: ServiceId::Aci(Aci::from(sender)),
@@ -86,7 +86,7 @@ impl Fixture {
         }
     }
 
-    fn text(&self, ts: u64, body: &str) -> Content {
+    pub(crate) fn text(&self, ts: u64, body: &str) -> Content {
         self.content(
             self.bob,
             ts,
@@ -94,24 +94,24 @@ impl Fixture {
         )
     }
 
-    fn bob_thread(&self) -> String {
+    pub(crate) fn bob_thread(&self) -> String {
         format!("c:{}", self.bob)
     }
 
-    fn take_events(&self) -> Vec<Value> {
+    pub(crate) fn take_events(&self) -> Vec<Value> {
         std::mem::take(&mut *self.events.lock().unwrap())
     }
 
-    fn names(events: &[Value]) -> Vec<String> {
+    pub(crate) fn names(events: &[Value]) -> Vec<String> {
         events.iter().map(|e| e["ev"].as_str().unwrap_or_default().to_owned()).collect()
     }
 
-    fn query(&self, q: Value) -> Value {
+    pub(crate) fn query(&self, q: Value) -> Value {
         self.core.db.borrow().query(&q).unwrap()
     }
 }
 
-fn run<F: std::future::Future<Output = ()>>(f: F) {
+pub(crate) fn run<F: std::future::Future<Output = ()>>(f: F) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     tokio::task::LocalSet::new().block_on(&rt, f);
 }
