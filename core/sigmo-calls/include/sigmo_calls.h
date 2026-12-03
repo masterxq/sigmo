@@ -34,7 +34,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; sigmo_calls_api_version() of the loaded library must return the same number. */
-#define SIGMO_CALLS_API_VERSION 1
+#define SIGMO_CALLS_API_VERSION 2
 
 /* Results of the functions returning int32_t. */
 #define SIGMO_CALLS_OK 0
@@ -115,6 +115,10 @@ extern "C" {
 #define SIGMO_CALLS_AUDIO_DEVICES 0 /* PulseAudio API (PipeWire), default devices, streams with media.role "phone" */
 #define SIGMO_CALLS_AUDIO_TONE 1    /* no audio device: the microphone is a sine tone, received audio is discarded */
 
+/* Camera of an engine: what it sends while its video is enabled. */
+#define SIGMO_CALLS_CAMERA_FRAMES 0  /* frames of sigmo_calls_video_send_frame() (main engine), else nothing */
+#define SIGMO_CALLS_CAMERA_PATTERN 1 /* a moving test picture made by the library (tests, demo counterpart) */
+
 /* Video frame formats. Planes are packed without padding: I420 is Y (w*h), U and V ((w+1)/2 * (h+1)/2 each);
  * NV12 is Y (w*h) followed by interleaved UV ((w+1)/2 * (h+1)/2 pairs). */
 #define SIGMO_CALLS_VIDEO_I420 0
@@ -173,6 +177,7 @@ typedef struct SigmoCallsCallbacks {
 typedef struct SigmoCallsEngineConfig {
     int32_t audio;            /* SIGMO_CALLS_AUDIO_* */
     uint32_t tone_hz;         /* SIGMO_CALLS_AUDIO_TONE: frequency of the microphone tone, 0 = silence */
+    int32_t camera;           /* SIGMO_CALLS_CAMERA_* */
     bool main;                /* the process's main engine (video functions below); at most one at a time */
     const char *field_trials; /* WebRTC field trials, NULL or "" for none */
 } SigmoCallsEngineConfig;

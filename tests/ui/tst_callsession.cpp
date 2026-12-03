@@ -4,6 +4,7 @@
 #include "CallLogModel.h"
 #include "CallSession.h"
 #include "CallVideo.h"
+#include "CameraCapture.h"
 #include "Fakes.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
@@ -66,6 +67,8 @@ private Q_SLOTS:
         api = SigmoModels::initialize(core, contacts);
         QCOMPARE(api->call()->state(), QString());
         QVERIFY(!api->call()->active());
+        QVERIFY(!api->call()->available());
+        core->queryReplies.insert(u"calls_available"_s, true);
 
         // After a rebuild of the UI the running call comes from the core.
         core->queryReply = callState(u"ringing"_s, u"outgoing"_s);
@@ -148,19 +151,25 @@ private Q_SLOTS:
         QCOMPARE(lastCommand().value(u"cmd").toString(), u"call_log_clear"_s);
     }
 
-    // A build without calls answers calls_unavailable: the buttons go away, the user learns why.
+    // The core says whether calls work (query calls_available); without them the buttons go away. A command that
+    // still fails so tells the user why.
     void unavailable()
     {
         CallSession *call = api->call();
         QSignalSpy failed(api, &SigmoApi::commandFailed);
         QSignalSpy available(call, &CallSession::availableChanged);
         QVERIFY(call->available());
-        call->start(u"c:peer"_s, false);
-        answer(false, u"calls_unavailable"_s);
+        core->queryReplies.insert(u"calls_available"_s, false);
+        call->refresh();
         QVERIFY(!call->available());
         QCOMPARE(available.size(), 1);
+        call->start(u"c:peer"_s, false);
+        answer(false, u"calls_unavailable"_s);
         QCOMPARE(failed.size(), 1);
         QVERIFY(failed[0][3].toString().contains(u"cannot make calls"_s));
+        core->queryReplies.insert(u"calls_available"_s, true);
+        call->refresh();
+        QVERIFY(call->available());
     }
 
     // The log follows new, changed and removed call messages; other messages stay out.
@@ -219,6 +228,21 @@ private Q_SLOTS:
         shown.unmap();
         video.clearRemote();
         QVERIFY(!sink.videoFrame().isValid());
+    }
+
+    // Sent frames are turned upright from the camera's mounting (libcamera, anticlockwise) and how the device is held
+    // (clockwise); a front camera turns the other way. As Android's sensor orientation and device orientation.
+    void frameRotation()
+    {
+        QCOMPARE(CameraCapture::frameRotation(0, false, 0), 0);
+        QCOMPARE(CameraCapture::frameRotation(0, true, 90), 270);
+        QCOMPARE(CameraCapture::frameRotation(0, false, 90), 90);
+        // A phone camera mounted at 270 (Android sensor orientation 90), held upright and turned left side up.
+        QCOMPARE(CameraCapture::frameRotation(270, false, 0), 90);
+        QCOMPARE(CameraCapture::frameRotation(270, false, 90), 180);
+        QCOMPARE(CameraCapture::frameRotation(90, true, 0), 270);
+        QCOMPARE(CameraCapture::frameRotation(90, true, 90), 180);
+        QCOMPARE(CameraCapture::frameRotation(90, true, 270), 0);
     }
 
     // The generated cameras (SIGMO_CAMERA_SOURCE=test) run through the same conversion as a real one.

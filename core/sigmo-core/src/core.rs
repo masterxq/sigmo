@@ -125,7 +125,8 @@ impl CoreHandle {
         id
     }
 
-    /// Answers a read-only query from the timeline database (`storage`, `paths`: from the data directory).
+    /// Answers a read-only query from the timeline database (`storage`, `paths`: from the data directory; calls:
+    /// from the call state and the calling library).
     pub fn query(&self, json: &str) -> String {
         let q: Value = match serde_json::from_str(json) {
             Ok(q) => q,
@@ -139,6 +140,9 @@ impl CoreHandle {
         }
         if q["q"] == "call_active" {
             return self.call.get().to_string();
+        }
+        if q["q"] == "calls_available" {
+            return crate::calls::engine::library_available().to_string();
         }
         let reader = match self.reader.lock() {
             Ok(r) => r,

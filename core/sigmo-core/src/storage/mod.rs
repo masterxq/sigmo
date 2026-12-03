@@ -738,6 +738,23 @@ pub(crate) fn mentions_notify_when_muted(db: &Timeline, thread: &str) -> bool {
     record.is_none_or(|r| records::mentions_notify_when_muted(&r))
 }
 
+/// Whether a call rings in the muted chat `thread` (Signal: `notifyForCallsIfMuted` of the chat's record, unset
+/// there the account's setting, unset there no).
+pub(crate) fn calls_ring_when_muted(db: &Timeline, thread: &str) -> bool {
+    let record = |thread: &str, kind: i32| -> Option<Vec<u8>> {
+        db.conn()
+            .query_row("SELECT record FROM storage_records WHERE thread = ?1 AND kind = ?2", params![thread, kind], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    };
+    let kind = if thread.starts_with("g:") { records::GROUP_V2 } else { records::CONTACT };
+    record(thread, kind)
+        .and_then(|r| records::notify_for_calls_if_muted(kind, &r))
+        .or_else(|| record(crate::ids::SELF_THREAD, records::ACCOUNT).and_then(|r| records::notify_for_calls_if_muted(records::ACCOUNT, &r)))
+        .unwrap_or(false)
+}
+
 /// The chat state of `thread` as stored here (a chat without thread row is neither muted nor archived).
 pub(crate) fn local_state(db: &Timeline, thread: &str) -> Result<ChatState> {
     let row: Option<(i64, bool, bool)> = db

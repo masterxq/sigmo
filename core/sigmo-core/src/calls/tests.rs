@@ -208,7 +208,7 @@ fn incoming_call_rings_is_accepted_and_ends_with_one_history_entry() {
         // RingRTC starts the call; the interface learns about it only once it rings.
         c.event(Event::Start { peer: bob.clone(), call_id: 77, outgoing: false, video: true });
         c.settle().await;
-        assert_eq!(c.engine.take(), vec!["proceed 77 servers=0 low_data=false".to_owned()]);
+        assert_eq!(c.engine.take(), vec!["mic true".to_owned(), "video false".to_owned(), "proceed 77 servers=0 low_data=false".to_owned()]);
         assert!(c.states().is_empty());
         assert_eq!(c.active(), Value::Null);
         c.event(Event::State { call_id: 77, state: State::Ringing });
@@ -312,7 +312,7 @@ fn outgoing_call_is_answered_or_not() {
         assert_eq!(super::start(&c.f.core, &json!({"thread": "n:self"})).unwrap_err().to_string(), "not_supported");
         let r = super::start(&c.f.core, &json!({"thread": thread, "video": false})).unwrap();
         let call_id: u64 = r["call_id"].as_str().unwrap().parse().unwrap();
-        assert_eq!(c.engine.take(), vec![format!("start {bob} video=false device=1 -> {call_id}")]);
+        assert_eq!(c.engine.take(), vec!["mic true".to_owned(), "video false".to_owned(), format!("start {bob} video=false device=1 -> {call_id}")]);
         let s = c.states().remove(0);
         assert_eq!((s["state"].as_str(), s["direction"].as_str()), (Some("outgoing"), Some("outgoing")));
         assert_eq!(c.active()["call_id"], call_id.to_string());
@@ -532,5 +532,58 @@ fn hangups_and_answers_reach_the_engine_and_foreign_devices_are_ignored() {
             assert!(super::hangup(&c.f.core, &cmd).unwrap_err().to_string().starts_with("not_found"));
             assert!(super::set(&c.f.core, &cmd).unwrap_err().to_string().starts_with("not_found"));
         }
+    });
+}
+
+#[test]
+fn muted_chats_ring_only_when_calls_may_break_through() {
+    run(async {
+        let c = Calls::new().await;
+        c.bob_is_known();
+        let thread = c.f.bob_thread();
+        let now = crate::timeline::now_ms() as u64;
+        c.receive(c.f.bob, now, offer(11, false)).await;
+        assert_eq!(c.engine.take().len(), 1, "an unmuted chat rings");
+        c.f.core.db.borrow().ensure_thread_of(&thread).unwrap();
+        c.f.core.db.borrow().set_thread_field(&thread, crate::timeline::ThreadField::Muted, (-1i64).into()).unwrap();
+        assert!(c.f.core.db.borrow().thread_muted(&thread, 0).unwrap());
+
+        // Muted, nothing set: silent, a missed call, the caller is not told.
+        c.receive(c.f.bob, now + 10, offer(12, false)).await;
+        assert!(c.engine.take().is_empty(), "a muted chat does not ring");
+        assert!(c.sent().is_empty());
+        // (The first call never got to ringing here, so only this one is in the history.)
+        let calls = c.call_messages();
+        assert_eq!(calls.len(), 1);
+        assert_eq!((calls[0]["call"]["call_id"].as_str(), calls[0]["call"]["outcome"].as_str()), (Some("12"), Some("missed")));
+
+        // The account lets calls through muted chats (AccountRecord.notifyForCallsIfMuted = ENABLED).
+        let mut inner = crate::storage::wire::Message::default();
+        inner.set_varint(56, 1);
+        let mut account = crate::storage::wire::Message::default();
+        account.set_bytes(4, &inner.encode());
+        let put = |raw: &str, kind: i32, thread: &str, record: Vec<u8>| {
+            c.f.core
+                .db
+                .borrow()
+                .conn()
+                .execute(
+                    "INSERT OR REPLACE INTO storage_records (raw_id, kind, thread, record, muted_until, archived, blocked) VALUES (?1, ?2, ?3, ?4, 0, 0, 0)",
+                    rusqlite::params![raw, kind, thread, record],
+                )
+                .unwrap();
+        };
+        put("account", crate::storage::records::ACCOUNT, crate::ids::SELF_THREAD, account.encode());
+        c.receive(c.f.bob, now + 20, offer(13, false)).await;
+        assert_eq!(c.engine.take().len(), 1, "the account setting lets it ring");
+
+        // The chat says no (ContactRecord.notifyForCallsIfMuted = DISABLED), which wins over the account.
+        let mut inner = crate::storage::wire::Message::default();
+        inner.set_varint(28, 2);
+        let mut contact = crate::storage::wire::Message::default();
+        contact.set_bytes(1, &inner.encode());
+        put("bob", crate::storage::records::CONTACT, &thread, contact.encode());
+        c.receive(c.f.bob, now + 30, offer(14, false)).await;
+        assert!(c.engine.take().is_empty(), "the chat's setting wins");
     });
 }

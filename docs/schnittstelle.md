@@ -464,6 +464,9 @@ Regeln:
 - Ein Anruf eines blockierten Kontakts oder in einem Chat mit offener Nachrichtenanfrage klingelt nicht; er erscheint
   als verpasst (`need_permission` an die Gegenseite, wie Android). Ein weiterer Anruf während eines laufenden bekommt
   `busy` und erscheint als verpasst.
+- In einem stummgeschalteten Chat klingelt ein Anruf nur, wenn Anrufe die Stummschaltung durchbrechen dürfen (wie
+  Signal: `notifyForCallsIfMuted` des Chat-Eintrags im Storage Service, sonst der des Kontoeintrags, sonst nein).
+  Sonst wird er nicht angekündigt, erscheint als verpasst, und die Gegenseite erfährt nichts.
 - Ist Sigmo ein Zweitgerät, klingelt es zusammen mit den anderen Geräten. Wird anderswo angenommen oder abgelehnt,
   endet es hier mit `accepted_elsewhere` bzw. `declined_elsewhere`.
 - Jeder Anruf hinterlässt genau eine Nachricht der Art `call` im Chat (`message.call`), die auch die Anrufliste
@@ -474,10 +477,13 @@ Regeln:
   `phone` (PulseAudio-Name, PipeWire führt die Rolle als `Communication`); Hörmuschel/Lautsprecher, Annäherungssensor und Klingeln über dem Sperrbildschirm regelt die
   Plattform. Videobilder laufen nicht über diese Schnittstelle, sondern direkt zwischen der C++-Seite und
   `libsigmo_calls.so` (`core/sigmo-calls/include/sigmo_calls.h`).
-- Ohne Anrufunterstützung im Bau liefern alle `call_*`-Befehle `calls_unavailable`.
+- Ohne Anrufunterstützung im Bau oder ohne ladbare Bibliothek liefern alle `call_*`-Befehle `calls_unavailable`; die
+  Abfrage `calls_available` sagt es vorab.
 - Tests ohne Audiogeräte: Umgebung `SIGMO_CALLS_AUDIO=tone` ersetzt Mikrofon und Lautsprecher durch einen Ton bzw.
-  verwirft den empfangenen Ton.
-- Demo-Modus: Die Demo-Gegenstelle ist eine zweite RingRTC-Instanz im selben Prozess, ihr Mikrofon ist ein Sinuston.
+  verwirft den empfangenen Ton; im Demo-Modus ist das die Vorgabe, `SIGMO_CALLS_AUDIO=devices` nimmt dort die
+  Audiogeräte.
+- Demo-Modus: Die Demo-Gegenstelle ist eine zweite RingRTC-Instanz im selben Prozess, ihr Mikrofon ist ein Sinuston,
+  ihre Kamera in Videoanrufen ein bewegtes Testbild (`remote_video`).
   Ausgehende Anrufe an Demo-Personen klingeln 2 s und werden angenommen; `demo {action:"call"}` lässt eine
   Demo-Person anrufen, `demo {action:"call_end"}` legt dort auf.
 

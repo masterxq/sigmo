@@ -408,7 +408,8 @@ void Notifier::stopRinging()
 
 void Notifier::showMissedCall(const QString &thread, bool video)
 {
-    if (thread.isEmpty())
+    // Like a message (Signal): not while message notifications are off or the chat is on screen.
+    if (!m_enabled || thread.isEmpty() || thread == m_activeThread)
         return;
     if (auto old = m_missed.take(thread))
         closeReliably(old);

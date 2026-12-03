@@ -2,7 +2,7 @@
 // Calls on the real QML with the demo counterpart (a second call engine in the core whose microphone is a tone): it
 // rings, the call page takes it by touch, back leaves the call running behind a bar, the bar leads back, mute and
 // hang up; the other side hanging up and a missed call; calling from the chat header; a video call with generated
-// camera pictures (SIGMO_CAMERA_SOURCE=test). Skipped in builds without calls.
+// camera pictures (SIGMO_CAMERA_SOURCE=test) and the counterpart's test picture. Skipped in builds without calls.
 #include "CallLogModel.h"
 #include "CallSession.h"
 #include "SigmoApi.h"
@@ -211,7 +211,8 @@ private Q_SLOTS:
         waitEndedAndClosed();
     }
 
-    // A video call with the generated cameras: the own picture shows, the camera switches and turns off.
+    // A video call with the generated cameras: the other side's test picture fills the page, the own picture shows,
+    // the camera switches and turns off.
     void videoCall()
     {
         QCOMPARE(qEnvironmentVariable("SIGMO_CAMERA_SOURCE"), u"test"_s);
@@ -225,6 +226,11 @@ private Q_SLOTS:
         QVERIFY(call->keepScreenOn());
         QVERIFY(call->localVideoSink());
         QTRY_VERIFY_WITH_TIMEOUT(call->localVideoSink()->videoFrame().isValid(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(call->remoteVideo(), 5000);
+        QVERIFY(call->remoteVideoSink());
+        QTRY_VERIFY_WITH_TIMEOUT(call->remoteVideoSink()->videoFrame().isValid(), 5000);
+        QCOMPARE(call->remoteVideoSink()->videoFrame().size(), QSize(640, 360));
+        QVERIFY(callItem(u"remoteVideo"_s)->isVisible());
         QVERIFY(call->frontCamera());
         tap(callItem(u"switchCameraButton"_s));
         QTRY_VERIFY(!call->frontCamera());

@@ -109,9 +109,10 @@ impl Active {
     }
 }
 
-/// Whether this build can make calls (the engine may still fail to start).
+/// Whether calls can be made: the query `calls_available` (this build has calls and the library loads), or an
+/// engine is there already.
 fn available(core: &Core) -> bool {
-    cfg!(feature = "calls") || core.calls.engine.borrow().is_some()
+    core.calls.engine.borrow().is_some() || engine::library_available()
 }
 
 fn require_available(core: &Core) -> Result<()> {
@@ -128,7 +129,7 @@ fn engine(core: &Rc<Core>) -> Result<Rc<dyn Engine>> {
     }
     let me = Uuid::parse_str(core.db.borrow().self_aci()).map_err(|_| anyhow!("not_registered"))?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let e: Rc<dyn Engine> = engine::create(tx, me)?.into();
+    let e: Rc<dyn Engine> = engine::create(tx, me, core.demo.is_some())?.into();
     info!("call engine started");
     install(core, e.clone(), rx);
     Ok(e)
@@ -193,6 +194,7 @@ pub fn start(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     }
     let video = cmd["video"].as_bool().unwrap_or(false);
     let e = engine(core)?;
+    reset_media(&*e, video)?;
     let call_id = e.start(&peer, video, own_device(core)?)?;
     let call = history::Call { call_id, peer: peer.clone(), incoming: false, video, ts: now_ms() };
     info!(call_id, thread = %thread, video, "outgoing call");
@@ -213,6 +215,12 @@ pub fn start(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     emit(core);
     history::local_event(core, &call, HistoryEvent::Started, Detail::None, None);
     Ok(json!({"call_id": call_id.to_string()}))
+}
+
+/// Each call begins with the microphone on and the camera as asked; the engine keeps both from the call before.
+fn reset_media(e: &dyn Engine, video: bool) -> Result<()> {
+    e.set_mic(true)?;
+    e.set_video(video)
 }
 
 /// The active call `call_id` if it is incoming and still rings here.
@@ -452,6 +460,18 @@ async fn offer(core: &Rc<Core>, call: history::Call, opaque: Vec<u8>, sender_dev
         history::local_event(core, &call, HistoryEvent::Missed, Detail::None, None);
         return;
     }
+    // Like Signal: a muted chat rings only where its setting (or the account's) lets calls through; the caller is
+    // not told, another device of ours may still take it.
+    let thread = call.thread();
+    let silenced = {
+        let db = core.db.borrow();
+        db.thread_muted(&thread, now_ms()).unwrap_or(false) && !crate::storage::calls_ring_when_muted(&db, &thread)
+    };
+    if silenced {
+        info!(call_id, "incoming call in a muted chat does not ring");
+        history::local_event(core, &call, HistoryEvent::Missed, Detail::None, None);
+        return;
+    }
     let e = match engine(core) {
         Ok(e) => e,
         Err(err) => {
@@ -601,6 +621,12 @@ fn started(core: &Rc<Core>, peer: String, call_id: u64, outgoing: bool, video: b
             accepted: false,
             declined: false,
         });
+        drop(active);
+        if let Some(e) = core.calls.engine.borrow().clone() {
+            if let Err(err) = reset_media(&*e, false) {
+                debug!(call_id, error = %err, "microphone and camera not reset");
+            }
+        }
     } else if with_active(core, call_id, |_| ()).is_none() {
         warn!(call_id, "outgoing call started that the core does not know");
         return;

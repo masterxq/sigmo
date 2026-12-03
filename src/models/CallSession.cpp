@@ -26,13 +26,6 @@ CallSession::CallSession(SigmoApi *api)
     if (CoreBackend *core = m_api->core())
         connect(core, &CoreBackend::event, this, &CallSession::onCoreEvent);
     connect(m_api, &SigmoApi::contactsChanged, this, &CallSession::updatePeer);
-    connect(m_api, &SigmoApi::commandFinished, this, [this](qint64 id, bool ok, const QString &error) {
-        if (!m_commands.remove(id) || ok || error != "calls_unavailable"_L1 || !m_available)
-            return;
-        qCInfo(lcCall) << "calls are not available in this build";
-        m_available = false;
-        Q_EMIT availableChanged();
-    });
 }
 
 bool CallSession::active() const
@@ -91,6 +84,12 @@ void CallSession::refresh()
     CoreBackend *core = m_api->core();
     if (!core)
         return;
+    const bool available = core->query({{u"q"_s, u"calls_available"_s}}).toBool();
+    if (available != m_available) {
+        m_available = available;
+        qCInfo(lcCall) << "calls available:" << available;
+        Q_EMIT availableChanged();
+    }
     const QJsonValue v = core->query({{u"q"_s, u"call_active"_s}});
     if (v.isObject()) {
         apply(v.toObject());
@@ -141,14 +140,6 @@ void CallSession::updatePeer()
     Q_EMIT peerChanged();
 }
 
-qint64 CallSession::run(const QString &cmd, const QJsonObject &fields)
-{
-    const qint64 id = m_api->command(cmd, fields);
-    if (id > 0)
-        m_commands.insert(id);
-    return id;
-}
-
 qint64 CallSession::start(const QString &thread, bool video)
 {
     if (thread.isEmpty())
@@ -159,14 +150,14 @@ qint64 CallSession::start(const QString &thread, bool video)
         return -1;
     }
     // The call page opens with the state "outgoing".
-    return run(u"call_start"_s, {{u"thread"_s, thread}, {u"video"_s, video}});
+    return m_api->command(u"call_start"_s, {{u"thread"_s, thread}, {u"video"_s, video}});
 }
 
 qint64 CallSession::accept(bool video)
 {
     if (state() != "incoming"_L1)
         return -1;
-    const qint64 id = run(u"call_accept"_s, {{u"call_id"_s, callId()}, {u"video"_s, video && cameraAvailable()}});
+    const qint64 id = m_api->command(u"call_accept"_s, {{u"call_id"_s, callId()}, {u"video"_s, video && cameraAvailable()}});
     Q_EMIT showRequested();
     return id;
 }
@@ -175,40 +166,40 @@ qint64 CallSession::decline()
 {
     if (state() != "incoming"_L1)
         return -1;
-    return run(u"call_decline"_s, {{u"call_id"_s, callId()}});
+    return m_api->command(u"call_decline"_s, {{u"call_id"_s, callId()}});
 }
 
 qint64 CallSession::hangup()
 {
     if (!active())
         return -1;
-    return run(u"call_hangup"_s, {{u"call_id"_s, callId()}});
+    return m_api->command(u"call_hangup"_s, {{u"call_id"_s, callId()}});
 }
 
 qint64 CallSession::setMic(bool on)
 {
     if (!active())
         return -1;
-    return run(u"call_set"_s, {{u"call_id"_s, callId()}, {u"mic"_s, on}});
+    return m_api->command(u"call_set"_s, {{u"call_id"_s, callId()}, {u"mic"_s, on}});
 }
 
 qint64 CallSession::setLocalVideo(bool on)
 {
     if (!active() || (on && !cameraAvailable()))
         return -1;
-    return run(u"call_set"_s, {{u"call_id"_s, callId()}, {u"video"_s, on}});
+    return m_api->command(u"call_set"_s, {{u"call_id"_s, callId()}, {u"video"_s, on}});
 }
 
 qint64 CallSession::deleteLogEntries(const QStringList &callIds)
 {
     if (callIds.isEmpty())
         return -1;
-    return run(u"call_log_delete"_s, {{u"call_ids"_s, QJsonArray::fromStringList(callIds)}});
+    return m_api->command(u"call_log_delete"_s, {{u"call_ids"_s, QJsonArray::fromStringList(callIds)}});
 }
 
 qint64 CallSession::clearLog()
 {
-    return run(u"call_log_clear"_s, {});
+    return m_api->command(u"call_log_clear"_s, {});
 }
 
 QString CallSession::stateText() const

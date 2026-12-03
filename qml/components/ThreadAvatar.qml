@@ -64,7 +64,7 @@ Item {
     Image {
         id: image
         anchors.fill: parent
-        visible: false
+        visible: status === Image.Ready
         readonly property bool provided: root.path.startsWith("image:")
         // No pictures with SIGMO_PERF_OFF=avatars (diagnostics).
         source: !root.path || Sigmo.perfOff("avatars") ? "" : provided ? root.path : Sigmo.fileUrl(root.path)
@@ -74,11 +74,12 @@ Item {
         // Phone book photos come from the GUI thread.
         asynchronous: !provided
         cache: true
-    }
-    Kirigami.ShadowedTexture {
-        anchors.fill: parent
-        visible: image.status === Image.Ready
-        source: image
-        radius: width / 2
+        // Round through a layer, as Kirigami.Avatar does: the layer holds the cropped picture, while a ShadowedTexture
+        // fed with the Image would stretch its whole texture. The software renderer has no layers and shows it square.
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
+        layer.effect: Kirigami.ShadowedTexture {
+            radius: width / 2
+            color: "transparent"
+        }
     }
 }

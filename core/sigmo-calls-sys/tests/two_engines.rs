@@ -26,7 +26,8 @@ fn audio_call_between_two_engines() {
     let (tx, rx) = mpsc::channel::<(&'static str, Event)>();
     let engine = |name: &'static str, hz| {
         let tx = tx.clone();
-        let config = EngineConfig { audio: Audio::Tone { hz }, main: false, field_trials: String::new() };
+        let config =
+            EngineConfig { audio: Audio::Tone { hz }, camera: Camera::Frames, main: false, field_trials: String::new() };
         Engine::new(&config, move |event| {
             let _ = tx.send((name, event));
         })

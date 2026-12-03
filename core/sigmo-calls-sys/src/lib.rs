@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 /// Version of the C interface this crate is written against (`SIGMO_CALLS_API_VERSION`).
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;
 
 /// RingRTC's 64-bit call id (CallMessage `id`).
 pub type CallId = u64;
@@ -226,9 +226,20 @@ pub enum Audio {
     Tone { hz: u32 },
 }
 
+/// What an engine sends while its video is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Camera {
+    /// Frames of the C++ side (`sigmo_calls_video_send_frame`, main engine only); other engines send nothing.
+    #[default]
+    Frames,
+    /// A moving test picture made by the library (tests, demo counterpart).
+    Pattern,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineConfig {
     pub audio: Audio,
+    pub camera: Camera,
     /// The process's main engine, which the video functions of the C++ side use.
     pub main: bool,
     /// WebRTC field trials, empty for none.
@@ -349,6 +360,7 @@ mod ffi {
     pub struct EngineConfig {
         pub audio: i32,
         pub tone_hz: u32,
+        pub camera: i32,
         pub main: bool,
         pub field_trials: *const c_char,
     }
@@ -769,6 +781,10 @@ impl Engine {
         let c_config = ffi::EngineConfig {
             audio,
             tone_hz,
+            camera: match config.camera {
+                Camera::Frames => 0,
+                Camera::Pattern => 1,
+            },
             main: config.main,
             field_trials: field_trials.as_ptr(),
         };
@@ -1014,6 +1030,7 @@ mod tests {
             let e = Engine::new(
                 &EngineConfig {
                     audio: Audio::Tone { hz: 440 },
+                    camera: Camera::Frames,
                     main: false,
                     field_trials: String::new(),
                 },

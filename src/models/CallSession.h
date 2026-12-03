@@ -4,7 +4,6 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
-#include <QSet>
 #include <QVariantMap>
 
 class CallVideo;
@@ -17,8 +16,9 @@ Q_MOC_INCLUDE(<QVideoSink>)
 //
 // State: the last call_state of the core, also after the window was rebuilt (query call_active). An ended call keeps
 // its fields with state "ended" (and active false) until the next call, so a page can still say how it ended.
-// Commands: call_* through SigmoApi (failures come as commandFailed with a readable text). A build without calls
-// answers calls_unavailable; from then on `available` is false and the UI hides its call buttons.
+// Commands: call_* through SigmoApi (failures come as commandFailed with a readable text). `available` comes from
+// the core (query calls_available): without calls in the build or without the calling library the UI hides its
+// call buttons.
 //
 // Platform duties follow two properties: keepAwake (ringing or talking: no suspend) and keepScreenOn (a video call
 // in progress); the program connects them to the inhibitors (Services).
@@ -112,7 +112,8 @@ public:
     QString stateText() const;
 
 public Q_SLOTS:
-    // Takes the running call from the core (query call_active), e.g. after the core started.
+    // Takes availability and the running call from the core (queries calls_available, call_active), e.g. after the
+    // core started.
     void refresh();
 
 Q_SIGNALS:
@@ -128,13 +129,10 @@ private:
     void onCoreEvent(const QString &type, const QJsonObject &payload);
     void apply(const QJsonObject &state);
     void updatePeer();
-    qint64 run(const QString &cmd, const QJsonObject &fields);
 
     SigmoApi *m_api;
     CallVideo *m_video;
     QJsonObject m_state;
     QVariantMap m_peer;
-    bool m_available = true;
-    // Commands sent from here, to notice calls_unavailable.
-    QSet<qint64> m_commands;
+    bool m_available = false;
 };

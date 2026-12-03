@@ -2,6 +2,7 @@
 // Runs on a private session bus (dbus-run-session) with fake PowerDevil, logind and notification services.
 #include "Fakes.h"
 #include "platform/CallInhibitor.h"
+#include "platform/DeviceOrientation.h"
 #include "platform/LauncherBadge.h"
 #include "platform/Notifier.h"
 #include "platform/SleepMonitor.h"
@@ -262,6 +263,31 @@ public Q_SLOTS:
     {
         active.remove(cookie);
     }
+};
+
+// iio-sensor-proxy on the private bus: an accelerometer that clients claim and whose orientation changes.
+class FakeSensorProxy : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "net.hadess.SensorProxy")
+    Q_PROPERTY(bool HasAccelerometer READ hasAccelerometer SCRIPTABLE true)
+    Q_PROPERTY(QString AccelerometerOrientation READ orientation SCRIPTABLE true)
+public:
+    int claims = 0;
+    QString current = u"normal"_s;
+    bool hasAccelerometer() const { return true; }
+    QString orientation() const { return current; }
+    void turn(const QString &orientation)
+    {
+        current = orientation;
+        auto msg = QDBusMessage::createSignal(u"/net/hadess/SensorProxy"_s, u"org.freedesktop.DBus.Properties"_s, u"PropertiesChanged"_s);
+        msg << u"net.hadess.SensorProxy"_s << QVariantMap{{u"AccelerometerOrientation"_s, orientation}} << QStringList();
+        fakeBus().send(msg);
+    }
+
+public Q_SLOTS:
+    Q_SCRIPTABLE void ClaimAccelerometer() { ++claims; }
+    Q_SCRIPTABLE void ReleaseAccelerometer() { --claims; }
 };
 
 class TestPlatformDBus : public QObject
@@ -714,7 +740,8 @@ private Q_SLOTS:
 
     // A call ringing here: a critical "call.incoming" notification with Accept and Decline and no timeout, also for
     // the chat on screen and with message notifications off; it goes once the call stops ringing. A call that rang
-    // unanswered leaves a missed call notification with "Call back", withdrawn with the chat.
+    // unanswered leaves a missed call notification with "Call back" (a message notification: not while those are off
+    // or the chat is on screen), withdrawn with the chat.
     void notifierCall()
     {
         FakeNotifications server;
@@ -770,13 +797,27 @@ private Q_SLOTS:
         call(u"3"_s, u"ended"_s, u"accepted_elsewhere"_s);
         QTRY_VERIFY(server.closed.contains(server.shown[2].id));
 
-        // The caller gave up: a missed call with "Call back".
+        // Missed calls are message notifications: none while those are off or the chat is on screen.
         call(u"4"_s, u"incoming"_s);
         QTRY_COMPARE(server.shown.size(), 4);
         call(u"4"_s, u"ended"_s, u"hangup_remote"_s);
+        QTRY_VERIFY(server.closed.contains(server.shown[3].id));
+        notifier.setEnabled(true);
+        call(u"5"_s, u"incoming"_s);
         QTRY_COMPARE(server.shown.size(), 5);
-        const uint missed = server.shown[4].id;
-        QCOMPARE(server.shown[4].summary, u"Missed video call"_s);
+        call(u"5"_s, u"ended"_s, u"missed"_s);
+        QTRY_VERIFY(server.closed.contains(server.shown[4].id));
+        QTest::qWait(100);
+        QCOMPARE(server.shown.size(), 5);
+
+        // The caller gave up: a missed call with "Call back".
+        notifier.setActiveThread(u"c:other"_s);
+        call(u"6"_s, u"incoming"_s);
+        QTRY_COMPARE(server.shown.size(), 6);
+        call(u"6"_s, u"ended"_s, u"hangup_remote"_s);
+        QTRY_COMPARE(server.shown.size(), 7);
+        const uint missed = server.shown[6].id;
+        QCOMPARE(server.shown[6].summary, u"Missed video call"_s);
         server.invoke(missed, server.actionId(missed, u"Call back"_s));
         QTRY_COMPARE(callBack.size(), 1);
         QCOMPARE(callBack[0][0].toString(), u"c:caller"_s);
@@ -784,12 +825,12 @@ private Q_SLOTS:
         QTRY_VERIFY(server.closed.contains(missed));
 
         // Nobody answered; reading the chat withdraws the missed call.
-        call(u"5"_s, u"incoming"_s);
-        call(u"5"_s, u"ended"_s, u"missed"_s);
-        QTRY_COMPARE(server.shown.size(), 7);
+        call(u"7"_s, u"incoming"_s);
+        call(u"7"_s, u"ended"_s, u"missed"_s);
+        QTRY_COMPARE(server.shown.size(), 9);
         notifier.clearThread(u"c:caller"_s);
-        QTRY_VERIFY(server.closed.contains(server.shown[6].id));
-        QCOMPARE(server.shown.size(), 7);
+        QTRY_VERIFY(server.closed.contains(server.shown[8].id));
+        QCOMPARE(server.shown.size(), 9);
 
         bus.unregisterService(u"org.freedesktop.Notifications"_s);
         bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
@@ -837,6 +878,40 @@ private Q_SLOTS:
 
         bus.unregisterService(u"org.freedesktop.ScreenSaver"_s);
         bus.unregisterObject(u"/ScreenSaver"_s);
+    }
+
+    // The device's orientation comes from the accelerometer, claimed only while needed; lying flat keeps the last one.
+    void deviceOrientation()
+    {
+        FakeSensorProxy proxy;
+        QDBusConnection bus = fakeBus();
+        QVERIFY(bus.registerObject(u"/net/hadess/SensorProxy"_s, &proxy,
+                                   QDBusConnection::ExportScriptableSlots | QDBusConnection::ExportScriptableProperties));
+        QVERIFY(bus.registerService(u"net.hadess.SensorProxy"_s));
+
+        DeviceOrientation orientation(QDBusConnection::sessionBus());
+        QSignalSpy changed(&orientation, &DeviceOrientation::changed);
+        QCOMPARE(orientation.degrees(), 0);
+        proxy.current = u"left-up"_s;
+        orientation.setActive(true);
+        QTRY_COMPARE(proxy.claims, 1);
+        QTRY_COMPARE(orientation.degrees(), 90);
+        proxy.turn(u"bottom-up"_s);
+        QTRY_COMPARE(orientation.degrees(), 180);
+        proxy.turn(u"undefined"_s);
+        proxy.turn(u"right-up"_s);
+        QTRY_COMPARE(orientation.degrees(), 270);
+        QCOMPARE(changed.size(), 3);
+        orientation.setActive(false);
+        QTRY_COMPARE(proxy.claims, 0);
+        proxy.turn(u"normal"_s);
+        QTest::qWait(100);
+        QCOMPARE(orientation.degrees(), 270);
+
+        bus.unregisterService(u"net.hadess.SensorProxy"_s);
+        bus.unregisterObject(u"/net/hadess/SensorProxy"_s);
+        QCOMPARE(DeviceOrientation::degreesOf(u"normal"_s), 0);
+        QCOMPARE(DeviceOrientation::degreesOf(u"undefined"_s), -1);
     }
 
     // ---- TrayIndicator ----

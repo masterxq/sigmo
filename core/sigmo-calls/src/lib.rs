@@ -2,7 +2,7 @@
 //! libsigmo_calls.so: RingRTC (CallManager with its native platform) and Signal's WebRTC behind the C interface
 //! of `include/sigmo_calls.h`, which documents the functions. The binding follows RingRTC's `electron.rs`, the one
 //! Signal Desktop uses: an engine per CallManager, events copied out of RingRTC's threads to the caller, video
-//! frames as bytes. Only `sigmo_calls_*` is exported (`sigmo_calls.map`).
+//! frames as bytes. Only the `#[no_mangle]` functions `sigmo_calls_*` are exported.
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -36,7 +36,7 @@ macro_rules! info {
     ($($arg:tt)*) => { log::info!(target: "sigmo_calls", $($arg)*) };
 }
 
-const API_VERSION: u32 = 1;
+const API_VERSION: u32 = 2;
 
 const OK: i32 = 0;
 const ERR_INVALID_ARGUMENT: i32 = 1;
@@ -50,6 +50,11 @@ const AUDIO_LEVELS_TICK_MS: u32 = 200;
 const MAX_VIDEO_WIDTH: u16 = 960;
 const MAX_VIDEO_HEIGHT: u16 = 720;
 const MAX_VIDEO_FPS: u8 = 30;
+
+// The test picture of SIGMO_CALLS_CAMERA_PATTERN: size and frame interval (15 frames per second).
+const PATTERN_WIDTH: u32 = 640;
+const PATTERN_HEIGHT: u32 = 360;
+const PATTERN_INTERVAL: Duration = Duration::from_millis(66);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -104,6 +109,7 @@ pub struct SigmoCallsCallbacks {
 pub struct SigmoCallsEngineConfig {
     audio: i32,
     tone_hz: u32,
+    camera: i32,
     main: bool,
     field_trials: *const c_char,
 }
@@ -606,6 +612,11 @@ impl SigmoCallsEngine {
             },
             _ => return Err(ERR_INVALID_ARGUMENT),
         };
+        let pattern = match config.camera {
+            0 => false,
+            1 => true,
+            _ => return Err(ERR_INVALID_ARGUMENT),
+        };
         if config.main {
             if let Ok(main) = MAIN_ENGINE.read() {
                 if main.as_ref().is_some_and(|m| m.strong_count() > 0) {
@@ -664,7 +675,57 @@ impl SigmoCallsEngine {
                 *main = Some(Arc::downgrade(&shared));
             }
         }
+        if pattern {
+            send_test_pattern(Arc::downgrade(&shared));
+        }
         Ok(SigmoCallsEngine { shared, reporter })
+    }
+}
+
+/// Sends the moving test picture of SIGMO_CALLS_CAMERA_PATTERN while the engine's video is enabled, until the
+/// engine is gone: colored bars that move to the left and a white square that moves to the right.
+fn send_test_pattern(shared: Weak<Shared>) {
+    let spawned = std::thread::Builder::new().name("sigmo-test-camera".into()).spawn(move || {
+        let (w, h) = (PATTERN_WIDTH as usize, PATTERN_HEIGHT as usize);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let mut frame = vec![0u8; w * h + 2 * cw * ch];
+        // Y, U, V of the bars (white, yellow, cyan, green, magenta, red, blue).
+        const BARS: [(u8, u8, u8); 7] =
+            [(235, 128, 128), (210, 16, 146), (170, 166, 16), (145, 54, 34), (106, 202, 222), (81, 90, 240), (41, 240, 110)];
+        let mut n = 0usize;
+        loop {
+            std::thread::sleep(PATTERN_INTERVAL);
+            let Some(shared) = shared.upgrade() else { break };
+            if !shared.video_enabled.lock().map(|v| *v).unwrap_or(false) {
+                continue;
+            }
+            let shift = n * 4;
+            let bar = |x: usize| BARS[((x + shift) * BARS.len() / w) % BARS.len()];
+            let square = 64;
+            let (sx, sy) = ((n * 6) % (w - square), (h - square) / 2);
+            let (y_plane, uv) = frame.split_at_mut(w * h);
+            let (u_plane, v_plane) = uv.split_at_mut(cw * ch);
+            for y in 0..h {
+                for x in 0..w {
+                    let inside = (sx..sx + square).contains(&x) && (sy..sy + square).contains(&y);
+                    y_plane[y * w + x] = if inside { 255 } else { bar(x).0 };
+                }
+            }
+            for y in 0..ch {
+                for x in 0..cw {
+                    let inside = (sx..sx + square).contains(&(x * 2)) && (sy..sy + square).contains(&(y * 2));
+                    let (_, u, v) = if inside { (0, 128, 128) } else { bar(x * 2) };
+                    u_plane[y * cw + x] = u;
+                    v_plane[y * cw + x] = v;
+                }
+            }
+            n += 1;
+            let video = VideoFrame::copy_from_slice(PATTERN_WIDTH, PATTERN_HEIGHT, VideoPixelFormat::I420, &frame);
+            shared.outgoing_video_source.push_frame(video);
+        }
+    });
+    if let Err(e) = spawned {
+        error!("cannot start the test picture: {e}");
     }
 }
 

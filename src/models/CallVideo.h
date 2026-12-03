@@ -59,7 +59,7 @@ private:
     };
     void post(Handoff &handoff, const QVideoFrame &frame);
     void show(Handoff &handoff);
-    void sendFrame(const uchar *i420, qsizetype length, int width, int height);
+    void sendFrame(const uchar *i420, qsizetype length, int width, int height, int rotation);
 
     Handoff m_remote;
     Handoff m_local;

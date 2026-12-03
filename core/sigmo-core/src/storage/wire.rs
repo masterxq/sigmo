@@ -105,6 +105,18 @@ impl Message {
         self.bytes_fields(number).pop()
     }
 
+    /// The value of the last varint occurrence of field `number` (protobuf: the last one counts).
+    pub fn varint_field(&self, number: u32) -> Option<u64> {
+        self.fields.iter().rev().filter(|(n, _)| *n == number).find_map(|(_, raw)| {
+            let mut pos = 0;
+            let key = read_varint(raw, &mut pos).ok()?;
+            if (key & 7) as u8 != VARINT {
+                return None;
+            }
+            read_varint(raw, &mut pos).ok()
+        })
+    }
+
     /// Keeps only the occurrences of field `number` for which `keep` is true (given the payload).
     pub fn retain_bytes(&mut self, number: u32, mut keep: impl FnMut(&[u8]) -> bool) {
         self.fields.retain(|(n, raw)| {

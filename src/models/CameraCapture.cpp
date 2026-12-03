@@ -2,6 +2,7 @@
 #include "CameraCapture.h"
 
 #include "log/LogCategories.h"
+#include "platform/DeviceOrientation.h"
 
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -56,6 +57,7 @@ QString valueText(const GstStructure *s, const char *field)
 
 CameraCapture::CameraCapture(QObject *parent)
     : QObject(parent)
+    , m_orientation(new DeviceOrientation(this))
 {
     const QByteArray source = qgetenv("SIGMO_CAMERA_SOURCE");
     if (source == "test") {
@@ -72,6 +74,14 @@ CameraCapture::~CameraCapture()
     stop();
     if (m_fd >= 0)
         ::close(m_fd);
+}
+
+int CameraCapture::frameRotation(int mountRotation, bool front, int deviceRotation)
+{
+    // libcamera counts the mounting anticlockwise; Android's sensor orientation is the clockwise correction.
+    const int sensor = (360 - mountRotation % 360) % 360;
+    // A front camera looks the other way: turning the device turns its picture the other way round.
+    return front ? (sensor - deviceRotation + 360) % 360 : (sensor + deviceRotation) % 360;
 }
 
 bool CameraCapture::front() const
@@ -132,6 +142,7 @@ void CameraCapture::stop()
     gst_element_set_state(m_pipeline, GST_STATE_NULL);
     gst_object_unref(m_pipeline);
     m_pipeline = nullptr;
+    m_orientation->setActive(false);
     qCInfo(lcCall) << "camera stopped";
     Q_EMIT changed();
 }
@@ -218,7 +229,8 @@ void CameraCapture::enumerate()
                 GstStructure *props = gst_device_get_properties(device);
                 gchar *name = gst_device_get_display_name(device);
                 devices.append({QString::fromUtf8(name), valueText(props, "object.serial"),
-                                valueText(props, "api.libcamera.location") == "front"_L1});
+                                valueText(props, "api.libcamera.location") == "front"_L1,
+                                valueText(props, "api.libcamera.rotation").toInt()});
                 g_free(name);
                 if (props)
                     gst_structure_free(props);
@@ -294,14 +306,17 @@ void CameraCapture::launch()
         },
         this, nullptr);
     gst_object_unref(bus);
+    m_mountRotation = device.rotation;
+    m_front = device.front;
     if (gst_element_set_state(pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
         gst_element_set_state(pipeline, GST_STATE_NULL);
         gst_object_unref(pipeline);
         fail(u"camera did not start"_s);
         return;
     }
+    m_orientation->setActive(true);
     m_pipeline = pipeline;
-    qCInfo(lcCall) << "camera started, front:" << device.front;
+    qCInfo(lcCall) << "camera started, front:" << device.front << "mounted at" << device.rotation;
     Q_EMIT changed();
 }
 
@@ -333,8 +348,9 @@ void CameraCapture::deliver(GstElement *sink)
         }
         gst_video_frame_unmap(&frame);
         std::lock_guard lock(m_handlerMutex);
+        const int rotation = frameRotation(m_mountRotation, m_front, m_orientation->degrees());
         if (m_handler)
-            m_handler(reinterpret_cast<const uchar *>(m_buffer.constData()), m_buffer.size(), width, height);
+            m_handler(reinterpret_cast<const uchar *>(m_buffer.constData()), m_buffer.size(), width, height, rotation);
     }
     gst_sample_unref(sample);
 }

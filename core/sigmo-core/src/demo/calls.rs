@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The other end of demo calls: a second call engine in this process whose microphone is a sine tone. It plays
+//! The other end of demo calls: a second call engine in this process whose microphone is a sine tone and whose
+//! camera (in video calls) a moving test picture. It plays
 //! every demo person; call messages to a person go to it, its signaling comes back through the demo service's
 //! receive queue as messages of that person. A call to a person rings there for two seconds and is accepted;
 //! `demo {action:"call"}` lets a person call, `demo {action:"call_end"}` hangs up there.
@@ -88,6 +89,7 @@ mod imp {
             let (events_tx, mut events) = unbounded_channel();
             let config = sigmo_calls_sys::EngineConfig {
                 audio: sigmo_calls_sys::Audio::Tone { hz: TONE_HZ },
+                camera: sigmo_calls_sys::Camera::Pattern,
                 main: false,
                 field_trials: String::new(),
             };
@@ -208,7 +210,11 @@ mod imp {
                     debug!(error = %e, "demo call partner");
                 }
             }
-            Event::Start { call_id, .. } => {
+            Event::Start { call_id, video, .. } => {
+                // The person sends the test picture in video calls.
+                if let Err(e) = engine.set_video(video) {
+                    debug!(error = %e, "demo call partner");
+                }
                 if let Err(e) = engine.proceed(call_id, Vec::new(), false) {
                     warn!(call_id, error = %e, "demo call partner cannot proceed");
                 }

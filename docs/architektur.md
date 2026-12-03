@@ -26,6 +26,8 @@ Motorola Moto G60s mit Mobian (Debian testing, aarch64). Sigmo ist kein offiziel
 |               Profile, Timeline-Datenbank, Anhänge                |
 |   sigmo-ffi   cxx-Brücke (staticlib), keine Logik                 |
 |   sigmo-cli   Kommandozeile zum Testen des Kerns ohne Oberfläche  |
+|   sigmo-calls libsigmo_calls.so: RingRTC + WebRTC (Anrufe), per   |
+|               dlopen vom Kern, Videofunktionen direkt aus C++     |
 +------------------------------------------------------------------+
 | presage, presage-store-sqlite (SQLCipher), libsignal-service-rs,  |
 | libsignal (Protokoll, zkgroup, net)                               |
@@ -197,7 +199,7 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
 | Gruppen | Erstellen, Namen/Bild/Beschreibung ändern, Mitglieder einladen/entfernen, Rollen, Verlassen, aus dem Verlauf löschen; per Einladungslink beitreten oder anfragen (Links aus Nachrichten, Browser, `sgnl://`), Anfragen als Admin beantworten; Einladungslink anzeigen und kopieren (verwalten noch nicht) | libsignal-service GroupsManager (presage hat dafür keine API) |
 | Kontakte | neue Chats per Nummer (CDSI, Fremde über ihre PNI bis zur ersten Antwort) oder Benutzername, optional Telefonbuch (KPeople) | presage `discover_contacts_by_phone_number`, `lookup_username` |
 | Sicherheit | Sicherheitsnummer prüfen, Identitätswechsel anzeigen, Blockieren | libsignal IdentityKeyStore |
-| Anrufe | 1:1-Sprach- und Videoanrufe (annehmen, ablehnen, besetzt, an anderem Gerät angenommen), Anrufliste mit Sync zu den eigenen Geräten, Blockierte und Nachrichtenanfragen klingeln nicht; keine Gruppenanrufe | RingRTC in `libsigmo_calls.so` mit selbst gebautem WebRTC (Signals Fork, Debian-Werkzeuge), CallMessage, CallEvent, CallLogEvent, TURN |
+| Anrufe | 1:1-Sprach- und Videoanrufe (annehmen, ablehnen, besetzt, an anderem Gerät angenommen, stumm, Kamera an/aus/wechseln), Anrufliste mit Sync zu den eigenen Geräten, Blockierte und Nachrichtenanfragen klingeln nicht, stummgeschaltete Chats wie bei Signal; keine Gruppenanrufe (siehe "Anrufe") | RingRTC in `libsigmo_calls.so` mit selbst gebautem WebRTC (Signals Fork, Debian-Werkzeuge), CallMessage, CallEvent, CallLogEvent, TURN |
 
 ## Sprachnachrichten aufnehmen
 
@@ -210,6 +212,63 @@ statt Signals 32 kbit/s, weil der AAC-Encoder von FFmpeg schwächer ist als der 
 auf, spielt aber AAC wie alle Clients. Die Datei liegt unter `attachments/voice/` im Datenordner (0600, Ordner aus der
 Abfrage `paths`), der Kern sendet sie mit `voice_note:true` und löscht sie mit der Nachricht. Ohne Mikrofon (Tests)
 liefert `SIGMO_VOICE_SOURCE=tone` einen erzeugten Ton durch denselben Encoder, ohne Audiogeräte anzufassen.
+
+## Anrufe
+
+1:1-Sprach- und Videoanrufe wie Signal: RingRTC macht den Anruf, der Kern die Signalisierung über den normalen
+Sende- und Empfangsweg, C++ die Plattform. Schnittstelle in `docs/schnittstelle.md` ("Anrufe").
+
+```
+QML  CallPage, CallBar, CallButton, CallLogPage            Sigmo.call (CallSession)
+C++  CallSession ── CoreBackend (call_*, call_state, calls_available, call_active)
+      ├ CallVideo ── CameraCapture (Kamera-Portal, GStreamer) ─┐ Bilder direkt, nicht über JSON
+      │           └ Senke der Gegenseite <─────────────────────┤
+      ├ Notifier (Klingeln, verpasst)   CallInhibitor (Schlaf, Bildschirm)
+Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; sigmo_calls.h) ┘
+```
+
+- Bibliothek: `libsigmo_calls.so` (Crate `core/sigmo-calls`, privat unter `/usr/lib/<triplet>/sigmo/`) enthält
+  RingRTC und Signals WebRTC, aus den Quellen mit Debian-Werkzeugen gebaut (`core/webrtc/`, CMake-Option
+  `SIGMO_CALLS`), gegen OpenSSL, libvpx, libyuv, libsrtp2, abseil und libpulse des Systems; exportiert nur
+  `sigmo_calls_*`. Getrennt, weil der Kern über libsignal BoringSSL mit denselben Symbolnamen enthält wie OpenSSL
+  (`--exclude-libs` am Kern, die Bibliothek bindet an libssl.so.3). Der Kern lädt sie per dlopen
+  (`sigmo-calls-sys`), C++ linkt sie für die Videofunktionen. Ohne sie meldet die Abfrage `calls_available` false
+  und die Oberfläche blendet die Knöpfe aus.
+- Kern (`core/sigmo-core/src/calls/`): eine Engine (RingRTC-CallManager) je Prozess, ihre Rückrufe gehen über einen
+  Kanal in den Kern-Thread. Regeln vor dem Klingeln (blockiert, Nachrichtenanfrage, stummgeschalteter Chat, besetzt),
+  TURN vor jedem Anruf, Anrufliste als Nachricht der Art `call` mit Sync zu den eigenen Geräten.
+- `CallSession` (`src/models`, QML `Sigmo.call`): Zustand aus `call_state`/`call_active`, Befehle `call_*`;
+  `keepAwake` und `keepScreenOn` steuern `CallInhibitor` (`src/platform`: logind-Block über `SleepControl`, für
+  Video `org.freedesktop.ScreenSaver.Inhibit`), verdrahtet in `Services`.
+- `CallVideo`: übergibt Bilder zwischen fremden Threads und den `VideoOutput`s der Anrufseite (neuestes Bild gewinnt),
+  Kamerabilder an `sigmo_calls_video_send_frame`, empfangene über `sigmo_calls_video_set_sink`.
+- `CameraCapture`: Kamera nur über das Kamera-Portal (`org.freedesktop.portal.Camera`: vorhanden?, Zugriff,
+  PipeWire-Verbindung), Strom per GStreamer (`pipewiresrc` mit dem Portal-fd, `decodebin`, I420 bis 720p30,
+  `appsink`); Qt Multimedia erreicht Kameras in forky nur über V4L2, nicht hinter libcamera. Front/Rück aus
+  `api.libcamera.location`. Drehung jedes Bildes wie bei Android: Einbaulage der Kamera (`api.libcamera.rotation`,
+  libcamera zählt gegen den Uhrzeigersinn) und Lage des Geräts aus dem Beschleunigungssensor von iio-sensor-proxy
+  (`DeviceOrientation`, `src/platform`, nur beansprucht, während die Kamera läuft), damit das Bild auch bei
+  gesperrter Bildschirmdrehung aufrecht ankommt; gesendet ungespiegelt, die eigene Vorschau der Frontkamera
+  gespiegelt. `SIGMO_CAMERA_SOURCE=test` (zwei erzeugte Kameras) bzw. `none` für Tests.
+- Klingeln: `Notifier` zeigt für `state:"incoming"` eine KNotification `call` (eigenes Ereignis mit
+  `phone-incoming-call` in Schleife, Kategorie `call.incoming`, kritisch, "Annehmen"/"Ablehnen", `resident`), auch
+  bei ausgeschalteten Nachrichten-Benachrichtigungen, wie Signals eigene Anruf-Kategorie. Ein unbeantworteter Anruf
+  wird zur Benachrichtigung `callMissed` mit "Zurückrufen", die wie eine Nachricht behandelt wird (nicht bei
+  ausgeschalteten Benachrichtigungen oder offenem Chat). Stummgeschaltete Chats: wie Signal Android und Desktop
+  klingelt ein Anruf dort nur, wenn `notifyForCallsIfMuted` (Chat, sonst Konto, Storage Service) es erlaubt; der
+  Kern kündigt ihn sonst gar nicht an und trägt ihn als verpasst ein.
+- Anrufseite (`qml/pages/CallPage.qml`) über dem ganzen Fenster, nach Zurück die Leiste `CallBar` über der
+  Chatliste, Knöpfe in der Chat-Kopfleiste, `CallLogPage` aus dem Menü.
+- Ton: WebRTC macht Echo-, Rauschunterdrückung und Pegel; die Ströme gehen über die PulseAudio-Schnittstelle
+  (PipeWire) an die Standardgeräte und tragen `media.role` = `phone` (PipeWire: `Communication`). Nutzerentscheid
+  (03.12.2026): Hörmuschel/Lautsprecher/Headset, Annäherungssensor, Klingeln über dem Sperrbildschirm und leisere
+  Musik regelt die Plattform (WirePlumber, Plasma-Shell) für alle Anruf-Apps; Sigmo kennzeichnet seine Ströme und
+  Benachrichtigungen nur über Standardschnittstellen und baut keine eigenen Wege.
+- Demo: die Demo-Gegenstelle ist eine zweite Engine im selben Prozess (Sinuston als Mikrofon, bewegtes Testbild als
+  Kamera); im Demo-Modus nimmt auch die Hauptengine einen Ton statt der Audiogeräte (`SIGMO_CALLS_AUDIO`).
+- Paket: Laufzeit braucht `gstreamer1.0-pipewire` und `gstreamer1.0-plugins-base` (Kamera), empfohlen
+  `xdg-desktop-portal` (Kamera-Portal) und `gstreamer1.0-plugins-good` (MJPEG-Kameras); Build-Depends für WebRTC
+  siehe `debian/control`, die WebRTC-Quellen liegen im Quellpaket.
 
 ## Signal-PIN und Registrierungssperre
 
@@ -316,7 +375,9 @@ Vorschläge unten sind nur Ausgangspunkte.
 - CMake (C++/QML) mit Corrosion für den Rust-Teil, auch für Vorschau und UI-Tests (Demo-Modus im Kern); `cargo`
   lädt Abhängigkeiten, für das Debian-Paket werden sie vendort.
 - Abhängigkeiten: Qt 6 (Quick, DBus, Network, Svg, Multimedia), KF6 (Kirigami, KirigamiAddons, Notifications,
-  StatusNotifierItem, I18n, CoreAddons, DBusAddons, Config, People optional), protobuf-compiler, Rust >= 1.94.
+  StatusNotifierItem, I18n, CoreAddons, DBusAddons, Config, People optional), GStreamer, protobuf-compiler,
+  Rust >= 1.94; für Anrufe (`SIGMO_CALLS`, Vorgabe an) clang, gn, ninja und die Bibliotheken von WebRTC (siehe
+  "Anrufe").
 - Tests (`ctest`) laufen mit den QML-, Plugin- und Bibliothekspfaden der Umgebung, in der CMake konfiguriert wurde
   (`QML_IMPORT_PATH`, `QT_PLUGIN_PATH`, `LD_LIBRARY_PATH`, `tests/CMakeLists.txt`), egal aus welcher Shell: liegen
   die Frameworks außerhalb des Systempräfixes (lokaler Sysroot), lädt ein Test sonst die QML-Module des Systems in

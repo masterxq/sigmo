@@ -5,6 +5,7 @@
 #include "sync/SyncClock.h"
 #include "sync/SyncPorts.h"
 
+#include <QHash>
 #include <QJsonObject>
 #include <QList>
 #include <QPointer>
@@ -140,6 +141,8 @@ public:
     QList<QJsonObject> commands;
     QList<QJsonObject> queries;
     QJsonValue queryReply;
+    // Answers of particular queries ("q"), before queryReply.
+    QHash<QString, QJsonValue> queryReplies;
 
 protected:
     qint64 sendCommand(const QJsonObject &cmd) override
@@ -155,7 +158,7 @@ protected:
     QJsonValue runQuery(const QJsonObject &q) override
     {
         queries.append(q);
-        return queryReply;
+        return queryReplies.value(q.value(QLatin1String("q")).toString(), queryReply);
     }
     bool stopCore() override
     {

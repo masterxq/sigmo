@@ -23,7 +23,9 @@ class KNotification;
 // Calls (core event call_state): a call ringing here gets a notification of category "call.incoming" with critical
 // urgency, "Accept" and "Decline"; its event "call" plays the ringtone in a loop until the ringing ends (answered,
 // declined, ended or answered elsewhere). A call that rang here unanswered leaves a "missed call" notification per
-// chat with "Call back", withdrawn with the chat's notifications. Calls ring also when message notifications are off.
+// chat with "Call back", withdrawn with the chat's notifications. Calls ring also when message notifications are off
+// (own event and category, as Signal); a missed call is a message notification and follows their rules. Whether a
+// call in a muted chat rings, the core decides (it does not announce a call that must not ring).
 //
 // "Reply" is a plain action by default (replyRequested: open the chat with the input focused). Inline replies
 // (KNotificationReplyAction) are opt-in: Plasma Mobile 6.7 shows the field but drops the text, and its popups hide

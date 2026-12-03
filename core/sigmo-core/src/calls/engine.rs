@@ -134,15 +134,21 @@ pub enum Event {
     Relayed { relayed: bool },
 }
 
-/// The engine of this build for the account `me`, with its events sent to `events`. Without the `calls` feature
-/// there is none.
+/// The engine of this build for the account `me`, with its events sent to `events` (`demo`: the core runs in
+/// demo mode). Without the `calls` feature there is none.
 #[cfg(not(feature = "calls"))]
-pub fn create(_events: tokio::sync::mpsc::UnboundedSender<Event>, _me: uuid::Uuid) -> anyhow::Result<Box<dyn Engine>> {
+pub fn create(_events: tokio::sync::mpsc::UnboundedSender<Event>, _me: uuid::Uuid, _demo: bool) -> anyhow::Result<Box<dyn Engine>> {
     anyhow::bail!("calls_unavailable")
 }
 
+/// Whether this build can make calls and the calling library loads.
+#[cfg(not(feature = "calls"))]
+pub fn library_available() -> bool {
+    false
+}
+
 #[cfg(feature = "calls")]
-pub use super::sys::create;
+pub use super::sys::{create, library_available};
 
 #[cfg(test)]
 mod tests {

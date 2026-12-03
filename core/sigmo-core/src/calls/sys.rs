@@ -11,16 +11,24 @@ use uuid::Uuid;
 use super::engine::{EndReason, Engine, Event, IceServer, Offer, State};
 use super::signaling::{HangupKind, Signal};
 
-/// The main engine of the process (the C++ side sends and shows video through it), with the audio devices.
-/// `SIGMO_CALLS_AUDIO=tone` replaces them by a tone and discards what is received (tests without audio devices).
-pub fn create(events: UnboundedSender<Event>, me: Uuid) -> Result<Box<dyn Engine>> {
+/// The main engine of the process (the C++ side sends and shows video through it). Its audio is the audio devices,
+/// in demo mode a tone (the demo partner is in the same process; nothing plays or records). `SIGMO_CALLS_AUDIO`
+/// overrides it: `tone` (tests without audio devices) or `devices`.
+pub fn create(events: UnboundedSender<Event>, me: Uuid, demo: bool) -> Result<Box<dyn Engine>> {
     route_library_log();
-    let audio = match std::env::var("SIGMO_CALLS_AUDIO").as_deref() {
-        Ok("tone") => sys::Audio::Tone { hz: 660 },
-        _ => sys::Audio::Devices,
+    let tone = match std::env::var("SIGMO_CALLS_AUDIO").as_deref() {
+        Ok("tone") => true,
+        Ok("devices") => false,
+        _ => demo,
     };
-    let config = sys::EngineConfig { audio, main: true, field_trials: String::new() };
+    let audio = if tone { sys::Audio::Tone { hz: 660 } } else { sys::Audio::Devices };
+    let config = sys::EngineConfig { audio, camera: sys::Camera::Frames, main: true, field_trials: String::new() };
     Ok(Box::new(SysEngine::new(&config, events, me)?))
+}
+
+/// Whether the calling library can be used in this process (loads it at the first call).
+pub fn library_available() -> bool {
+    sys::available().is_ok()
 }
 
 /// An engine of `libsigmo_calls.so` with the core's view of it.
@@ -373,7 +381,7 @@ mod tests {
             return;
         }
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let err = create(tx, Uuid::new_v4()).err().expect("no engine without the library").to_string();
+        let err = create(tx, Uuid::new_v4(), false).err().expect("no engine without the library").to_string();
         assert!(err.starts_with("calls_unavailable"), "{err}");
     }
 }

@@ -157,6 +157,25 @@ pub fn mentions_notify_when_muted(plain: &[u8]) -> bool {
     }
 }
 
+/// `notifyForCallsIfMuted` of a record (an `OptionalBool`, not in the protobuf files of this build): of a contact
+/// or group record whether calls ring in the muted chat (None: unset, the account's setting counts), of the
+/// account record that setting.
+pub fn notify_for_calls_if_muted(kind: i32, plain: &[u8]) -> Option<bool> {
+    let number = match kind {
+        CONTACT => 28,
+        GROUP_V2 => 14,
+        ACCOUNT => 56,
+        _ => return None,
+    };
+    let outer = wire::Message::parse(plain).ok()?;
+    let inner = wire::Message::parse(outer.bytes_field(outer_number(kind).ok()?)?).ok()?;
+    match inner.varint_field(number)? {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
 /// The record with `fields` set from `state`; every other byte stays as it was.
 pub fn patch(kind: i32, plain: &[u8], fields: &[Field], state: &ChatState) -> Result<Vec<u8>> {
     let outer_n = outer_number(kind)?;
@@ -239,6 +258,24 @@ mod tests {
         assert!(!mentions_notify_when_muted(&group(true)));
         assert!(mentions_notify_when_muted(&encoded(storage_record::Record::Contact(ContactRecord::default()))));
         assert!(mentions_notify_when_muted(b"not a record"));
+    }
+
+    #[test]
+    fn calls_in_muted_chats() {
+        let mut contact = wire::Message::parse(&encoded(storage_record::Record::Contact(ContactRecord::default()))).unwrap();
+        assert_eq!(notify_for_calls_if_muted(CONTACT, &contact.encode()), None);
+        for (value, expected) in [(1, Some(true)), (2, Some(false)), (0, None)] {
+            let mut inner = wire::Message::default();
+            inner.set_varint(28, value);
+            contact.set_bytes(1, &inner.encode());
+            assert_eq!(notify_for_calls_if_muted(CONTACT, &contact.encode()), expected);
+        }
+        let mut account = wire::Message::default();
+        let mut inner = wire::Message::parse(&AccountRecord { given_name: "A".into(), ..Default::default() }.encode_to_vec()).unwrap();
+        inner.set_varint(56, 1);
+        account.set_bytes(4, &inner.encode());
+        assert_eq!(notify_for_calls_if_muted(ACCOUNT, &account.encode()), Some(true));
+        assert_eq!(notify_for_calls_if_muted(ACCOUNT, b"not a record"), None);
     }
 
     #[test]

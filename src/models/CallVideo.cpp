@@ -15,8 +15,8 @@
 
 namespace
 {
-// A QVideoFrame from packed I420; invalid when the length does not fit the size.
-QVideoFrame frameFromI420(int width, int height, const uchar *i420, qsizetype length)
+// A QVideoFrame from packed I420, shown turned clockwise by rotation; invalid when the length does not fit the size.
+QVideoFrame frameFromI420(int width, int height, const uchar *i420, qsizetype length, int rotation = 0)
 {
     const int chromaWidth = (width + 1) / 2;
     const int chromaHeight = (height + 1) / 2;
@@ -37,6 +37,7 @@ QVideoFrame frameFromI420(int width, int height, const uchar *i420, qsizetype le
         }
     }
     frame.unmap();
+    frame.setRotation(QtVideo::Rotation(rotation));
     return frame;
 }
 }
@@ -47,9 +48,9 @@ CallVideo::CallVideo(QObject *parent)
 {
     connect(m_camera, &CameraCapture::changed, this, &CallVideo::cameraChanged);
     connect(m_camera, &CameraCapture::failed, this, &CallVideo::cameraFailed);
-    m_camera->setFrameHandler([this](const uchar *i420, qsizetype length, int width, int height) {
-        sendFrame(i420, length, width, height);
-        post(m_local, frameFromI420(width, height, i420, length));
+    m_camera->setFrameHandler([this](const uchar *i420, qsizetype length, int width, int height, int rotation) {
+        sendFrame(i420, length, width, height, rotation);
+        post(m_local, frameFromI420(width, height, i420, length, rotation));
     });
 #if defined(SIGMO_HAVE_CALLS) && SIGMO_HAVE_CALLS
     sigmo_calls_video_set_sink(
@@ -125,16 +126,17 @@ void CallVideo::clearRemote()
         m_remote.sink->setVideoFrame(QVideoFrame());
 }
 
-void CallVideo::sendFrame(const uchar *i420, qsizetype length, int width, int height)
+void CallVideo::sendFrame(const uchar *i420, qsizetype length, int width, int height, int rotation)
 {
 #if defined(SIGMO_HAVE_CALLS) && SIGMO_HAVE_CALLS
     // Without a call of the main engine the library drops it.
-    sigmo_calls_video_send_frame(uint32_t(width), uint32_t(height), SIGMO_CALLS_VIDEO_I420, 0, i420, size_t(length));
+    sigmo_calls_video_send_frame(uint32_t(width), uint32_t(height), SIGMO_CALLS_VIDEO_I420, rotation, i420, size_t(length));
 #else
     Q_UNUSED(i420)
     Q_UNUSED(length)
     Q_UNUSED(width)
     Q_UNUSED(height)
+    Q_UNUSED(rotation)
 #endif
 }
 

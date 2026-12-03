@@ -56,6 +56,8 @@ Rules-Requires-Root: no
 Package: sigmo
 Architecture: any
 Depends:
+ gstreamer1.0-pipewire,
+ gstreamer1.0-plugins-base,
  qml6-module-org-kde-kirigami,
  qml6-module-org-kde-kirigamiaddons-formcard,
  qml6-module-org-kde-prison,
@@ -75,7 +77,9 @@ Depends:
  ${shlibs:Depends},
 Recommends:
  ca-certificates,
+ gstreamer1.0-plugins-good,
  kwallet6 (>= 6.18) | gnome-keyring,
+ xdg-desktop-portal,
 Description: unofficial Signal messenger for Linux phones (Qt 6, Kirigami)
  Sigmo is an unofficial client for the Signal messenger, made for phones with
  Plasma Mobile. The interface is written with Qt 6 and Kirigami, the protocol
