@@ -47,6 +47,23 @@ class TestCalls : public QObject
     {
         return in ? in->findChild<QQuickItem *>(name) : nullptr;
     }
+    // Visible items of that name anywhere in the window (list delegates and header contents are not QObject
+    // children of their page).
+    static void collect(QQuickItem *item, const QString &name, QList<QQuickItem *> &out)
+    {
+        if (!item || !item->isVisible())
+            return;
+        if (item->objectName() == name)
+            out.append(item);
+        for (QQuickItem *child : item->childItems())
+            collect(child, name, out);
+    }
+    QQuickItem *shown(const QString &name) const
+    {
+        QList<QQuickItem *> items;
+        collect(window->contentItem(), name, items);
+        return items.isEmpty() ? nullptr : items.first();
+    }
     QQuickItem *callItem(const QString &name) const
     {
         return find(page("callPage"), name);
@@ -55,9 +72,17 @@ class TestCalls : public QObject
     {
         return window->property("callPageShown").toBool();
     }
+    // The layers are not sliding in or out (a tap would land where the button is not yet).
+    bool settled() const
+    {
+        auto *stack = window->property("pageStack").value<QObject *>();
+        auto *layers = stack ? stack->property("layers").value<QObject *>() : nullptr;
+        return layers && !layers->property("busy").toBool();
+    }
     void tap(QQuickItem *i)
     {
         QVERIFY(i);
+        QTRY_VERIFY(settled());
         QVERIFY(i->isVisible());
         const QPoint pt = i->mapToScene(QPointF(i->width() / 2, i->height() / 2)).toPoint();
         QTest::touchEvent(window, touch).press(0, pt, window);
@@ -170,20 +195,14 @@ private Q_SLOTS:
         QCOMPARE(log.index(0).data(CallLogModel::OutcomeRole).toString(), u"missed"_s);
         QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, mia));
         QTest::qWait(800);
-        const auto callBackShown = [this] {
-            QObject *chat = page("chatPage");
-            const auto buttons = chat ? chat->findChildren<QQuickItem *>(u"callBackButton"_s) : QList<QQuickItem *>();
-            return std::any_of(buttons.cbegin(), buttons.cend(), [](QQuickItem *b) { return b->isVisible(); });
-        };
-        QTRY_VERIFY(callBackShown());
+        QTRY_VERIFY(shown(u"callBackButton"_s));
     }
 
     // The phone button of the chat calls; the demo person answers after ringing.
     void callFromChat()
     {
-        QQuickItem *button = find(page("chatPage"), u"callButton"_s);
-        QTRY_VERIFY(button && button->isVisible());
-        tap(button);
+        QTRY_VERIFY(shown(u"callButton"_s));
+        tap(shown(u"callButton"_s));
         QTRY_COMPARE_WITH_TIMEOUT(call->state(), u"ringing"_s, 5000);
         QVERIFY(!call->incoming());
         QTRY_VERIFY(callPageShown());
