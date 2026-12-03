@@ -27,9 +27,9 @@ use crate::timeline::ThreadField;
 const MK: [u8; 32] = [7; 32];
 const ERA: &str = "0123456789abcdef";
 
-/// Records the group commands of the core.
+/// Records the group commands of the core; with the flag set, no group call client can be created.
 #[derive(Default)]
-struct Recorder(RefCell<Vec<String>>);
+struct Recorder(RefCell<Vec<String>>, std::cell::Cell<bool>);
 
 impl Recorder {
     fn take(&self) -> Vec<String> {
@@ -91,6 +91,9 @@ impl Engine for Recorder {
         self.log(format!("peek {request_id} proof={} members={}", String::from_utf8_lossy(&proof), members.len()))
     }
     fn group_create(&self, group_id: &[u8], _sfu_url: &str, levels_ms: u32) -> anyhow::Result<u32> {
+        if self.1.get() {
+            anyhow::bail!("no client");
+        }
         self.log(format!("create {} levels={levels_ms}", group_id.len()))?;
         Ok(5)
     }
@@ -424,6 +427,40 @@ fn rings_end_elsewhere_or_by_the_ringer() {
         g.ring(g.f.bob, RingUpdate::CancelledByRinger);
         assert_eq!(g.states().pop().unwrap()["reason"], "missed");
         assert_eq!(g.calls()[0]["call"]["outcome"], "missed");
+    });
+}
+
+#[test]
+fn an_accepted_ring_that_cannot_join_ends() {
+    run(async {
+        let g = Groups::new().await;
+        g.ring(g.f.bob, RingUpdate::Requested);
+        g.states();
+        g.engine.1.set(true);
+        assert!(super::accept(&g.f.core, &json!({"call_id": 0x55u64.to_string(), "video": false})).is_err());
+        let s = g.states().pop().expect("the ring ends where it was shown");
+        assert_eq!((s["state"].as_str(), s["reason"].as_str()), (Some("ended"), Some("failed")));
+        assert!(!g.f.core.calls.busy());
+        // A start that fails before it was shown is only an error.
+        assert!(super::start(&g.f.core, &json!({"thread": g.thread, "ring": false})).is_err());
+        assert!(g.states().is_empty());
+        assert!(!g.f.core.calls.busy());
+    });
+}
+
+#[test]
+fn only_the_ringer_calls_a_ring_off_and_our_own_rings_do_not_ring() {
+    run(async {
+        let g = Groups::new().await;
+        g.ring(g.f.me, RingUpdate::Requested);
+        assert!(g.states().is_empty(), "a ring of our own account");
+        g.ring(g.f.bob, RingUpdate::Requested);
+        g.states();
+        g.ring(g.carol, RingUpdate::CancelledByRinger);
+        assert!(g.states().is_empty(), "Carol did not ring");
+        assert!(g.f.core.calls.busy());
+        g.ring(g.f.bob, RingUpdate::CancelledByRinger);
+        assert_eq!(g.states().pop().unwrap()["reason"], "missed");
     });
 }
 

@@ -336,32 +336,53 @@ fn new_active(thread: &str, group: &str, call_id: u64, creator: Option<String>, 
     }
 }
 
-/// Creates the group call client and joins (Desktop `connectGroupCall` and `joinGroupCall`).
+/// Creates the group call client and joins (Desktop `connectGroupCall` and `joinGroupCall`). `active` becomes the
+/// active group call; when joining fails, a call the interface already knows (a ring accepted here) or one with a
+/// client ends with `failed`, any other is forgotten.
 fn join(core: &Rc<Core>, mut active: Active, ring: bool) -> Result<Value> {
     if core.calls.busy() && !core.calls.group.has(active.call_id) {
         bail!("busy");
     }
-    let e = super::engine(core)?;
-    super::reset_media(&*e, active.video)?;
-    let group_id = hex::decode(&active.group)?;
-    let client = e.group_create(&group_id, core.net()?.sfu_url(), LEVELS_MS)?;
-    active.client = Some(client);
+    let announced = active.state == "incoming";
+    let (call_id, thread, video, group) = (active.call_id, active.thread.clone(), active.video, active.group.clone());
     active.state = "connecting";
-    let call_id = active.call_id;
-    info!(call_id, client, thread = %active.thread, video = active.video, ring, "joining a group call");
     *core.calls.group.active.borrow_mut() = Some(active);
-    let result = e.group_connect(client).and_then(|()| e.group_join(client));
-    if let Err(err) = result {
-        warn!(client, error = %err, "cannot join the group call");
+    match connect(core, &group, video) {
+        Ok(client) => {
+            info!(call_id, client, thread = %thread, video, ring, "joining a group call");
+            if ring {
+                if let Err(err) = super::engine(core).and_then(|e| e.group_ring(client)) {
+                    warn!(client, error = %err, "the group call does not ring at the others");
+                }
+            }
+            emit(core);
+            Ok(json!({"call_id": call_id.to_string()}))
+        }
+        Err(err) => {
+            warn!(call_id, error = %err, "cannot join the group call");
+            if announced || with_active(core, |a| a.client.is_some()) == Some(true) {
+                finish(core, "failed");
+            } else {
+                core.calls.group.active.borrow_mut().take();
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Creates the client of the active group call, connects and joins; a client that cannot join is deleted.
+fn connect(core: &Rc<Core>, group: &str, video: bool) -> Result<u32> {
+    let e = super::engine(core)?;
+    super::reset_media(&*e, video)?;
+    let group_id = hex::decode(group)?;
+    let client = e.group_create(&group_id, core.net()?.sfu_url(), LEVELS_MS)?;
+    with_active(core, |a| a.client = Some(client));
+    let joined = e.group_connect(client).and_then(|()| e.group_join(client));
+    if let Err(err) = joined {
         let _ = e.group_delete(client);
-        finish(core, "failed");
         return Err(err);
     }
-    if ring {
-        e.group_ring(client)?;
-    }
-    emit(core);
-    Ok(json!({"call_id": call_id.to_string()}))
+    Ok(client)
 }
 
 /// `call_accept` of a ring here: joins.
@@ -1091,10 +1112,22 @@ fn ring(core: &Rc<Core>, group: Vec<u8>, ring_id: i64, sender: Uuid, update: Rin
     let from_ringer = ringer != core.db.borrow().self_aci();
     let ringer_known = from_ringer.then(|| ringer.clone());
     let call = GroupCall { call_id, group: group_hex.clone(), creator: ringer_known.clone(), reporter: ringer_known.clone(), ts: now };
+    if update == RingUpdate::Requested && !from_ringer {
+        // Our other devices answer rings, they do not ring here.
+        info!(call_id, "group ring of our own account ignored");
+        return;
+    }
     if update != RingUpdate::Requested {
         // The ring ended: on another device of ours, by the ringer, or it expired.
-        let ringing = core.calls.group.active.borrow().as_ref().is_some_and(|a| a.ring.as_ref().is_some_and(|r| r.0 == ring_id) && a.state == "incoming");
-        if ringing {
+        let rung_by = core.calls.group.active.borrow().as_ref().and_then(|a| {
+            a.ring.as_ref().filter(|r| r.0 == ring_id && a.state == "incoming").map(|r| r.1.clone())
+        });
+        // Only the ringer can call a ring off (any member of the group knows its id).
+        if update == RingUpdate::CancelledByRinger && rung_by.as_ref().is_some_and(|r| *r != ringer) {
+            info!(call_id, "group ring cancelled by someone else than the ringer ignored");
+            return;
+        }
+        if rung_by.is_some() {
             let reason = match update {
                 RingUpdate::AcceptedElsewhere => "accepted_elsewhere",
                 RingUpdate::DeclinedElsewhere => "declined_elsewhere",
