@@ -104,7 +104,7 @@ start() { # a|b data-folder
 start a "$E2E_A"
 start b "$E2E_B"
 sleep 2
-python3 -I "$HERE/e2e.py" "$R" "$@" 2>&1 | tee "$R/e2e.log"
+python3 -I -B "$HERE/e2e.py" "$R" "$@" 2>&1 | tee "$R/e2e.log"
 rc=${PIPESTATUS[0]}
 pactl list sink-inputs > "$R/pulse-sink-inputs-end.txt" 2>&1
 exit "$rc"
