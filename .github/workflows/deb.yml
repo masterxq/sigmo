@@ -31,7 +31,12 @@ jobs:
           path: ${{ runner.temp }}/cargo-home
           key: cargo-vendor-${{ hashFiles('core/Cargo.lock') }}
           restore-keys: cargo-vendor-
-      # Compiler cache (sccache: Rust, C, C++): the newest one is restored, each run saves its own
+      # Sources of Signal's WebRTC (core/webrtc/fetch.sh, about 200 MB to download), keyed by their revisions
+      - uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/webrtc
+          key: webrtc-sources-${{ hashFiles('core/webrtc/sources.txt') }}
+      # Compiler cache (sccache: Rust, C, C++ including WebRTC): the newest one is restored, each run saves its own
       - uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/sccache
@@ -41,9 +46,12 @@ jobs:
         env:
           SIGMO_CARGO_HOME: ${{ runner.temp }}/cargo-home
           SIGMO_SCCACHE_DIR: ${{ runner.temp }}/sccache
+          SIGMO_WEBRTC_SOURCES: ${{ runner.temp }}/webrtc
         run: |
-          debian/build.sh "$RUNNER_TEMP/deb"
+          set -o pipefail
+          debian/build.sh "$RUNNER_TEMP/deb" | tee "$RUNNER_TEMP/build-sh.log"
           cat "$RUNNER_TEMP/deb/VERSION" >> "$GITHUB_OUTPUT"
+          grep -E '^(built in|libwebrtc:)' "$RUNNER_TEMP/build-sh.log" >> "$GITHUB_STEP_SUMMARY" || true
           { echo '```'; cat "$RUNNER_TEMP/deb/SHA256SUMS"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:

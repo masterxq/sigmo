@@ -59,7 +59,7 @@ prepare libsqlite3-sys $RUSQLITE https://codeload.github.com/whisperfish/rusqlit
 
 # RingRTC at the release tag v2.77.0 (WebRTC 8037h, see core/webrtc/sources.txt), as a Rust library only, linked
 # with the libwebrtc of core/webrtc and its system libraries; the sound server's default devices unless one is
-# chosen; a tone instead of audio devices; rotated camera frames
+# chosen, with Sigmo as application name; a tone instead of audio devices; rotated camera frames
 RINGRTC=c7bb55a71a65e1711b7c76c31ec31c6f69ae96e3
 unpack_ringrtc() {
 	tar -xzf "$work/archive" -C "$work"

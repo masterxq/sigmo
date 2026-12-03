@@ -17,9 +17,12 @@
 # Before the build the container vendors every crate of core/Cargo.lock
 # (crates.io and git sources) plus cxxbridge-cmd in the version of cxx with
 # its own Cargo.lock (corrosion_add_cxxbridge runs "cargo install
-# cxxbridge-cmd" when no matching cxxbridge is installed) into vendor/, with
-# .cargo/config.toml pointing cargo there; the package build itself runs
-# cargo offline (debian/rules).
+# cxxbridge-cmd" when no matching cxxbridge is installed) and the crates of
+# cubeb's PulseAudio backend, which cubeb-sys builds with a cargo of its own,
+# into vendor/, with .cargo/config.toml pointing cargo there; the package
+# build itself runs cargo offline (debian/rules). The sources of Signal's
+# WebRTC (core/webrtc/fetch.sh) go into core/third_party/webrtc likewise, so
+# the source package builds without network.
 #
 # Environment:
 #   IMAGE             container image (default debian:$SUITE); give a digest
@@ -29,6 +32,8 @@
 #                     of downloaded crates and git sources); default: none
 #   SIGMO_SCCACHE_DIR host directory kept as sccache cache (Rust, C and C++
 #                     objects); default: none, no compiler cache
+#   SIGMO_WEBRTC_SOURCES host directory kept as cache of the WebRTC sources;
+#                     default: none
 #   SCCACHE_CACHE_SIZE  size limit of that cache (default 3G)
 #   DOCKER_RUN_OPTS   further options of docker run, e.g. "--memory 6g"
 #   PARALLEL          parallel build jobs (default: number of CPUs); fewer
@@ -76,7 +81,7 @@ fi
 
 cat > "$W/inner.sh" <<'EOF'
 set -eu
-trap 'chown -R "$HUID:$HGID" /out /b /cargo /sccache' EXIT
+trap 'chown -R "$HUID:$HGID" /out /b /cargo /sccache /webrtc' EXIT
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 log() { echo "== $*"; }
 apt() { apt-get "$@" >> /b/apt.log 2>&1 || { tail -40 /b/apt.log; exit 1; }; }
@@ -101,10 +106,13 @@ if [ -n "${SCCACHE_DIR:-}" ]; then
 	log "compiler cache: $(du -sh /sccache | cut -f1) in /sccache, limit $SCCACHE_CACHE_SIZE"
 fi
 
-log "vendoring crates"
+log "vendoring crates and WebRTC sources"
 cd /b/sigmo
 # crates with local fixes (core/patches) into core/third_party, before cargo resolves anything
 core/patches/prepare.sh
+core/webrtc/fetch.sh /webrtc/sources
+cp -a /webrtc/sources core/third_party/webrtc
+echo "WebRTC sources: $(du -sm core/third_party/webrtc | cut -f1) MB"
 export CARGO_HOME=/cargo CARGO_TERM_COLOR=never
 CXX=$(awk '/^\[\[package\]\]/ {n = ""} /^name = / {n = $3}
 	/^version = / && n == "\"cxx\"" {gsub(/"/, "", $3); print $3; exit}' core/Cargo.lock)
@@ -118,8 +126,14 @@ echo "$SUM  /tmp/cxxbridge.crate" | sha256sum -c --status || { echo "cxxbridge-c
 tar -xzf /tmp/cxxbridge.crate -C /tmp/cxxbridge --no-same-owner
 K=/tmp/cxxbridge/cxxbridge-cmd-$CXX
 [ -f "$K/Cargo.lock" ] || { echo "cxxbridge-cmd $CXX has no Cargo.lock"; exit 1; }
-cargo vendor --locked --manifest-path core/Cargo.toml --sync "$K/Cargo.toml" vendor > /tmp/vendor.toml 2> /b/vendor.log \
-	|| { tail -40 /b/vendor.log; exit 1; }
+# cubeb-sys builds its PulseAudio backend with a cargo of its own (manifests named Cargo.toml.in). Its Cargo.lock
+# is stale, so that cargo resolves again, offline against vendor/: vendor what a fresh resolution takes.
+P=/tmp/cubeb-pulse
+cp -a core/third_party/cubeb-sys/libcubeb/src/cubeb-pulse-rs "$P"
+find "$P" -name Cargo.toml.in -execdir mv Cargo.toml.in Cargo.toml \;
+cargo generate-lockfile --manifest-path "$P/Cargo.toml" 2>> /b/vendor.log || { tail -40 /b/vendor.log; exit 1; }
+cargo vendor --locked --manifest-path core/Cargo.toml --sync "$K/Cargo.toml" --sync "$P/Cargo.toml" vendor \
+	> /tmp/vendor.toml 2> /b/vendor.log || { tail -40 /b/vendor.log; exit 1; }
 grep -q '^\[source.vendored-sources\]' /tmp/vendor.toml || { echo "cargo vendor wrote no configuration"; exit 1; }
 # cxxbridge-cmd itself is not vendored (only its dependencies): add it as a registry crate
 Z=vendor/cxxbridge-cmd
@@ -151,6 +165,9 @@ export DEB_BUILD_OPTIONS="nocheck noautodbgsym parallel=${PARALLEL:-$(nproc)}"
 t0=$(date +%s)
 dpkg-buildpackage --build=source,any -us -uc > /b/build.log 2>&1 || { tail -100 /b/build.log; exit 1; }
 echo "built in $(( ($(date +%s) - t0) / 60 )) min"
+# Wall time of the WebRTC build from its ninja log (start and end of each step in ms)
+awk '!/^#/ { if (s == "" || $1 < s) s = $1; if ($2 > e) e = $2; n++ }
+	END { if (n) printf "libwebrtc: %d steps in %d s\n", n, (e - s) / 1000 }' obj-*/core/webrtc/src/out/release/.ninja_log
 if [ -n "${SCCACHE_DIR:-}" ]; then
 	sccache --show-stats | grep -E '^(Compile requests|Cache hits|Cache misses|Non-cacheable calls|Cache size)' || true
 	sccache --stop-server > /dev/null 2>&1 || true
@@ -164,6 +181,9 @@ cd /b
 DEB=sigmo_${V}_$(dpkg --print-architecture).deb
 apt install -y --no-install-recommends "./$DEB"
 if ldd /usr/bin/sigmo | grep 'not found'; then echo "unresolved libraries"; exit 1; fi
+L=$(ls /usr/lib/*/sigmo/libsigmo_calls.so)
+if nm -D --defined-only "$L" | grep -v ' T sigmo_calls_'; then echo "$L exports more than its interface"; exit 1; fi
+echo "$L: $(du -k "$L" | cut -f1) KiB"
 mkdir -p /tmp/rt && chmod 700 /tmp/rt
 QT_QPA_PLATFORM=offscreen XDG_RUNTIME_DIR=/tmp/rt sigmo --version
 QT_QPA_PLATFORM=offscreen XDG_RUNTIME_DIR=/tmp/rt sigmo --help > /tmp/help.txt 2>&1 || { cat /tmp/help.txt; exit 1; }
@@ -182,9 +202,15 @@ if [ -n "${SIGMO_SCCACHE_DIR:-}" ]; then
 	CACHE_OPTS=(-e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-}")
 fi
 mkdir -p "$SC"
+WS=$W/webrtc
+if [ -n "${SIGMO_WEBRTC_SOURCES:-}" ]; then
+	mkdir -p "$SIGMO_WEBRTC_SOURCES"
+	WS=$(cd "$SIGMO_WEBRTC_SOURCES" && pwd)
+fi
+mkdir -p "$WS"
 # shellcheck disable=SC2086
 docker run --rm ${DOCKER_RUN_OPTS:-} --platform "linux/$ARCH" -e V="$V" -e SUITE="$SUITE" -e PARALLEL="${PARALLEL:-}" -e HUID="$(id -u)" -e HGID="$(id -g)" \
-	"${CACHE_OPTS[@]}" -v "$W:/b" -v "$OUT:/out" -v "$CH:/cargo" -v "$SC:/sccache" "$IMAGE" sh /b/inner.sh
+	"${CACHE_OPTS[@]}" -v "$W:/b" -v "$OUT:/out" -v "$CH:/cargo" -v "$SC:/sccache" -v "$WS:/webrtc" "$IMAGE" sh /b/inner.sh
 
 cd "$OUT"
 deb=sigmo_${V}_$ARCH.deb
@@ -196,6 +222,7 @@ for f in usr/bin/sigmo usr/share/applications/org.sigmo.Sigmo.desktop usr/share/
 	usr/share/doc/sigmo/vendor-licenses.gz; do
 	[ -f "$W/deb/$f" ] || fail "$deb: /$f is missing"
 done
+ls "$W"/deb/usr/lib/*/sigmo/libsigmo_calls.so > /dev/null 2>&1 || fail "$deb: libsigmo_calls.so is missing"
 echo "$deb: $(du -k "$deb" | cut -f1) KiB, Installed-Size $(dpkg-deb -f "$deb" Installed-Size) KiB"
 dpkg-deb -f "$deb" Depends
 sha256sum -- sigmo_"$V"* > SHA256SUMS."$V"

@@ -5,13 +5,19 @@ Maintainer: masterxq <masterxq@users.noreply.github.com>
 Build-Depends:
  debhelper-compat (= 13),
  cargo (>= 1.94),
+ clang,
  cmake (>= 3.28),
  corrosion (>= 0.5),
  extra-cmake-modules (>= 6.0),
+ generate-ninja,
  gettext,
  git,
  kirigami-addons-dev (>= 1.4),
+ libabsl-dev,
  libclang-dev,
+ libgstreamer-plugins-base1.0-dev,
+ libgstreamer1.0-dev,
+ libjsoncpp-dev,
  libkf6config-dev (>= 6.10),
  libkf6contacts-dev (>= 6.10),
  libkf6coreaddons-dev (>= 6.10),
@@ -24,10 +30,16 @@ Build-Depends:
  libkf6windowsystem-dev (>= 6.10),
  libkirigami-dev (>= 6.10),
  libkunifiedpush-dev,
+ libpulse-dev,
  libsecret-1-dev,
+ libsrtp2-dev,
+ libssl-dev,
+ libvpx-dev,
+ libyuv-dev,
  ninja-build,
  pkgconf,
  protobuf-compiler,
+ python3,
  qml6-module-qtmultimedia,
  qcoro-qt6-dev,
  qt6-base-dev (>= 6.8),
@@ -72,7 +84,8 @@ Description: unofficial Signal messenger for Linux phones (Qt 6, Kirigami)
  device.
  .
  Sigmo starts in the background at login and receives messages without an open
- window. The database key is kept in the Secret Service
+ window. Calls go through Signal's RingRTC and WebRTC, built from source into a
+ private library. The database key is kept in the Secret Service
  (org.freedesktop.secrets: ksecretd, gnome-keyring or another provider).
  .
  Sigmo is not affiliated with Signal Messenger LLC.

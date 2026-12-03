@@ -7,6 +7,7 @@
 
 set(SIGMO_WEBRTC_SOURCES "${PROJECT_SOURCE_DIR}/core/third_party/webrtc" CACHE PATH
     "Sources of Signal's WebRTC fork, fetched by core/webrtc/fetch.sh unless present")
+set(SIGMO_WEBRTC_JOBS "" CACHE STRING "Parallel jobs of the WebRTC build (empty: ninja's default)")
 
 find_program(SIGMO_GN NAMES gn REQUIRED)
 find_program(SIGMO_NINJA NAMES ninja ninja-build REQUIRED)
@@ -80,8 +81,11 @@ set(SIGMO_WEBRTC_SYSTEM_LIBS "${_dirs} ${_libs}" PARENT_SCOPE)
 set(SIGMO_WEBRTC_LIB_DIR "${_out}/obj" PARENT_SCOPE)
 
 # ninja decides about rebuilding; it runs every time (a no-op takes about a second).
+if(SIGMO_WEBRTC_JOBS)
+    set(_jobs -j ${SIGMO_WEBRTC_JOBS})
+endif()
 add_custom_target(sigmo_webrtc
-    COMMAND ${CMAKE_COMMAND} -E env ${_env} "${SIGMO_NINJA}" -C "${_out}" webrtc
+    COMMAND ${CMAKE_COMMAND} -E env ${_env} "${SIGMO_NINJA}" -C "${_out}" ${_jobs} webrtc
     BYPRODUCTS "${_out}/obj/libwebrtc.a"
     WORKING_DIRECTORY "${_src}"
     COMMENT "Building libwebrtc"

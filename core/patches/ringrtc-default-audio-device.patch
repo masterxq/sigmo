@@ -1,5 +1,5 @@
 diff --git a/src/rust/src/webrtc/audio_device_module.rs b/src/rust/src/webrtc/audio_device_module.rs
-index 2078d4f..8b954d1 100644
+index 2078d4f..d613747 100644
 --- a/src/rust/src/webrtc/audio_device_module.rs
 +++ b/src/rust/src/webrtc/audio_device_module.rs
 @@ -325,6 +325,16 @@ impl Worker {
@@ -19,3 +19,13 @@ index 2078d4f..8b954d1 100644
          fn query_device(worker: &Worker, device_type: DeviceType) -> Option<DeviceId> {
              let (cache, device_pref) = match device_type {
                  DeviceType::Input => (
+@@ -1241,7 +1251,8 @@ impl Drop for AudioDeviceModule {
+ }
+ 
+ /// Arbitrary string to uniquely identify ringrtc for creating the cubeb object.
+-const ADM_CONTEXT: &CStr = c"ringrtc";
++/// Sigmo: the sound server shows it as the name of the application.
++const ADM_CONTEXT: &CStr = c"Sigmo";
+ 
+ const SAMPLE_FREQUENCY: u32 = 48_000;
+ // Target sample latency. The actual sample latency will

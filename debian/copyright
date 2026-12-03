@@ -4,7 +4,9 @@ Upstream-Contact: masterxq <masterxq@users.noreply.github.com>
 Source: https://github.com/masterxq/sigmo
 Comment: The source package is a commit of the Sigmo repository (git archive)
  plus the Rust crates the program is built from under vendor/ and
- .cargo/config.toml pointing cargo there, both added by debian/build.sh.
+ .cargo/config.toml pointing cargo there, the patched sources under
+ core/third_party/ (core/patches/prepare.sh) and the WebRTC sources there
+ (core/webrtc/fetch.sh), all added by debian/build.sh.
 
 Files: *
 Copyright: 2026 masterxq and the Sigmo contributors
@@ -39,38 +41,97 @@ License: other
  on Linux. /usr/share/doc/sigmo/vendor-licenses.gz lists every crate with version
  and license expression and contains the license texts the crates ship.
 
-Files: debian/*
-Copyright: 2026 masterxq <masterxq@users.noreply.github.com>
-License: AGPL-3.0-or-later
+Files: core/third_party/libsqlite3-sys/* core/third_party/sqlcipher-crypto-provider/*
+Copyright: 2014 The rusqlite developers
+License: MIT
+Comment: whisperfish/rusqlite at the revision named in core/patches/prepare.sh,
+ with the patch there. libsqlite3-sys carries SQLCipher (BSD-3-Clause, Zetetic
+ LLC) and SQLite (public domain).
 
-Files: debian/vendor-licenses
-Copyright: 2026 pocket-debs <masterxq@users.noreply.github.com>
+Files: core/third_party/ringrtc/*
+Copyright: 2019-2026 Signal Messenger, LLC
 License: AGPL-3.0-only
-Comment: Taken unchanged from the packaging of flare-signal in pocket-debs.
+Comment: RingRTC (https://github.com/signalapp/ringrtc) at the tag named in
+ core/patches/prepare.sh, with the patches there (marked "Sigmo:"). Built into
+ /usr/lib/<triplet>/sigmo/libsigmo_calls.so.
 
-License: AGPL-3.0-or-later
- This program is free software: you can redistribute it and/or modify it under
- the terms of the GNU Affero General Public License as published by the Free
- Software Foundation, either version 3 of the License, or (at your option) any
- later version.
- .
- This program is distributed in the hope that it will be useful, but WITHOUT
- ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
- FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
- details.
- .
- The full text of the GNU Affero General Public License version 3 is in
- /usr/share/doc/sigmo/LICENSE.gz (the file LICENSE of the source).
+Files: core/third_party/cubeb-sys/*
+Copyright: 2017-2026 Mozilla Foundation and the cubeb contributors
+License: ISC
+Comment: cubeb-sys from crates.io (version in core/patches/prepare.sh) with
+ libcubeb and its PulseAudio backend, with the patch there.
 
+Files: core/third_party/webrtc/*
+Copyright: 2011-2026 The WebRTC project authors
+ 2012-2026 The Chromium Authors
+ 2019-2026 Signal Messenger, LLC (WebRTC fork)
+License: BSD-3-Clause
+Comment: Signal's fork of WebRTC (https://github.com/signalapp/webrtc) and the
+ parts of Chromium's build/, buildtools/, testing/, third_party/ and tools/ that
+ its build reads, at the revisions of core/webrtc/sources.txt, fetched by
+ core/webrtc/fetch.sh without the PyTorch sources of the Opus weights. Google's
+ patent grant for WebRTC is in core/third_party/webrtc/PATENTS. Built into
+ libsigmo_calls.so; abseil, libvpx, libyuv, libsrtp2 and OpenSSL come from the
+ system instead of the bundled copies.
+
+Files: core/third_party/webrtc/ringrtc/*
+Copyright: 2019-2026 Signal Messenger, LLC
 License: AGPL-3.0-only
- This program is free software: you can redistribute it and/or modify it under
- the terms of the GNU Affero General Public License as published by the Free
- Software Foundation, version 3 of the License.
+
+Files: core/third_party/webrtc/ringrtc/opus/src/*
+Copyright: 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin,
+ Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding,
+ Erik de Castro Lopo, Mozilla, Amazon
+License: BSD-3-Clause
+Comment: Opus at the revision of Signal's DEPS, with the DNN weights (DRED,
+ deep packet loss concealment) of media.xiph.org as C data.
+
+Files: core/third_party/webrtc/third_party/pffft/*
+Copyright: 2013 Julien Pommier
+ 1985 Paul Swarztrauber, NCAR (FFTPACKv4)
+License: FFTPACKv5
+ Copyright (c) 2013  Julien Pommier ( pommier@modartt.com )
  .
- This program is distributed in the hope that it will be useful, but WITHOUT
- ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
- FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
- details.
+ Based on original fortran 77 code from FFTPACKv4 from NETLIB,
+ authored by Dr Paul Swarztrauber of NCAR, in 1985.
  .
- The full text of the GNU Affero General Public License version 3 is in
- /usr/share/doc/sigmo/LICENSE.gz (the file LICENSE of the source).
+ As confirmed by the NCAR fftpack software curators, the following
+ FFTPACKv5 license applies to FFTPACKv4 sources. My changes are
+ released under the same terms.
+ .
+ FFTPACK license:
+ .
+ http://www.cisl.ucar.edu/css/software/fftpack5/ftpk.html
+ .
+ Copyright (c) 2004 the University Corporation for Atmospheric
+ Research ("UCAR"). All rights reserved. Developed by NCAR's
+ Computational and Information Systems Laboratory, UCAR,
+ www.cisl.ucar.edu.
+ .
+ Redistribution and use of the Software in source and binary forms,
+ with or without modification, is permitted provided that the
+ following conditions are met:
+ .
+ - Neither the names of NCAR's Computational and Information Systems
+ Laboratory, the University Corporation for Atmospheric Research,
+ nor the names of its sponsors or contributors may be used to
+ endorse or promote products derived from this Software without
+ specific prior written permission.
+ .
+ - Redistributions of source code must retain the above copyright
+ notices, this list of conditions, and the disclaimer below.
+ .
+ - Redistributions in binary form must reproduce the above copyright
+ notice, this list of conditions, and the disclaimer below in the
+ documentation and/or other materials provided with the
+ distribution.
+ .
+ THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ EXPRESS OR IMPLIED, INCLUDING, BUT NOT LIMITED TO THE WARRANTIES OF
+ MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ NONINFRINGEMENT. IN NO EVENT SHALL THE CONTRIBUTORS OR COPYRIGHT
+ HOLDERS BE LIABLE FOR ANY CLAIM, INDIRECT, INCIDENTAL, SPECIAL,
+ EXEMPLARY, OR CONSEQUENTIAL DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
+ SOFTWARE.

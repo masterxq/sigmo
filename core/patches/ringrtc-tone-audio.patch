@@ -11,7 +11,7 @@ index 2aa772f..67250bd 100644
          audio_encoder_config: AudioEncoderConfig {
              initial_packet_size_ms: args
 diff --git a/src/rust/src/webrtc/audio_device_module.rs b/src/rust/src/webrtc/audio_device_module.rs
-index 8b954d1..4215fb8 100644
+index d613747..f11bdfd 100644
 --- a/src/rust/src/webrtc/audio_device_module.rs
 +++ b/src/rust/src/webrtc/audio_device_module.rs
 @@ -10,12 +10,12 @@ use std::{
@@ -144,7 +144,7 @@ index 8b954d1..4215fb8 100644
  #[derive(Debug)]
  pub struct AudioDeviceModule {
      backend_name: String,
-@@ -1358,6 +1457,33 @@ impl AudioDeviceModule {
+@@ -1359,6 +1458,33 @@ impl AudioDeviceModule {
          })
      }
  

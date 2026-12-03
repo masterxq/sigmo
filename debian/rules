@@ -16,10 +16,12 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS = 1
 # libclang1-N without its headers (libclang-common-N-dev), and then stddef.h is missing. Use the libclang of the
 # installed libclang-dev, whose package brings the headers.
 export LIBCLANG_PATH := $(patsubst %/libclang.so,%,$(firstword $(wildcard /usr/lib/llvm-*/lib/libclang.so)))
-# cargo starts one job per CPU by default, besides the jobs of ninja: follow parallel=N of DEB_BUILD_OPTIONS
+# cargo starts one job per CPU by default, besides the jobs of ninja, and so does the ninja of the WebRTC build
+# (core/webrtc): follow parallel=N of DEB_BUILD_OPTIONS
 JOBS := $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
 ifneq (,$(JOBS))
 export CARGO_BUILD_JOBS = $(JOBS)
+WEBRTC_JOBS = -DSIGMO_WEBRTC_JOBS=$(JOBS)
 endif
 
 %:
@@ -32,7 +34,8 @@ override_dh_clean:
 override_dh_auto_configure:
 	dh_auto_configure -- \
 		-DCMAKE_BUILD_TYPE=Release \
-		-DBUILD_TESTING=OFF
+		-DBUILD_TESTING=OFF \
+		$(WEBRTC_JOBS)
 
 execute_after_dh_auto_install:
 	sh debian/vendor-licenses vendor > debian/vendor-licenses.txt
