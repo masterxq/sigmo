@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS threads (
     removed INTEGER NOT NULL DEFAULT 0,
     last_ranges TEXT NOT NULL DEFAULT '[]',
     last_kind TEXT NOT NULL DEFAULT '',
-    last_id INTEGER NOT NULL DEFAULT 0
+    last_id INTEGER NOT NULL DEFAULT 0,
+    group_call TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -258,6 +259,10 @@ fn migrate(conn: &Connection) -> Result<()> {
              UPDATE threads SET last_id = COALESCE((SELECT m.id FROM messages m WHERE m.thread = threads.id
                  AND m.deleted = 0 AND m.kind NOT IN ('system', 'story', 'call') ORDER BY m.ts DESC, m.id DESC LIMIT 1), 0);",
         )?;
+    }
+    if !has_column("threads", "group_call")? {
+        // The group call running in a group as last seen (`thread.group_call`), empty for none.
+        conn.execute_batch("ALTER TABLE threads ADD COLUMN group_call TEXT NOT NULL DEFAULT ''")?;
     }
     let storage_exists: bool = conn.prepare("SELECT 1 FROM sqlite_master WHERE name = 'storage_records'")?.exists([])?;
     conn.execute_batch(STORAGE_SCHEMA)?;
@@ -551,6 +556,26 @@ impl Timeline {
 
     pub fn thread_json(&self, id: &str) -> Result<Option<Value>> {
         thread_json(&self.conn, id)
+    }
+
+    /// Forgets every group call seen before (at start: whether they still run is known only after a peek).
+    pub fn clear_group_calls(&self) -> Result<usize> {
+        Ok(self.conn.execute("UPDATE threads SET group_call = '' WHERE group_call <> ''", [])?)
+    }
+
+    /// The group call last seen in the group `id` (`thread.group_call`), Null for none.
+    pub fn group_call(&self, id: &str) -> Result<Value> {
+        let v: Option<String> =
+            self.conn.query_row("SELECT group_call FROM threads WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        Ok(v.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or(Value::Null))
+    }
+
+    /// The ACIs of the full members of the group `id` (empty when unknown).
+    pub fn group_member_acis(&self, id: &str) -> Result<Vec<String>> {
+        let members: Option<String> =
+            self.conn.query_row("SELECT members FROM threads WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+        let list: Vec<Value> = members.and_then(|m| serde_json::from_str(&m).ok()).unwrap_or_default();
+        Ok(list.iter().filter_map(|m| m["aci"].as_str().map(str::to_owned)).collect())
     }
 
     /// Recomputes last activity, snippet and unread counter of a thread. System messages and calls count as
@@ -1629,6 +1654,8 @@ pub enum ThreadField {
     Requesting,
     /// We asked to join this group through its invite link and wait for an admin.
     JoinRequested,
+    /// The group call running in the group as last seen: `thread.group_call` as JSON, empty for none.
+    GroupCall,
 }
 
 impl ThreadField {
@@ -1652,6 +1679,7 @@ impl ThreadField {
             ThreadField::Removed => "removed",
             ThreadField::Requesting => "requesting",
             ThreadField::JoinRequested => "join_requested",
+            ThreadField::GroupCall => "group_call",
         }
     }
 }
@@ -1745,7 +1773,8 @@ fn pick_name(name: String, profile: String, number: String, username: String) ->
 
 const THREAD_COLS: &str = "id, kind, title, avatar, last_ts, last_snippet, last_author, unread, muted_until, archived,
     draft, blocked, left_group, member_count, expire_timer, join_requested, last_ranges, last_kind,
-    COALESCE((SELECT CASE WHEN m.outgoing THEN m.status ELSE '' END FROM messages m WHERE m.id = threads.last_id), '')";
+    COALESCE((SELECT CASE WHEN m.outgoing THEN m.status ELSE '' END FROM messages m WHERE m.id = threads.last_id), ''),
+    group_call";
 
 fn thread_from_row(r: &Row) -> rusqlite::Result<Value> {
     Ok(json!({
@@ -1769,6 +1798,7 @@ fn thread_from_row(r: &Row) -> rusqlite::Result<Value> {
         "last_mentions": serde_json::from_str::<Value>(&r.get::<_, String>(16)?).unwrap_or_else(|_| json!([])),
         "last_kind": r.get::<_, String>(17)?,
         "last_status": r.get::<_, String>(18)?,
+        "group_call": serde_json::from_str::<Value>(&r.get::<_, String>(19)?).unwrap_or(Value::Null),
     }))
 }
 

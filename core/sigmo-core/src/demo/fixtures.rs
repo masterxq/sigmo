@@ -324,6 +324,12 @@ const GROUPS: [GroupSpec; 6] = [
     },
 ];
 
+/// The group call running at start (demo SFU): in the family group, era "demo" as the call update of the sample
+/// history, started by Thomas, with Sabine.
+pub(crate) fn running_group_call() -> ([u8; 32], &'static str, [&'static str; 2]) {
+    (master_key(group_spec("family")), "demo", ["papa", "mama"])
+}
+
 fn master_key(spec: &GroupSpec) -> [u8; 32] {
     let n = GROUPS.iter().position(|g| g.key == spec.key).unwrap_or(0) as u64;
     seed_bytes(300 + n)

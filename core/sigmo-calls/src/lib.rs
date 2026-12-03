@@ -15,10 +15,7 @@ use ringrtc::core::endpoint::{IceConfig, LocalMedia};
 use ringrtc::core::{group_call, signaling};
 use ringrtc::lite::http;
 use ringrtc::lite::sfu::UserId;
-use ringrtc::native::{
-    CallState, CallStateHandler, GroupUpdate, GroupUpdateHandler, NativeCallContext, NativePlatform, RejectReason,
-    SignalingSender,
-};
+use ringrtc::native::{CallState, CallStateHandler, NativeCallContext, NativePlatform, RejectReason, SignalingSender};
 use ringrtc::webrtc::media::{
     AudioTrack, VideoFrame, VideoPixelFormat, VideoRotation, VideoSink, VideoSource, VideoTrack,
 };
@@ -36,7 +33,9 @@ macro_rules! info {
     ($($arg:tt)*) => { log::info!(target: "sigmo_calls", $($arg)*) };
 }
 
-const API_VERSION: u32 = 2;
+mod group;
+
+const API_VERSION: u32 = 3;
 
 const OK: i32 = 0;
 const ERR_INVALID_ARGUMENT: i32 = 1;
@@ -103,6 +102,9 @@ pub struct SigmoCallsCallbacks {
     network_route: Option<unsafe extern "C" fn(*mut c_void, *const c_char, i32, bool, bool)>,
     audio_levels: Option<unsafe extern "C" fn(*mut c_void, *const c_char, u16, u16)>,
     low_bandwidth_for_video: Option<unsafe extern "C" fn(*mut c_void, *const c_char, bool)>,
+    /// The group call callbacks follow in the C struct; all are function pointers, so the nested struct has the
+    /// same layout as the fields one after another.
+    group: group::GroupCallbacks,
 }
 
 #[repr(C)]
@@ -125,6 +127,7 @@ pub struct SigmoCallsIceServer {
 
 type LogFn = unsafe extern "C" fn(*mut c_void, i32, *const c_char, *const c_char);
 type VideoFn = unsafe extern "C" fn(*mut c_void, u32, u32, *const u8, usize);
+type RemoteVideoFn = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *const u8, usize);
 
 /// The caller's `user_data`; the caller vouches that callbacks may use it from any thread.
 #[derive(Clone, Copy)]
@@ -391,12 +394,13 @@ impl SignalingSender for Events {
 
     fn send_call_message_to_group(
         &self,
-        _group_id: group_call::GroupId,
-        _message: Vec<u8>,
-        _urgency: group_call::SignalingMessageUrgency,
-        _recipients_override: std::collections::HashSet<UserId>,
+        group_id: group_call::GroupId,
+        message: Vec<u8>,
+        urgency: group_call::SignalingMessageUrgency,
+        recipients_override: std::collections::HashSet<UserId>,
     ) -> ringrtc::common::Result<()> {
-        warn!("group call messages are not supported");
+        let recipients: Vec<UserId> = recipients_override.into_iter().collect();
+        self.send_to_group(&group_id, &message, urgency, &recipients);
         Ok(())
     }
 
@@ -407,7 +411,7 @@ impl SignalingSender for Events {
         _expiration: u64,
         _recipients_to_endorsements: std::collections::HashMap<UserId, Vec<u8>>,
     ) -> ringrtc::common::Result<()> {
-        warn!("group call messages are not supported");
+        warn!("call links are not supported");
         Ok(())
     }
 }
@@ -509,31 +513,25 @@ impl Events {
     }
 }
 
-impl GroupUpdateHandler for Events {
-    fn handle_group_update(&self, update: GroupUpdate) -> ringrtc::common::Result<()> {
-        info!("group call update ignored: {update:?}");
-        Ok(())
-    }
-}
-
-impl http::Delegate for Events {
-    fn send_request(&self, request_id: u32, _request: http::Request) {
-        // Only group calls and call links use HTTP; they are not supported yet.
-        warn!("HTTP request {request_id} of RingRTC dropped (group calls are not supported)");
-    }
-}
-
 // Video of the main engine.
 
 static MAIN_ENGINE: RwLock<Option<Weak<Shared>>> = RwLock::new(None);
-static VIDEO_SINK: RwLock<Option<(VideoFn, UserData)>> = RwLock::new(None);
+/// The sink of received video: with the demux id of the sending device (group calls), or without (the older
+/// function for 1:1 calls).
+#[derive(Clone, Copy)]
+enum Sink {
+    Plain(VideoFn),
+    Remote(RemoteVideoFn),
+}
+
+static VIDEO_SINK: RwLock<Option<(Sink, UserData)>> = RwLock::new(None);
 
 /// Hands frames received by the main engine to the sink of the C++ side, upright and packed.
 #[derive(Clone)]
 struct MainVideoSink;
 
 impl VideoSink for MainVideoSink {
-    fn on_video_frame(&self, _demux_id: u32, frame: VideoFrame) {
+    fn on_video_frame(&self, demux_id: u32, frame: VideoFrame) {
         let Ok(sink) = VIDEO_SINK.read() else { return };
         let Some((f, user_data)) = *sink else { return };
         let frame = frame.apply_rotation();
@@ -544,7 +542,10 @@ impl VideoSink for MainVideoSink {
         let (cw, ch) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
         let len = w as usize * h as usize + 2 * cw * ch;
         // SAFETY: an I420 buffer whose planes are contiguous holds `len` bytes.
-        unsafe { f(user_data.0, w, h, data.as_ptr(), len) };
+        match f {
+            Sink::Plain(f) => unsafe { f(user_data.0, w, h, data.as_ptr(), len) },
+            Sink::Remote(f) => unsafe { f(user_data.0, demux_id, w, h, data.as_ptr(), len) },
+        }
     }
 
     fn box_clone(&self) -> Box<dyn VideoSink> {
@@ -563,12 +564,44 @@ struct Shared {
     ice_servers: Mutex<Vec<IceServer>>,
     audio_enabled: Mutex<bool>,
     video_enabled: Mutex<bool>,
+    /// Group call clients of the engine (at most one joins at a time).
+    group_clients: Mutex<Vec<u32>>,
     main: bool,
 }
 
 impl Shared {
     fn call_manager(&self) -> CallManager<NativePlatform> {
         self.call_manager.clone()
+    }
+
+    fn audio_on(&self) -> bool {
+        self.audio_enabled.lock().map(|g| *g).unwrap_or(true)
+    }
+
+    fn video_on(&self) -> bool {
+        self.video_enabled.lock().map(|g| *g).unwrap_or(false)
+    }
+
+    fn group_clients(&self) -> Vec<u32> {
+        self.group_clients.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn has_group_client(&self, client: u32) -> bool {
+        self.group_clients().contains(&client)
+    }
+
+    fn add_group_client(&self, client: u32) {
+        if let Ok(mut g) = self.group_clients.lock() {
+            g.push(client);
+        }
+    }
+
+    /// Whether the client was there.
+    fn remove_group_client(&self, client: u32) -> bool {
+        let Ok(mut g) = self.group_clients.lock() else { return false };
+        let before = g.len();
+        g.retain(|c| *c != client);
+        g.len() != before
     }
 
     fn send_sender_status(&self) {
@@ -665,6 +698,7 @@ impl SigmoCallsEngine {
             ice_servers: Mutex::new(Vec::new()),
             audio_enabled: Mutex::new(true),
             video_enabled: Mutex::new(false),
+            group_clients: Mutex::new(Vec::new()),
             main: config.main,
         });
         if let Ok(mut engine) = reporter.engine.lock() {
@@ -1113,6 +1147,9 @@ pub unsafe extern "C" fn sigmo_calls_set_audio_enabled(engine: *mut SigmoCallsEn
             *audio = enabled;
         }
         e.shared.send_sender_status();
+        for client in e.shared.group_clients() {
+            e.shared.call_manager().set_outgoing_audio_muted(client, !enabled);
+        }
         OK
     })
 }
@@ -1125,6 +1162,9 @@ pub unsafe extern "C" fn sigmo_calls_set_video_enabled(engine: *mut SigmoCallsEn
             *video = enabled;
         }
         e.shared.send_sender_status();
+        for client in e.shared.group_clients() {
+            e.shared.call_manager().set_outgoing_video_muted(client, !enabled);
+        }
         OK
     })
 }
@@ -1133,6 +1173,13 @@ pub unsafe extern "C" fn sigmo_calls_set_video_enabled(engine: *mut SigmoCallsEn
 pub unsafe extern "C" fn sigmo_calls_set_data_mode(engine: *mut SigmoCallsEngine, mode: i32) -> i32 {
     with_engine(engine, |e| {
         let Some(mode) = data_mode(mode) else { return ERR_INVALID_ARGUMENT };
+        let clients = e.shared.group_clients();
+        if !clients.is_empty() {
+            for client in clients {
+                e.shared.call_manager().set_data_mode(client, mode);
+            }
+            return OK;
+        }
         match e.shared.call_manager.active_connection() {
             Ok(connection) => match connection.update_data_mode(mode) {
                 Ok(()) => OK,
@@ -1185,10 +1232,19 @@ pub unsafe extern "C" fn sigmo_calls_video_send_frame(
     })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn sigmo_calls_video_set_sink(f: Option<VideoFn>, user_data: *mut c_void) {
+fn set_sink(new: Option<(Sink, UserData)>) {
     // The write lock waits for a frame being delivered to the old sink.
     if let Ok(mut sink) = VIDEO_SINK.write() {
-        *sink = f.map(|f| (f, UserData(user_data)));
+        *sink = new;
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sigmo_calls_video_set_sink(f: Option<VideoFn>, user_data: *mut c_void) {
+    set_sink(f.map(|f| (Sink::Plain(f), UserData(user_data))));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sigmo_calls_video_set_remote_sink(f: Option<RemoteVideoFn>, user_data: *mut c_void) {
+    set_sink(f.map(|f| (Sink::Remote(f), UserData(user_data))));
 }

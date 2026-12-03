@@ -34,6 +34,8 @@ hkdf = "0.13"
 hmac = "0.13"
 sha2 = "0.11"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+# group calls: the token message of the group server (same version as libsignal-service)
+prost = "0.14"
 # calls: libsigmo_calls.so, loaded at run time
 sigmo-calls-sys = { path = "../sigmo-calls-sys", optional = true }
 

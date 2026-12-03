@@ -176,6 +176,44 @@ impl Net {
         }
     }
 
+    // ---------------------------------------------------------------------------------------- group calls
+
+    /// The SFU of group calls (Signal's calling server).
+    pub fn sfu_url(&self) -> &'static str {
+        match self {
+            Net::Signal(m) => service::sfu_url(m.registration_data().signal_servers),
+            // The demo plays the SFU itself (`demo::group_calls`); this address is never asked.
+            Net::Demo(_) => "https://sfu.demo.invalid",
+        }
+    }
+
+    /// The membership proof of the group `mk` for its group calls.
+    pub async fn group_call_token(&self, mk: &[u8; 32]) -> Result<Vec<u8>> {
+        match self {
+            Net::Signal(m) => {
+                let mut gm = m.groups_manager().await?;
+                let params = GroupSecretParams::derive_from_master_key(GroupMasterKey::new(*mk));
+                let auth = gm.get_authorization_for_today(&mut rand::rng(), params).await?;
+                service::group_call_token(&presage_ext::identified_push_service(m)?, auth).await
+            }
+            Net::Demo(_) => Ok(demo::group_calls::token(mk)),
+        }
+    }
+
+    /// An HTTP request of the calling library to the SFU: status and body.
+    pub async fn sfu_request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<Vec<u8>>,
+    ) -> Result<(u16, Vec<u8>)> {
+        match self {
+            Net::Signal(m) => service::sfu_request(m.registration_data().signal_servers, method, url, headers, body).await,
+            Net::Demo(_) => Err(anyhow!("no SFU in the demo")),
+        }
+    }
+
     // ------------------------------------------------------------------------------------------- profiles
 
     /// Fetches and decrypts the profile of `aci`; error `not_found` when there is none.

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The call engine as the core uses it: RingRTC's call manager for 1:1 calls in `libsigmo-calls.so` (crate
+//! The call engine as the core uses it: RingRTC's call manager for 1:1 and group calls in `libsigmo-calls.so` (crate
 //! `sigmo-calls-sys`, cargo feature `calls`). The core thread calls into it; its callbacks run on RingRTC's
 //! threads and only put an `Event` into a channel that the core thread reads (they never block and never touch
 //! the databases or presage).
 
 use std::time::Duration;
+
+use uuid::Uuid;
 
 use super::signaling::{HangupKind, Signal};
 
@@ -79,6 +81,186 @@ pub trait Engine {
     /// The signaling message of `Event::Send` went out (or could not be sent); RingRTC sends the next one only
     /// after this.
     fn message_sent(&self, call_id: u64, ok: bool) -> anyhow::Result<()>;
+
+    // Group calls (see `GroupEvent`). Engines without them answer `not_supported`.
+
+    /// An opaque call message (group calls, rings) from `sender`'s device; `age`: since it was sent.
+    fn received_call_message(&self, _sender: Uuid, _sender_device: u32, _local_device: u32, _message: Vec<u8>, _age: Duration) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+    /// The answer to `GroupEvent::Http`: status and body, None when the request failed.
+    fn http_response(&self, _request_id: u32, _response: Option<(u16, Vec<u8>)>) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+    /// Asks the SFU who is in the call of the group whose membership `proof` is given; `GroupEvent::PeekResult`.
+    fn group_peek(&self, _request_id: u32, _sfu_url: &str, _proof: Vec<u8>, _members: Vec<GroupMember>) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+    /// Creates the client of the group's call (group id: 32 bytes); audio levels every `levels_ms`.
+    fn group_create(&self, _group_id: &[u8], _sfu_url: &str, _levels_ms: u32) -> anyhow::Result<u32> {
+        anyhow::bail!("not_supported")
+    }
+    fn group_connect(&self, _client: u32) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+    fn group_join(&self, _client: u32) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+    /// Leaves the call; `GroupEvent::Ended` follows, then the client is deleted.
+    fn group_disconnect(&self, _client: u32) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+    fn group_delete(&self, _client: u32) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+    /// Lets the call ring at the other members (only when this device starts the call).
+    fn group_ring(&self, _client: u32) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+    fn group_set_proof(&self, _client: u32, _proof: Vec<u8>) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+    fn group_set_members(&self, _client: u32, _members: Vec<GroupMember>) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+    /// The sizes in which the participants are shown; the SFU sends matching video.
+    fn group_request_video(&self, _client: u32, _requests: Vec<VideoRequest>, _speaker_height: u16) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+    /// Ends a ring here and tells our other devices (`reason` None: silently).
+    fn cancel_group_ring(&self, _group_id: &[u8], _ring_id: i64, _reason: Option<RingCancel>) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
+}
+
+/// A member of a group for RingRTC: the ACI and the member's id in the group (the ACI encrypted with the group's
+/// secret parameters, as in the group state).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupMember {
+    pub aci: Uuid,
+    pub member_id: Vec<u8>,
+}
+
+/// What a peek shows of a group call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Peek {
+    /// Devices in the call: demux id and the person (None when RingRTC cannot tell who).
+    pub devices: Vec<(u32, Option<Uuid>)>,
+    /// Devices waiting to be let in (call links only).
+    pub pending: usize,
+    pub creator: Option<Uuid>,
+    /// The call's era (None: no call).
+    pub era: Option<String>,
+    pub max_devices: Option<u32>,
+}
+
+/// Another device in the joined group call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteDevice {
+    pub demux_id: u32,
+    pub aci: Option<Uuid>,
+    /// None: not known yet (no heartbeat).
+    pub audio_muted: Option<bool>,
+    pub video_muted: Option<bool>,
+    pub presenting: Option<bool>,
+    /// When it joined and when it last became the main speaker (ms, 0 = never).
+    pub added_ms: u64,
+    pub speaker_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connection {
+    NotConnected,
+    Connecting,
+    Connected,
+    Reconnecting,
+}
+
+/// Join state with this device's demux id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Join {
+    NotJoined,
+    Joining,
+    Pending(u32),
+    Joined(u32),
+}
+
+/// What happened to a ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingUpdate {
+    Requested,
+    Expired,
+    AcceptedElsewhere,
+    DeclinedElsewhere,
+    /// RingRTC answered busy itself (another call is active).
+    BusyLocally,
+    BusyElsewhere,
+    CancelledByRinger,
+}
+
+/// Why a ring is ended here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingCancel {
+    Declined,
+    Busy,
+}
+
+/// Why a group call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupEnd {
+    /// We left (`group_disconnect`).
+    Left,
+    ServerEnded,
+    Denied,
+    Removed,
+    /// Another call is active.
+    Busy,
+    Full,
+    ConnectionFailed,
+    JoinFailed,
+    Other,
+}
+
+/// An HTTP request of the engine to the SFU.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRequest {
+    pub method: reqwest::Method,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+}
+
+/// The video size wanted of one participant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoRequest {
+    pub demux_id: u32,
+    pub width: u16,
+    pub height: u16,
+}
+
+/// What the engine reports about group calls; `client` is the group call client of `group_create`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupEvent {
+    /// Send an opaque call message to one account.
+    SendMessage { recipient: Uuid, message: Vec<u8>, urgent: bool },
+    /// Send an opaque call message to all members of the group (group id), or only to `recipients`.
+    SendToGroup { group: Vec<u8>, message: Vec<u8>, urgent: bool, recipients: Vec<Uuid> },
+    /// Make the request and answer with `Engine::http_response`.
+    Http { request_id: u32, request: HttpRequest },
+    /// The client needs the membership proof (`group_set_proof`) or the member list (`group_set_members`).
+    NeedsProof { client: u32 },
+    NeedsMembers { client: u32 },
+    Connection { client: u32, state: Connection },
+    Join { client: u32, state: Join },
+    /// All other devices in the call.
+    Devices { client: u32, devices: Vec<RemoteDevice> },
+    Peek { client: u32, peek: Peek },
+    /// Answer to `group_peek`: the peek or the HTTP status of the failure.
+    PeekResult { request_id: u32, result: Result<Peek, u16> },
+    Ended { client: u32, reason: GroupEnd },
+    Ring { group: Vec<u8>, ring_id: i64, sender: Uuid, update: RingUpdate },
+    /// Audio levels (0 to 32767) of the microphone and of the other devices by demux id.
+    Levels { client: u32, own: u16, levels: Vec<(u32, u16)> },
 }
 
 /// A change of a call during its life.
@@ -132,6 +314,7 @@ pub enum Event {
     RemoteMedia { peer: String, video: bool, enabled: bool },
     /// The media of the active call go through a TURN server (or no longer do).
     Relayed { relayed: bool },
+    Group(GroupEvent),
 }
 
 /// The engine of this build for the account `me`, with its events sent to `events` (`demo`: the core runs in

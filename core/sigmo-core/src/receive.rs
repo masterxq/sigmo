@@ -831,12 +831,15 @@ fn action(core: &Rc<Core>, thread: &str, author: &str, dm: &DataMessage, outgoin
         }
         return Ok(true);
     }
+    if let Some(update) = &dm.group_call_update {
+        // A member joined or left a group call: one call message per call (Desktop), and a fresh look at the call.
+        crate::calls::group::update_message(core, thread, author, ts, update.era_id.as_deref());
+        return Ok(true);
+    }
     let note = if dm.pin_message.is_some() {
         "message_pinned"
     } else if dm.unpin_message.is_some() {
         "message_unpinned"
-    } else if dm.group_call_update.is_some() {
-        "group_call"
     } else if dm.payment.is_some() {
         "payment"
     } else if dm.gift_badge.is_some() {

@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! 1:1 voice and video calls (docs/schnittstelle.md "Anrufe"). RingRTC does the call itself (`engine`); the
-//! core carries its signaling over the normal sending and receiving paths (`signaling`), fetches TURN servers,
-//! applies the rules before anything rings, keeps the call history (`history`) and reports the active call
-//! (event `call_state`, query `call_active`). There is at most one call at a time.
+//! 1:1 voice and video calls (docs/schnittstelle.md "Anrufe") and group calls (`group`, "Gruppenanrufe").
+//! RingRTC does the call itself (`engine`); the core carries its signaling over the normal sending and receiving
+//! paths (`signaling`), fetches TURN servers, applies the rules before anything rings, keeps the call history
+//! (`history`) and reports the active call (event `call_state`, query `call_active`). There is at most one call
+//! at a time.
 
 pub mod engine;
+pub mod group;
 pub mod history;
 pub mod signaling;
 #[cfg(feature = "calls")]
 pub(crate) mod sys;
+#[cfg(test)]
+mod group_tests;
 #[cfg(test)]
 mod tests;
 
@@ -61,9 +65,17 @@ pub struct Calls {
     offers: RefCell<HashMap<u64, history::Call>>,
     /// Signaling messages go out one after another, in the order RingRTC made them.
     send_lock: tokio::sync::Mutex<()>,
+    pub(crate) group: group::State,
     /// Signaling messages of unit tests without the demo service, which never reach the network.
     #[cfg(test)]
     pub(crate) sent: RefCell<Vec<SentSignal>>,
+}
+
+impl Calls {
+    /// Whether a call is active (1:1 or group, also while it rings here).
+    pub fn busy(&self) -> bool {
+        self.active.borrow().is_some() || self.group.busy()
+    }
 }
 
 /// A signaling message as unit tests see it: peer, call id, device, signal.
@@ -129,7 +141,12 @@ fn engine(core: &Rc<Core>) -> Result<Rc<dyn Engine>> {
     }
     let me = Uuid::parse_str(core.db.borrow().self_aci()).map_err(|_| anyhow!("not_registered"))?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let e: Rc<dyn Engine> = engine::create(tx, me, core.demo.is_some())?.into();
+    let mut e = engine::create(tx.clone(), me, core.demo.is_some())?;
+    if let Some(server) = &core.demo {
+        // The demo has no SFU: its group calls are played there.
+        e = crate::demo::group_calls::wrap(server, e, tx);
+    }
+    let e: Rc<dyn Engine> = e.into();
     info!("call engine started");
     install(core, e.clone(), rx);
     Ok(e)
@@ -184,9 +201,10 @@ pub fn start(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let thread = cmd["thread"].as_str().unwrap_or_default();
     let peer = match ids::parse_thread(thread)? {
         ThreadRef::Contact(ServiceId::Aci(aci)) => Uuid::from(aci).to_string(),
+        ThreadRef::Group(_) => return group::start(core, cmd, thread),
         _ => bail!("not_supported"),
     };
-    if core.calls.active.borrow().is_some() {
+    if core.calls.busy() {
         bail!("busy");
     }
     if core.db.borrow().contact_blocked(&peer)? {
@@ -236,6 +254,9 @@ fn ringing_here(core: &Core, call_id: u64) -> bool {
 pub fn accept(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     require_available(core)?;
     let call_id = parse_call_id(cmd)?;
+    if core.calls.group.has(call_id) {
+        return group::accept(core, call_id, cmd["video"].as_bool().unwrap_or(false));
+    }
     if !ringing_here(core, call_id) {
         bail!("not_found");
     }
@@ -258,6 +279,9 @@ pub fn accept(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 pub fn decline(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     require_available(core)?;
     let call_id = parse_call_id(cmd)?;
+    if core.calls.group.has(call_id) {
+        return group::decline(core, call_id);
+    }
     if !ringing_here(core, call_id) {
         bail!("not_found");
     }
@@ -271,6 +295,9 @@ pub fn decline(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 pub fn hangup(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     require_available(core)?;
     let call_id = parse_call_id(cmd)?;
+    if core.calls.group.has(call_id) {
+        return group::hangup(core, call_id);
+    }
     if with_active(core, call_id, |a| {
         if a.call.incoming && a.state == "incoming" {
             a.declined = true;
@@ -290,6 +317,9 @@ pub fn set(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     require_available(core)?;
     let call_id = parse_call_id(cmd)?;
     let (mic, video) = (cmd["mic"].as_bool(), cmd["video"].as_bool());
+    if core.calls.group.has(call_id) {
+        return group::set(core, call_id, mic, video);
+    }
     if with_active(core, call_id, |a| {
         if let Some(m) = mic {
             a.mic = m;
@@ -317,6 +347,7 @@ pub fn set(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
 /// dropped (no events come from it after that).
 pub fn account_gone(core: &Core) {
     let e = core.calls.engine.borrow_mut().take();
+    group::account_gone(core, e.as_ref());
     core.calls.offers.borrow_mut().clear();
     let Some(mut a) = core.calls.active.borrow_mut().take() else { return };
     if let Some(e) = e {
@@ -331,7 +362,7 @@ pub fn account_gone(core: &Core) {
 
 /// The network became metered or no longer is (command `network`): the active call adapts its bit rate.
 pub fn network_changed(core: &Core) {
-    if core.calls.active.borrow().is_none() {
+    if !core.calls.busy() {
         return;
     }
     let e = core.calls.engine.borrow().clone();
@@ -383,18 +414,10 @@ pub async fn on_message(core: &Rc<Core>, content: &Content, cm: &CallMessage) {
     let meta = &content.metadata;
     let ServiceId::Aci(aci) = meta.sender else { return };
     let peer = Uuid::from(aci).to_string();
-    if peer == core.db.borrow().self_aci() {
-        // Our own devices send call messages only for group calls.
-        debug!("call message from our own device not handled");
-        return;
-    }
     let received = signaling::from_proto(cm);
     let dropped = signaling::dropped_parts(cm, &received);
     if dropped > 0 {
         debug!(dropped, "incomplete parts of a call message dropped");
-    }
-    if received.opaque.is_some() {
-        debug!("opaque call message (group calls) not handled");
     }
     let device = core.net().map(|n| n.account().device_id).unwrap_or(1);
     if !received.for_device(device) {
@@ -403,6 +426,13 @@ pub async fn on_message(core: &Rc<Core>, content: &Content, cm: &CallMessage) {
     }
     let sender_device = u32::from(meta.sender_device);
     let sent = meta.client_timestamp.timestamp_millis();
+    if let Some((data, _)) = received.opaque {
+        // Group calls and rings, also from our own devices (ring answered there).
+        opaque(core, Uuid::from(aci), sender_device, device, data, sent);
+    }
+    if peer == core.db.borrow().self_aci() {
+        return;
+    }
     for (call_id, signal) in received.signals {
         debug!(call_id, kind = signal.name(), sender_device, "call signaling received");
         match signal {
@@ -442,6 +472,21 @@ pub async fn on_message(core: &Rc<Core>, content: &Content, cm: &CallMessage) {
                 }
             }
         }
+    }
+}
+
+/// An opaque call message (group calls, rings) for the engine, which is started for it if needed.
+fn opaque(core: &Rc<Core>, sender: Uuid, sender_device: u32, device: u32, data: Vec<u8>, sent: i64) {
+    let e = match engine(core) {
+        Ok(e) => e,
+        Err(err) => {
+            debug!(error = %err, "opaque call message, but no call engine");
+            return;
+        }
+    };
+    let age = Duration::from_millis(u64::try_from(now_ms() - sent).unwrap_or(0));
+    if let Err(err) = e.received_call_message(sender, sender_device, device, data, age) {
+        debug!(error = %err, "opaque call message not taken");
     }
 }
 
@@ -582,6 +627,7 @@ pub(crate) fn on_event(core: &Rc<Core>, ev: Event) {
                 emit(core);
             }
         }
+        Event::Group(ev) => group::on_event(core, ev),
         Event::Relayed { relayed } => {
             let changed = core.calls.active.borrow_mut().as_mut().is_some_and(|a| {
                 let changed = a.relayed != relayed;

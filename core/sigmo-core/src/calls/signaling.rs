@@ -154,6 +154,12 @@ pub fn to_proto(call_id: u64, signal: &Signal, destination_device: Option<u32>) 
     cm
 }
 
+/// The call message carrying an opaque RingRTC message (group calls, rings); `urgent`: handle it at once.
+pub fn opaque_to_proto(data: Vec<u8>, urgent: bool) -> CallMessage {
+    let urgency = if urgent { call_message::opaque::Urgency::HandleImmediately } else { call_message::opaque::Urgency::Droppable };
+    CallMessage { opaque: Some(call_message::Opaque { data: Some(data), urgency: Some(urgency.into()) }), ..Default::default() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +229,7 @@ mod tests {
         assert_eq!(from_proto(&cm).opaque, Some((vec![1, 2, 3], true)));
         let cm = CallMessage { opaque: Some(call_message::Opaque { data: Some(vec![1]), urgency: None }), ..Default::default() };
         assert_eq!(from_proto(&cm).opaque, Some((vec![1], false)));
+        assert_eq!(from_proto(&opaque_to_proto(vec![4], true)).opaque, Some((vec![4], true)));
+        assert_eq!(from_proto(&opaque_to_proto(vec![5], false)).opaque, Some((vec![5], false)));
     }
 }

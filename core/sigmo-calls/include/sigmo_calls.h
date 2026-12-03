@@ -21,6 +21,11 @@
  *
  * Identity keys: the public identity keys of the remote and the local account, serialized without the leading key
  * type byte (32 bytes for Curve25519), as Signal Desktop passes them.
+ *
+ * Group calls (section "Group calls" below) go through Signal's SFU. As with Signal Desktop, the caller makes the
+ * HTTP requests of the SFU client (http_request callback, sigmo_calls_http_response()), gives the membership proof
+ * (the group call token of the group server) and the member list when asked, and sends the opaque call messages
+ * (rings, media keys) to members. UUIDs (ACIs) are 16 bytes, group ids 32 bytes.
  */
 #ifndef SIGMO_CALLS_H
 #define SIGMO_CALLS_H
@@ -34,7 +39,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; sigmo_calls_api_version() of the loaded library must return the same number. */
-#define SIGMO_CALLS_API_VERSION 2
+#define SIGMO_CALLS_API_VERSION 3
 
 /* Results of the functions returning int32_t. */
 #define SIGMO_CALLS_OK 0
@@ -124,6 +129,49 @@ extern "C" {
 #define SIGMO_CALLS_VIDEO_I420 0
 #define SIGMO_CALLS_VIDEO_NV12 1
 
+/* Group calls: connection state of a client (group_connection_state callback). */
+#define SIGMO_CALLS_GROUP_NOT_CONNECTED 0
+#define SIGMO_CALLS_GROUP_CONNECTING 1
+#define SIGMO_CALLS_GROUP_CONNECTED 2
+#define SIGMO_CALLS_GROUP_RECONNECTING 3
+
+/* Group calls: join state of a client (group_join_state callback); PENDING and JOINED come with the own demux id. */
+#define SIGMO_CALLS_GROUP_NOT_JOINED 0
+#define SIGMO_CALLS_GROUP_JOINING 1
+#define SIGMO_CALLS_GROUP_PENDING 2 /* waiting for an admin (call links) */
+#define SIGMO_CALLS_GROUP_JOINED 3
+
+/* Why a group call ended (group_ended callback). */
+#define SIGMO_CALLS_GROUP_END_LEFT 0              /* sigmo_calls_group_disconnect() */
+#define SIGMO_CALLS_GROUP_END_SERVER 1            /* the SFU ended it */
+#define SIGMO_CALLS_GROUP_END_DENIED 2            /* an admin denied joining (call links) */
+#define SIGMO_CALLS_GROUP_END_REMOVED 3           /* an admin removed this device */
+#define SIGMO_CALLS_GROUP_END_BUSY 4              /* another call is active */
+#define SIGMO_CALLS_GROUP_END_FULL 5              /* the call has the most devices it may have */
+#define SIGMO_CALLS_GROUP_END_CONNECTION_FAILED 6 /* ICE failed while connecting or after */
+#define SIGMO_CALLS_GROUP_END_JOIN_FAILED 7       /* the SFU did not let this device join */
+#define SIGMO_CALLS_GROUP_END_OTHER 8
+
+/* What happened to a group ring (group_ring callback; RingRTC's RingUpdate). */
+#define SIGMO_CALLS_RING_REQUESTED 0           /* sender rings this account */
+#define SIGMO_CALLS_RING_EXPIRED 1             /* it rang too long ago */
+#define SIGMO_CALLS_RING_ACCEPTED_ELSEWHERE 2  /* another device of ours joined */
+#define SIGMO_CALLS_RING_DECLINED_ELSEWHERE 3
+#define SIGMO_CALLS_RING_BUSY_LOCALLY 4        /* this device was in another call; the library answered busy */
+#define SIGMO_CALLS_RING_BUSY_ELSEWHERE 5
+#define SIGMO_CALLS_RING_CANCELLED 6           /* the sender ended the ring */
+
+/* Why this device ends a ring (sigmo_calls_cancel_group_ring()). */
+#define SIGMO_CALLS_RING_CANCEL_SILENT (-1) /* nothing goes to the other devices */
+#define SIGMO_CALLS_RING_CANCEL_DECLINED 0
+#define SIGMO_CALLS_RING_CANCEL_BUSY 1
+
+/* HTTP methods (http_request callback). */
+#define SIGMO_CALLS_HTTP_GET 0
+#define SIGMO_CALLS_HTTP_PUT 1
+#define SIGMO_CALLS_HTTP_POST 2
+#define SIGMO_CALLS_HTTP_DELETE 3
+
 /* Log levels (as Rust's log crate). */
 #define SIGMO_CALLS_LOG_ERROR 1
 #define SIGMO_CALLS_LOG_WARN 2
@@ -152,6 +200,67 @@ typedef struct SigmoCallsSignal {
     uint32_t hangup_device_id; /* HANGUP: device id of the hangup, 0 = none */
 } SigmoCallsSignal;
 
+typedef struct SigmoCallsHttpHeader {
+    const char *name;
+    const char *value;
+} SigmoCallsHttpHeader;
+
+/* An HTTP request of the SFU client; answer it with sigmo_calls_http_response(). */
+typedef struct SigmoCallsHttpRequest {
+    int32_t method; /* SIGMO_CALLS_HTTP_* */
+    const char *url;
+    const SigmoCallsHttpHeader *headers;
+    size_t header_count;
+    bool has_body;
+    SigmoCallsBytes body;
+} SigmoCallsHttpRequest;
+
+/* A member of a group: ACI and the ACI encrypted with the group's secret parameters (as in the group state). */
+typedef struct SigmoCallsGroupMember {
+    SigmoCallsBytes user_id;
+    SigmoCallsBytes member_id;
+} SigmoCallsGroupMember;
+
+typedef struct SigmoCallsPeekDevice {
+    uint32_t demux_id;
+    SigmoCallsBytes user_id; /* empty when the SFU's id matches no member */
+} SigmoCallsPeekDevice;
+
+/* Who is in a group call. */
+typedef struct SigmoCallsPeekInfo {
+    const SigmoCallsPeekDevice *devices;
+    size_t device_count;
+    size_t pending_count;   /* devices waiting to be let in (call links) */
+    SigmoCallsBytes creator; /* empty when unknown */
+    const char *era_id;     /* the call's era, NULL when no call runs */
+    uint32_t max_devices;   /* 0 = unknown */
+} SigmoCallsPeekInfo;
+
+/* Another device in a joined group call. Tri-state fields: -1 unknown (no heartbeat yet), 0 no, 1 yes. */
+typedef struct SigmoCallsRemoteDevice {
+    uint32_t demux_id;
+    SigmoCallsBytes user_id;
+    bool media_keys_received;
+    int8_t audio_muted;
+    int8_t video_muted;
+    int8_t presenting;
+    int8_t sharing_screen;
+    uint64_t added_time_ms;   /* when it joined (ms since the epoch) */
+    uint64_t speaker_time_ms; /* when it last became the main speaker, 0 = never */
+} SigmoCallsRemoteDevice;
+
+typedef struct SigmoCallsAudioLevel {
+    uint32_t demux_id;
+    uint16_t level; /* 0 to 32767 */
+} SigmoCallsAudioLevel;
+
+/* The size in which a device of a group call is shown (0 x 0: not shown). */
+typedef struct SigmoCallsVideoRequest {
+    uint32_t demux_id;
+    uint16_t width;
+    uint16_t height;
+} SigmoCallsVideoRequest;
+
 /* Callbacks of an engine; each may be NULL. See the notes on threads above. */
 typedef struct SigmoCallsCallbacks {
     /* Send a signaling message; report the result with sigmo_calls_message_sent()/_send_failed(). Offers and
@@ -172,6 +281,39 @@ typedef struct SigmoCallsCallbacks {
     void (*audio_levels)(void *user_data, const char *peer_id, uint16_t captured, uint16_t received);
     /* The bandwidth is too low for video (recovered = false) or good again (true). */
     void (*low_bandwidth_for_video)(void *user_data, const char *peer_id, bool recovered);
+
+    /* Group calls. client is the id of sigmo_calls_group_create(). */
+
+    /* Send an opaque call message to the members of group_id (rings), or only to the recipients (ACIs) when
+     * recipient_count is not 0; urgency as for send_call_message. */
+    void (*send_call_message_to_group)(void *user_data, SigmoCallsBytes group_id, SigmoCallsBytes message,
+                                       int32_t urgency, const SigmoCallsBytes *recipients, size_t recipient_count);
+    /* Make an HTTP request (to the SFU) and answer with sigmo_calls_http_response(). */
+    void (*http_request)(void *user_data, uint32_t request_id, const SigmoCallsHttpRequest *request);
+    /* The client needs the membership proof (sigmo_calls_group_set_membership_proof()) or the member list
+     * (sigmo_calls_group_set_members()). */
+    void (*group_request_membership_proof)(void *user_data, uint32_t client);
+    void (*group_request_members)(void *user_data, uint32_t client);
+    /* SIGMO_CALLS_GROUP_NOT_CONNECTED etc. */
+    void (*group_connection_state)(void *user_data, uint32_t client, int32_t state);
+    /* SIGMO_CALLS_GROUP_NOT_JOINED etc.; demux_id is this device's in the call (PENDING, JOINED), else 0. */
+    void (*group_join_state)(void *user_data, uint32_t client, int32_t state, uint32_t demux_id);
+    /* All other devices in the call, after every change. */
+    void (*group_remote_devices)(void *user_data, uint32_t client, const SigmoCallsRemoteDevice *devices,
+                                 size_t count);
+    /* Who is in the call, after every change, while connected. */
+    void (*group_peek_changed)(void *user_data, uint32_t client, const SigmoCallsPeekInfo *peek);
+    /* Answer of sigmo_calls_group_peek(): status 200 with the peek (no call: no devices), else the HTTP status of
+     * the failure (or 6xx/7xx when the request failed or the answer was unreadable) and NULL. */
+    void (*peek_result)(void *user_data, uint32_t request_id, uint16_t status, const SigmoCallsPeekInfo *peek);
+    /* The call ended for this client (SIGMO_CALLS_GROUP_END_*); delete the client then. */
+    void (*group_ended)(void *user_data, uint32_t client, int32_t reason);
+    /* A ring of sender in group_id changed (SIGMO_CALLS_RING_*). */
+    void (*group_ring)(void *user_data, SigmoCallsBytes group_id, int64_t ring_id, SigmoCallsBytes sender,
+                       int32_t update);
+    /* Audio levels of the microphone and of the other devices, at the interval given to sigmo_calls_group_create(). */
+    void (*group_audio_levels)(void *user_data, uint32_t client, uint16_t captured, const SigmoCallsAudioLevel *levels,
+                               size_t count);
 } SigmoCallsCallbacks;
 
 typedef struct SigmoCallsEngineConfig {
@@ -251,11 +393,44 @@ int32_t sigmo_calls_received_call_message(SigmoCallsEngine *engine, SigmoCallsBy
                                           uint32_t sender_device_id, uint32_t local_device_id,
                                           SigmoCallsBytes message, uint64_t age_ms);
 
-/* Microphone on/off (mute) and camera on/off; also tells the remote. May be called before the call connects. */
+/* Microphone on/off (mute) and camera on/off; also tells the remote (1:1 and group calls). May be called before the
+ * call connects; a new group call starts with the state set here. */
 int32_t sigmo_calls_set_audio_enabled(SigmoCallsEngine *engine, bool enabled);
 int32_t sigmo_calls_set_video_enabled(SigmoCallsEngine *engine, bool enabled);
-/* SIGMO_CALLS_DATA_MODE_* for the active call. */
+/* SIGMO_CALLS_DATA_MODE_* for the active call (1:1 or group). */
 int32_t sigmo_calls_set_data_mode(SigmoCallsEngine *engine, int32_t data_mode);
+
+/* Group calls. */
+
+/* The answer to an http_request: status 0 = the request failed (no answer). */
+int32_t sigmo_calls_http_response(SigmoCallsEngine *engine, uint32_t request_id, uint16_t status, SigmoCallsBytes body);
+/* Asks the SFU at sfu_url who is in the call of the group whose membership_proof is given; the answer comes as
+ * peek_result with request_id (chosen by the caller). Needs no group call client. */
+int32_t sigmo_calls_group_peek(SigmoCallsEngine *engine, uint32_t request_id, const char *sfu_url,
+                               SigmoCallsBytes membership_proof, const SigmoCallsGroupMember *members,
+                               size_t member_count);
+/* Creates the client of the call of group_id (32 bytes) at sfu_url; audio_levels_interval_ms as for proceed. Received
+ * video of the main engine goes to the remote sink with the senders' demux ids. */
+int32_t sigmo_calls_group_create(SigmoCallsEngine *engine, SigmoCallsBytes group_id, const char *sfu_url,
+                                 uint32_t audio_levels_interval_ms, uint32_t *client_out);
+/* Connects to the SFU (asks for proof and members), joins the call, leaves it (group_ended follows) and deletes the
+ * client after group_ended. */
+int32_t sigmo_calls_group_connect(SigmoCallsEngine *engine, uint32_t client);
+int32_t sigmo_calls_group_join(SigmoCallsEngine *engine, uint32_t client);
+int32_t sigmo_calls_group_disconnect(SigmoCallsEngine *engine, uint32_t client);
+int32_t sigmo_calls_group_delete(SigmoCallsEngine *engine, uint32_t client);
+/* Lets the call ring at all other members; only when this device starts the call (else the library ignores it). */
+int32_t sigmo_calls_group_ring(SigmoCallsEngine *engine, uint32_t client);
+int32_t sigmo_calls_group_set_membership_proof(SigmoCallsEngine *engine, uint32_t client, SigmoCallsBytes proof);
+int32_t sigmo_calls_group_set_members(SigmoCallsEngine *engine, uint32_t client, const SigmoCallsGroupMember *members,
+                                      size_t count);
+/* The sizes in which the devices are shown; the SFU sends video to match. */
+int32_t sigmo_calls_group_request_video(SigmoCallsEngine *engine, uint32_t client,
+                                        const SigmoCallsVideoRequest *requests, size_t count,
+                                        uint16_t active_speaker_height);
+/* Ends a ring here (SIGMO_CALLS_RING_CANCEL_*); declined and busy go to our other devices. */
+int32_t sigmo_calls_cancel_group_ring(SigmoCallsEngine *engine, SigmoCallsBytes group_id, int64_t ring_id,
+                                      int32_t reason);
 
 /* Video of the main engine, for the C++ side. */
 
@@ -268,6 +443,11 @@ int32_t sigmo_calls_video_send_frame(uint32_t width, uint32_t height, int32_t fo
 void sigmo_calls_video_set_sink(void (*fn)(void *user_data, uint32_t width, uint32_t height, const uint8_t *i420,
                                            size_t len),
                                 void *user_data);
+/* As sigmo_calls_video_set_sink(), with the demux id of the sending device of a group call (any number in 1:1
+ * calls); replaces the sink set by either function. sigmo_calls_video_set_sink() is the older form without it. */
+void sigmo_calls_video_set_remote_sink(void (*fn)(void *user_data, uint32_t demux_id, uint32_t width, uint32_t height,
+                                                  const uint8_t *i420, size_t len),
+                                       void *user_data);
 
 #ifdef __cplusplus
 }

@@ -267,6 +267,63 @@ pub async fn storage_write(push: &PushService, auth: &HttpAuth, op: WriteOperati
     Ok(None)
 }
 
+// Group calls: the membership proof for Signal's SFU and the SFU's HTTP requests.
+
+/// `GroupExternalCredential` of Signal's `Groups.proto`: the token that proves membership of a group to the SFU.
+#[derive(Clone, PartialEq, prost::Message)]
+struct GroupExternalCredential {
+    #[prost(string, tag = "1")]
+    token: String,
+}
+
+/// The group call token of a group (`GET /v1/groups/token` with the group's credential), as Signal Desktop's
+/// `fetchMembershipProof`; RingRTC takes its bytes as membership proof.
+pub async fn group_call_token(push: &PushService, auth: HttpAuth) -> Result<Vec<u8>> {
+    let body = get_bytes(push, Endpoint::storage("/v1/groups/token"), HttpAuthOverride::Identified(auth), "group call token")
+        .await?;
+    let credential = GroupExternalCredential::decode(body.as_slice())?;
+    if credential.token.is_empty() {
+        bail!("group call token: empty");
+    }
+    Ok(credential.token.into_bytes())
+}
+
+/// The SFU of group calls. Its certificate comes from Signal's own certificate authority, which the service
+/// configuration carries.
+pub fn sfu_url(servers: SignalServers) -> &'static str {
+    match servers {
+        SignalServers::Production => "https://sfu.voip.signal.org",
+        SignalServers::Staging => "https://sfu.staging.voip.signal.org",
+    }
+}
+
+/// An HTTP request of the calling library (only to the SFU, with the headers RingRTC set); answers status and body.
+/// Error statuses are answers too: RingRTC needs them (404: no call, 413: call full).
+pub async fn sfu_request(
+    servers: SignalServers,
+    method: Method,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<Vec<u8>>,
+) -> Result<(u16, Vec<u8>)> {
+    let url = url::Url::parse(url).context("sfu url")?;
+    let sfu = url::Url::parse(sfu_url(servers))?;
+    if url.scheme() != "https" || url.host_str() != sfu.host_str() {
+        bail!("request of the calling library to another host than the SFU refused");
+    }
+    let push = PushService::new(servers, None, USER_AGENT);
+    let mut request = push.request(method, Endpoint::Absolute(url), HttpAuthOverride::Unidentified)?;
+    for (name, value) in headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    if let Some(body) = body {
+        request = request.body(body);
+    }
+    let response = request.send().await.context("sfu request")?;
+    let status = response.status().as_u16();
+    Ok((status, response.bytes().await?.to_vec()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

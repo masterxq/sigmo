@@ -17,8 +17,14 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
+mod group;
+pub use group::{
+    ConnectionState, GroupEndReason, GroupEvent, GroupMember, HttpMethod, HttpRequest, JoinState, PeekInfo,
+    RemoteDevice, RingCancelReason, RingUpdate, VideoRequest,
+};
+
 /// Version of the C interface this crate is written against (`SIGMO_CALLS_API_VERSION`).
-pub const API_VERSION: u32 = 2;
+pub const API_VERSION: u32 = 3;
 
 /// RingRTC's 64-bit call id (CallMessage `id`).
 pub type CallId = u64;
@@ -216,6 +222,7 @@ pub enum Event {
         peer: String,
         recovered: bool,
     },
+    Group(GroupEvent),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -354,6 +361,7 @@ mod ffi {
         pub network_route: Option<unsafe extern "C" fn(*mut c_void, *const c_char, i32, bool, bool)>,
         pub audio_levels: Option<unsafe extern "C" fn(*mut c_void, *const c_char, u16, u16)>,
         pub low_bandwidth_for_video: Option<unsafe extern "C" fn(*mut c_void, *const c_char, bool)>,
+        pub group: super::group::ffi::GroupCallbacks,
     }
 
     #[repr(C)]
@@ -419,6 +427,7 @@ struct Api {
     set_audio_enabled: unsafe extern "C" fn(*mut ffi::Engine, bool) -> i32,
     set_video_enabled: unsafe extern "C" fn(*mut ffi::Engine, bool) -> i32,
     set_data_mode: unsafe extern "C" fn(*mut ffi::Engine, i32) -> i32,
+    group: group::GroupApi,
     _lib: libloading::Library,
 }
 
@@ -465,6 +474,20 @@ fn load() -> std::result::Result<Api, String> {
         set_audio_enabled: sym!("sigmo_calls_set_audio_enabled"),
         set_video_enabled: sym!("sigmo_calls_set_video_enabled"),
         set_data_mode: sym!("sigmo_calls_set_data_mode"),
+        group: group::GroupApi {
+            http_response: sym!("sigmo_calls_http_response"),
+            peek: sym!("sigmo_calls_group_peek"),
+            create: sym!("sigmo_calls_group_create"),
+            connect: sym!("sigmo_calls_group_connect"),
+            join: sym!("sigmo_calls_group_join"),
+            disconnect: sym!("sigmo_calls_group_disconnect"),
+            delete: sym!("sigmo_calls_group_delete"),
+            ring: sym!("sigmo_calls_group_ring"),
+            set_membership_proof: sym!("sigmo_calls_group_set_membership_proof"),
+            set_members: sym!("sigmo_calls_group_set_members"),
+            request_video: sym!("sigmo_calls_group_request_video"),
+            cancel_ring: sym!("sigmo_calls_cancel_group_ring"),
+        },
         _lib: lib,
     })
 }
@@ -796,6 +819,7 @@ impl Engine {
             network_route: Some(on_network_route),
             audio_levels: Some(on_audio_levels),
             low_bandwidth_for_video: Some(on_low_bandwidth),
+            group: group::callbacks(),
         };
         let handler: *mut Handler = Box::into_raw(Box::new(Box::new(handler)));
         let mut raw = std::ptr::null_mut();

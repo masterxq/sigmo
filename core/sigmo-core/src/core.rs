@@ -378,6 +378,10 @@ async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
         Ok(n) => tracing::info!(count = n, "interrupted downloads reset"),
         Err(e) => warn!(error = %e, "cannot reset interrupted downloads"),
     }
+    // Whether the group calls seen before still run is known only after the next peek.
+    if let Err(e) = core.db.borrow().clear_group_calls() {
+        warn!(error = %e, "cannot forget the group calls seen before");
+    }
     // A demo core loaded its account before the start returned.
     if core.demo.is_none() {
         crate::account::load_on_start(&core).await;
@@ -470,6 +474,8 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "call_decline" => crate::calls::decline(core, cmd),
         "call_hangup" => crate::calls::hangup(core, cmd),
         "call_set" => crate::calls::set(core, cmd),
+        "call_video_request" => crate::calls::group::video_request(core, cmd),
+        "group_call_peek" => crate::calls::group::peek_command(core, cmd).await,
         "call_log_delete" => crate::calls::history::delete(core, cmd),
         "call_log_clear" => crate::calls::history::clear(core),
         "demo" => crate::demo::command(core, cmd).await,

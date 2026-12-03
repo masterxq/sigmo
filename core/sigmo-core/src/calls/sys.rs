@@ -2,13 +2,18 @@
 //! The engine of builds with the `calls` feature: `libsigmo_calls.so` through `sigmo-calls-sys`. Its events
 //! arrive on RingRTC's threads; the handler only translates them and puts them into the core's channel.
 
+use std::time::Duration;
+
 use anyhow::{anyhow, Result};
 use sigmo_calls_sys as sys;
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, error, trace, warn};
 use uuid::Uuid;
 
-use super::engine::{EndReason, Engine, Event, IceServer, Offer, State};
+use super::engine::{
+    Connection, EndReason, Engine, Event, GroupEnd, GroupEvent, GroupMember, HttpRequest, IceServer, Join, Offer, Peek,
+    RemoteDevice, RingCancel, RingUpdate, State, VideoRequest,
+};
 use super::signaling::{HangupKind, Signal};
 
 /// The main engine of the process (the C++ side sends and shows video through it). Its audio is the audio devices,
@@ -218,11 +223,122 @@ pub(crate) fn translate(ev: sys::Event) -> Option<Event> {
         sys::Event::NetworkRoute { local_relayed, remote_relayed, .. } => {
             Event::Relayed { relayed: local_relayed || remote_relayed }
         }
-        // Group calls, audio levels and bandwidth hints are not used yet.
-        sys::Event::SendCallMessage { .. } | sys::Event::AudioLevels { .. } | sys::Event::LowBandwidthForVideo { .. } => {
-            return None
-        }
+        sys::Event::SendCallMessage { recipient_uuid, message, urgent } => Event::Group(GroupEvent::SendMessage {
+            recipient: Uuid::from_slice(&recipient_uuid).ok()?,
+            message,
+            urgent,
+        }),
+        sys::Event::Group(g) => Event::Group(translate_group(g)?),
+        // Audio levels and bandwidth hints of 1:1 calls are not used.
+        sys::Event::AudioLevels { .. } | sys::Event::LowBandwidthForVideo { .. } => return None,
     })
+}
+
+fn peek_of(p: sys::PeekInfo) -> Peek {
+    Peek {
+        devices: p.devices.into_iter().map(|(demux, user)| (demux, Uuid::from_slice(&user).ok())).collect(),
+        pending: p.pending_count,
+        creator: Uuid::from_slice(&p.creator).ok(),
+        era: p.era_id,
+        max_devices: (p.max_devices > 0).then_some(p.max_devices),
+    }
+}
+
+/// A group call event of the library as the core sees it.
+pub(crate) fn translate_group(g: sys::GroupEvent) -> Option<GroupEvent> {
+    use sys::GroupEvent as G;
+    Some(match g {
+        G::SendToGroup { group_id, message, urgent, recipients } => GroupEvent::SendToGroup {
+            group: group_id,
+            message,
+            urgent,
+            recipients: recipients.iter().filter_map(|r| Uuid::from_slice(r).ok()).collect(),
+        },
+        G::Http { request_id, request } => GroupEvent::Http {
+            request_id,
+            request: HttpRequest {
+                method: match request.method {
+                    sys::HttpMethod::Get => reqwest::Method::GET,
+                    sys::HttpMethod::Put => reqwest::Method::PUT,
+                    sys::HttpMethod::Post => reqwest::Method::POST,
+                    sys::HttpMethod::Delete => reqwest::Method::DELETE,
+                },
+                url: request.url,
+                headers: request.headers,
+                body: request.body,
+            },
+        },
+        G::RequestMembershipProof { client } => GroupEvent::NeedsProof { client },
+        G::RequestMembers { client } => GroupEvent::NeedsMembers { client },
+        G::Connection { client, state } => GroupEvent::Connection {
+            client,
+            state: match state {
+                sys::ConnectionState::NotConnected => Connection::NotConnected,
+                sys::ConnectionState::Connecting => Connection::Connecting,
+                sys::ConnectionState::Connected => Connection::Connected,
+                sys::ConnectionState::Reconnecting => Connection::Reconnecting,
+            },
+        },
+        G::Join { client, state } => GroupEvent::Join {
+            client,
+            state: match state {
+                sys::JoinState::NotJoined => Join::NotJoined,
+                sys::JoinState::Joining => Join::Joining,
+                sys::JoinState::Pending(d) => Join::Pending(d),
+                sys::JoinState::Joined(d) => Join::Joined(d),
+            },
+        },
+        G::RemoteDevices { client, devices } => GroupEvent::Devices {
+            client,
+            devices: devices
+                .into_iter()
+                .map(|d| RemoteDevice {
+                    demux_id: d.demux_id,
+                    aci: Uuid::from_slice(&d.user_id).ok(),
+                    audio_muted: d.audio_muted,
+                    video_muted: d.video_muted,
+                    presenting: d.presenting.or(d.sharing_screen),
+                    added_ms: d.added_time_ms,
+                    speaker_ms: d.speaker_time_ms,
+                })
+                .collect(),
+        },
+        G::PeekChanged { client, peek } => GroupEvent::Peek { client, peek: peek_of(peek) },
+        G::PeekResult { request_id, result } => GroupEvent::PeekResult { request_id, result: result.map(peek_of) },
+        G::Ended { client, reason } => GroupEvent::Ended {
+            client,
+            reason: match reason {
+                sys::GroupEndReason::Left => GroupEnd::Left,
+                sys::GroupEndReason::ServerEnded => GroupEnd::ServerEnded,
+                sys::GroupEndReason::Denied => GroupEnd::Denied,
+                sys::GroupEndReason::Removed => GroupEnd::Removed,
+                sys::GroupEndReason::Busy => GroupEnd::Busy,
+                sys::GroupEndReason::Full => GroupEnd::Full,
+                sys::GroupEndReason::ConnectionFailed => GroupEnd::ConnectionFailed,
+                sys::GroupEndReason::JoinFailed => GroupEnd::JoinFailed,
+                sys::GroupEndReason::Other => GroupEnd::Other,
+            },
+        },
+        G::Ring { group_id, ring_id, sender, update } => GroupEvent::Ring {
+            group: group_id,
+            ring_id,
+            sender: Uuid::from_slice(&sender).ok()?,
+            update: match update {
+                sys::RingUpdate::Requested => RingUpdate::Requested,
+                sys::RingUpdate::Expired => RingUpdate::Expired,
+                sys::RingUpdate::AcceptedElsewhere => RingUpdate::AcceptedElsewhere,
+                sys::RingUpdate::DeclinedElsewhere => RingUpdate::DeclinedElsewhere,
+                sys::RingUpdate::BusyLocally => RingUpdate::BusyLocally,
+                sys::RingUpdate::BusyElsewhere => RingUpdate::BusyElsewhere,
+                sys::RingUpdate::Cancelled => RingUpdate::CancelledByRinger,
+            },
+        },
+        G::AudioLevels { client, captured, levels } => GroupEvent::Levels { client, own: captured, levels },
+    })
+}
+
+fn members_to_sys(members: Vec<GroupMember>) -> Vec<sys::GroupMember> {
+    members.into_iter().map(|m| sys::GroupMember { user_id: m.aci.as_bytes().to_vec(), member_id: m.member_id }).collect()
 }
 
 fn end_reason(r: sys::EndReason) -> EndReason {
@@ -325,6 +441,66 @@ impl Engine for SysEngine {
 
     fn message_sent(&self, call_id: u64, ok: bool) -> Result<()> {
         if ok { self.0.message_sent(call_id) } else { self.0.message_send_failed(call_id) }.map_err(error)
+    }
+
+    fn received_call_message(&self, sender: Uuid, sender_device: u32, local_device: u32, message: Vec<u8>, age: Duration) -> Result<()> {
+        self.0.received_call_message(sender.as_bytes(), sender_device, local_device, &message, age).map_err(error)
+    }
+
+    fn http_response(&self, request_id: u32, response: Option<(u16, Vec<u8>)>) -> Result<()> {
+        self.0.http_response(request_id, response.as_ref().map(|(s, b)| (*s, b.as_slice()))).map_err(error)
+    }
+
+    fn group_peek(&self, request_id: u32, sfu_url: &str, proof: Vec<u8>, members: Vec<GroupMember>) -> Result<()> {
+        self.0.group_peek(request_id, sfu_url, &proof, &members_to_sys(members)).map_err(error)
+    }
+
+    fn group_create(&self, group_id: &[u8], sfu_url: &str, levels_ms: u32) -> Result<u32> {
+        self.0.group_create(group_id, sfu_url, levels_ms).map_err(error)
+    }
+
+    fn group_connect(&self, client: u32) -> Result<()> {
+        self.0.group_connect(client).map_err(error)
+    }
+
+    fn group_join(&self, client: u32) -> Result<()> {
+        self.0.group_join(client).map_err(error)
+    }
+
+    fn group_disconnect(&self, client: u32) -> Result<()> {
+        self.0.group_disconnect(client).map_err(error)
+    }
+
+    fn group_delete(&self, client: u32) -> Result<()> {
+        self.0.group_delete(client).map_err(error)
+    }
+
+    fn group_ring(&self, client: u32) -> Result<()> {
+        self.0.group_ring(client).map_err(error)
+    }
+
+    fn group_set_proof(&self, client: u32, proof: Vec<u8>) -> Result<()> {
+        self.0.group_set_membership_proof(client, &proof).map_err(error)
+    }
+
+    fn group_set_members(&self, client: u32, members: Vec<GroupMember>) -> Result<()> {
+        self.0.group_set_members(client, &members_to_sys(members)).map_err(error)
+    }
+
+    fn group_request_video(&self, client: u32, requests: Vec<VideoRequest>, speaker_height: u16) -> Result<()> {
+        let requests: Vec<sys::VideoRequest> = requests
+            .into_iter()
+            .map(|r| sys::VideoRequest { demux_id: r.demux_id, width: r.width, height: r.height })
+            .collect();
+        self.0.group_request_video(client, &requests, speaker_height).map_err(error)
+    }
+
+    fn cancel_group_ring(&self, group_id: &[u8], ring_id: i64, reason: Option<RingCancel>) -> Result<()> {
+        let reason = reason.map(|r| match r {
+            RingCancel::Declined => sys::RingCancelReason::Declined,
+            RingCancel::Busy => sys::RingCancelReason::Busy,
+        });
+        self.0.cancel_group_ring(group_id, ring_id, reason).map_err(error)
     }
 }
 

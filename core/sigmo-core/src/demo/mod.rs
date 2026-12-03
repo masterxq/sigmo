@@ -10,6 +10,7 @@
 
 mod calls;
 mod fixtures;
+pub(crate) mod group_calls;
 mod storage_service;
 pub mod media;
 #[cfg(test)]
@@ -148,6 +149,8 @@ pub struct Server {
     auth_answers: RefCell<VecDeque<Value>>,
     /// The other end of calls with demo people.
     calls: calls::Peer,
+    /// The SFU of group calls with demo people.
+    group_calls: Rc<group_calls::Sfu>,
 }
 
 const OWN_NUMBER: &str = "+4915100000000";
@@ -206,6 +209,7 @@ impl Server {
             removed: Cell::new(false),
             auth_answers: RefCell::new(VecDeque::new()),
             calls: Default::default(),
+            group_calls: Default::default(),
         }
     }
 
@@ -739,7 +743,7 @@ impl Server {
     }
 
     /// The master key of a group of the demo service by its thread id.
-    fn group_key(&self, thread: &str) -> Result<[u8; 32]> {
+    pub(crate) fn group_key(&self, thread: &str) -> Result<[u8; 32]> {
         self.groups
             .borrow()
             .keys()
@@ -877,7 +881,7 @@ impl Server {
         }
     }
 
-    fn group_context(&self, mk: &[u8; 32]) -> proto::GroupContextV2 {
+    pub(crate) fn group_context(&self, mk: &[u8; 32]) -> proto::GroupContextV2 {
         let revision = self.groups.borrow().get(mk).map(|g| g.version).unwrap_or(0);
         proto::GroupContextV2 { master_key: Some(mk.to_vec()), revision: Some(revision), group_change: None }
     }
@@ -1058,6 +1062,12 @@ pub async fn command(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
             (_, Some(_)) => bail!("not_supported"),
         },
         "call_end" => server.calls.end()?,
+        "group_call" => {
+            let from = cmd["from"].as_str().map(|key| server.person_by_key(key).aci);
+            let (ring, video) = (cmd["ring"].as_bool().unwrap_or(false), cmd["video"].as_bool().unwrap_or(false));
+            server.demo_group_call(&group_calls::group_of(thread)?, from, ring, video)?
+        }
+        "group_call_end" => server.demo_group_call_end(&group_calls::group_of(thread)?)?,
         "send_captcha" => *server.challenge.borrow_mut() = Some(format!("demo-{}", Uuid::new_v4())),
         "ask_to_join" => server.ask_to_join(thread, cmd["who"].as_str().unwrap_or("paula"))?,
         "answer_join" => {
