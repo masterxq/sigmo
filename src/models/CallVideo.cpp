@@ -65,6 +65,11 @@ CallVideo::CallVideo(QObject *parent)
 
 CallVideo::~CallVideo()
 {
+    shutdown();
+}
+
+void CallVideo::shutdown()
+{
 #if defined(SIGMO_HAVE_CALLS) && SIGMO_HAVE_CALLS
     // Returns once a running call of the sink has ended.
     sigmo_calls_video_set_remote_sink(nullptr, nullptr);

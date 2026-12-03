@@ -75,6 +75,8 @@ private:
     void setCount(int count);
     void requestAccess();
     void openRemote();
+    // Stops listening for the answer of the access request.
+    void stopListening();
     void enumerate();
     void launch();
     void fail(const QString &message);
@@ -89,7 +91,11 @@ private:
     int m_fd = -1;
     bool m_wanted = false;
     bool m_requesting = false;
+    // Object path of the portal's answer to the running access request.
+    QString m_request;
     GstElement *m_pipeline = nullptr;
+    // Counts the pipelines launched: a late error of an earlier one (switching cameras) does not end the current.
+    quint64 m_generation = 0;
     DeviceOrientation *m_orientation;
     // Of the running camera, for the streaming thread: its mounting rotation and whether it faces the user.
     std::atomic<int> m_mountRotation{0};

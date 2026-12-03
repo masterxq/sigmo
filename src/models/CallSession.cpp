@@ -99,6 +99,11 @@ void CallSession::switchCamera()
     m_video->switchCamera();
 }
 
+void CallSession::shutdown()
+{
+    m_video->shutdown();
+}
+
 void CallSession::setParticipantVideoSink(int demuxId, QVideoSink *sink)
 {
     m_video->setParticipantSink(quint32(demuxId), sink);

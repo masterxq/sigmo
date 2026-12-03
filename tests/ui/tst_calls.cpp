@@ -177,8 +177,14 @@ private Q_SLOTS:
     {
         tap(callItem(u"micButton"_s));
         QTRY_VERIFY(!call->mic());
+        QVERIFY(callItem(u"micButton"_s)->property("checked").toBool());
         tap(callItem(u"micButton"_s));
         QTRY_VERIFY(call->mic());
+        // The button shows the call's state, also after a tap and a change made elsewhere.
+        call->setMic(false);
+        QTRY_VERIFY(callItem(u"micButton"_s)->property("checked").toBool());
+        call->setMic(true);
+        QTRY_VERIFY(!callItem(u"micButton"_s)->property("checked").toBool());
         tap(callItem(u"hangupButton"_s));
         waitEndedAndClosed();
         QCOMPARE(call->reason(), u"hangup_local"_s);

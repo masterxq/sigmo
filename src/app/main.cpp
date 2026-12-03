@@ -7,6 +7,7 @@
 #include "demo/DemoSession.h"
 #include "log/Log.h"
 #include "log/LogCategories.h"
+#include "models/CallSession.h"
 #include "models/SigmoApi.h"
 #include "models/PerfDiagnostics.h"
 #include "models/SigmoModels.h"
@@ -313,6 +314,8 @@ int main(int argc, char *argv[])
     while (core->busyCommands().contains(u"set_draft"_s) && waited.elapsed() < 2000) {
         QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 50);
     }
+    // A running call: the camera stops and no frame reaches the UI objects, which live on; the core hangs up.
+    api->call()->shutdown();
     core->shutdown();
     qCInfo(lcMain) << "core stopped, exiting";
     return rc;

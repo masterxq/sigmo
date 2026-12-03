@@ -206,8 +206,12 @@ void CallLogModel::onEvent(const QString &type, const QJsonObject &payload)
             reload();
             return;
         }
-        m_threads.clear();
-        if (!m_rows.isEmpty())
-            Q_EMIT dataChanged(index(0), index(count() - 1), {TitleRole, AvatarRole});
+        // Only that chat's rows (thread_updated comes with every new message of any chat).
+        const QString thread = payload.value(u"thread").toObject().value(u"id").toString();
+        m_threads.remove(thread);
+        for (int i = 0; i < m_rows.size(); ++i) {
+            if (m_rows.at(i).value(u"thread"_s).toString() == thread)
+                Q_EMIT dataChanged(index(i), index(i), {TitleRole, AvatarRole});
+        }
     }
 }

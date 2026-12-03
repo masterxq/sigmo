@@ -108,7 +108,8 @@ Kirigami.Page {
             height: tiles.cellHeight
         }
 
-        // The SFU sends each device's video in the size of its tile; tiles out of view get none.
+        // The SFU sends each device's video in the size of its tile; tiles out of view get none, and none at all
+        // while the tiles are hidden or the page is gone (back to the chats).
         function requestSizes() {
             const ratio = Screen.devicePixelRatio || 1;
             const requests = [];
@@ -126,10 +127,16 @@ Kirigami.Page {
         onCountChanged: sizeTimer.restart()
         onContentYChanged: sizeTimer.restart()
         onVisibleChanged: sizeTimer.restart()
+        Component.onDestruction: page.call.requestVideo([])
+        // A device that came while another left keeps the count.
+        Connections {
+            target: page.call.participants
+            function onRowsInserted() { sizeTimer.restart() }
+        }
         Timer {
             id: sizeTimer
             interval: 300
-            onTriggered: if (tiles.visible) tiles.requestSizes()
+            onTriggered: tiles.visible ? tiles.requestSizes() : page.call.requestVideo([])
         }
     }
 
@@ -287,7 +294,6 @@ Kirigami.Page {
 
         CallButton {
             objectName: "micButton"
-            checkable: true
             checked: !page.call.mic
             icon.name: page.call.mic ? "audio-input-microphone-symbolic" : "microphone-sensitivity-muted-symbolic"
             text: page.call.mic ? i18nc("@action:button turn the own microphone off", "Mute")
@@ -296,7 +302,6 @@ Kirigami.Page {
         }
         CallButton {
             objectName: "cameraButton"
-            checkable: true
             checked: page.call.localVideo
             enabled: page.call.cameraAvailable
             icon.name: page.call.localVideo ? "camera-video-symbolic" : "video-off-symbolic"

@@ -4,6 +4,8 @@
 #include "log/LogCategories.h"
 #include "sync/SyncPorts.h"
 
+#include <KLocalizedString>
+
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
@@ -64,7 +66,8 @@ void CallInhibitor::inhibitScreen()
     m_screenPending = true;
     auto msg = QDBusMessage::createMethodCall(ScreenSaverService, ScreenSaverPath, ScreenSaverInterface, u"Inhibit"_s);
     const QString app = QGuiApplication::desktopFileName().isEmpty() ? u"Sigmo"_s : QGuiApplication::desktopFileName();
-    msg << app << u"Video call"_s;
+    // Shown by Plasma's power settings and battery applet.
+    msg << app << i18nc("@info reason why the screen stays on", "Video call");
     auto *watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(msg, 5000), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
         w->deleteLater();

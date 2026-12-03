@@ -116,10 +116,10 @@ Kirigami.Page {
         onActivated: page.openSearch()
     }
 
-    // Above the messages: the running call (one column; two columns show it over the chat list), a call in the
-    // group that this device is not in, the search.
+    // Above the messages: the running call (one column, or two with the list folded to a rail or hidden; a full list
+    // shows it itself), a call in the group that this device is not in, the search.
     // (Their own conditions: an item in a hidden parent reads as invisible, the header would stay hidden.)
-    readonly property bool showCallBar: Sigmo.call.active && !win.twoColumns && !win.callPageShown
+    readonly property bool showCallBar: Sigmo.call.active && (!win.twoColumns || win.listMode !== "full") && !win.callPageShown
     header: ColumnLayout {
         spacing: 0
         visible: page.showCallBar || groupCallBar.wanted || page.searching

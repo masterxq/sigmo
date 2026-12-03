@@ -28,6 +28,7 @@ namespace
 const QString PortalService = u"org.freedesktop.portal.Desktop"_s;
 const QString PortalPath = u"/org/freedesktop/portal/desktop"_s;
 const QString CameraInterface = u"org.freedesktop.portal.Camera"_s;
+const QString RequestInterface = u"org.freedesktop.portal.Request"_s;
 
 // I420 of at most 720p at up to 30 frames per second, square pixels: what a call sends.
 const char *const Convert = "videoconvert ! videoscale ! videorate ! "
@@ -170,9 +171,8 @@ void CameraCapture::requestAccess()
     // The portal answers on a request object whose path follows from our name and the token; listen before asking.
     const QString token = u"sigmo%1"_s.arg(QRandomGenerator::global()->generate());
     const QString sender = bus.baseService().mid(1).replace(u'.', u'_');
-    const QString request = u"/org/freedesktop/portal/desktop/request/%1/%2"_s.arg(sender, token);
-    bus.connect(PortalService, request, u"org.freedesktop.portal.Request"_s, u"Response"_s, this,
-                SLOT(onAccessResponse(uint, QVariantMap)));
+    m_request = u"/org/freedesktop/portal/desktop/request/%1/%2"_s.arg(sender, token);
+    bus.connect(PortalService, m_request, RequestInterface, u"Response"_s, this, SLOT(onAccessResponse(uint, QVariantMap)));
     auto msg = QDBusMessage::createMethodCall(PortalService, PortalPath, CameraInterface, u"AccessCamera"_s);
     msg << QVariantMap{{u"handle_token"_s, token}};
     auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg, 5000), this);
@@ -180,14 +180,22 @@ void CameraCapture::requestAccess()
         w->deleteLater();
         if (w->isError()) {
             m_requesting = false;
+            stopListening();
             fail(u"camera portal refused: "_s + w->error().message());
         }
     });
 }
 
+void CameraCapture::stopListening()
+{
+    QDBusConnection::sessionBus().disconnect(PortalService, std::exchange(m_request, QString()), RequestInterface, u"Response"_s,
+                                             this, SLOT(onAccessResponse(uint, QVariantMap)));
+}
+
 void CameraCapture::onAccessResponse(uint response, const QVariantMap &)
 {
     m_requesting = false;
+    stopListening();
     if (response != 0) {
         fail(u"camera access not granted (%1)"_s.arg(response));
         return;
@@ -288,23 +296,36 @@ void CameraCapture::launch()
     };
     gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, this, nullptr);
     gst_object_unref(sink);
-    // Errors come on the streaming threads; the pipeline is ended in the Qt thread.
+    // Errors come on the streaming threads; the pipeline is ended in the Qt thread, if it is still the current one.
+    struct BusContext {
+        CameraCapture *capture;
+        quint64 generation;
+    };
+    const quint64 generation = ++m_generation;
     GstBus *bus = gst_element_get_bus(pipeline);
     gst_bus_set_sync_handler(
         bus,
-        [](GstBus *, GstMessage *message, gpointer self) {
+        [](GstBus *, GstMessage *message, gpointer data) {
             if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR) {
                 GError *err = nullptr;
                 gst_message_parse_error(message, &err, nullptr);
                 const QString text = err ? QString::fromUtf8(err->message) : QString();
                 if (err)
                     g_error_free(err);
-                auto *capture = static_cast<CameraCapture *>(self);
-                QMetaObject::invokeMethod(capture, [capture, text] { capture->fail(u"camera: "_s + text); }, Qt::QueuedConnection);
+                const auto *context = static_cast<const BusContext *>(data);
+                CameraCapture *capture = context->capture;
+                const quint64 generation = context->generation;
+                QMetaObject::invokeMethod(
+                    capture,
+                    [capture, generation, text] {
+                        if (capture->m_pipeline && capture->m_generation == generation)
+                            capture->fail(u"camera: "_s + text);
+                    },
+                    Qt::QueuedConnection);
             }
             return GST_BUS_DROP;
         },
-        this, nullptr);
+        new BusContext{this, generation}, [](gpointer data) { delete static_cast<BusContext *>(data); });
     gst_object_unref(bus);
     m_mountRotation = device.rotation;
     m_front = device.front;

@@ -52,8 +52,10 @@ bool showsOwnErrors(const QString &cmd)
     return cmd == QLatin1String("register_primary") || cmd == QLatin1String("confirm_code")
         || cmd == QLatin1String("link_secondary") || cmd == QLatin1String("submit_captcha")
         || cmd == QLatin1String("typing") || cmd == QLatin1String("set_draft")
-        // Ringing ended meanwhile (answered elsewhere, the caller gave up): the call page says how it ended.
-        || cmd == QLatin1String("call_accept") || cmd == QLatin1String("call_decline") || cmd == QLatin1String("call_hangup");
+        // The call ended meanwhile (answered elsewhere, the caller gave up, hung up): the call page says how it ended,
+        // and the buttons show the call's state.
+        || cmd == QLatin1String("call_accept") || cmd == QLatin1String("call_decline") || cmd == QLatin1String("call_hangup")
+        || cmd == QLatin1String("call_set");
 }
 }
 

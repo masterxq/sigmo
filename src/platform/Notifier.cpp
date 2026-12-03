@@ -373,7 +373,9 @@ void Notifier::showCall(const QJsonObject &call)
 
 void Notifier::ring(const QString &callId, const QString &thread, bool video, const QString &ringer)
 {
-    if (m_ring && m_ringCallId == callId)
+    // Rings once per call: also not again after the notification was swiped away (a group call reports every
+    // change of who is in it as "incoming" again).
+    if (!callId.isEmpty() && callId == m_ringCallId)
         return;
     stopRinging();
     m_ringCallId = callId;

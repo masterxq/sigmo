@@ -51,6 +51,8 @@ public:
     void switchCamera();
     // Asks again whether there is a camera (a new call).
     void refreshCamera();
+    // The process ends: the camera stops and no frame of the call library comes in any more.
+    void shutdown();
 
 Q_SIGNALS:
     void sinksChanged();

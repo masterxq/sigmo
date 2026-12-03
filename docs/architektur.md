@@ -233,7 +233,8 @@ Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; 
   eigenes Audiogeräte-Modul für ALSA/PulseAudio: RingRTC bringt seins über cubeb mit); exportiert nur
   `sigmo_calls_*`. Getrennt, weil der Kern über libsignal BoringSSL mit denselben Symbolnamen enthält wie OpenSSL
   (`--exclude-libs` am Kern, die Bibliothek bindet an libssl.so.3). Der Kern lädt sie per dlopen
-  (`sigmo-calls-sys`), C++ linkt sie für die Videofunktionen. Ohne sie meldet die Abfrage `calls_available` false
+  (`sigmo-calls-sys`), C++ linkt sie für die Videofunktionen (mit `SIGMO_CALLS` gehört sie also zum Programm). Ein
+  Bau ohne `SIGMO_CALLS` (oder ein Kern, der sie nicht laden kann) meldet bei der Abfrage `calls_available` false,
   und die Oberfläche blendet die Knöpfe aus.
 - Kern (`core/sigmo-core/src/calls/`): eine Engine (RingRTC-CallManager) je Prozess, ihre Rückrufe gehen über einen
   Kanal in den Kern-Thread. Regeln vor dem Klingeln (blockiert, Nachrichtenanfrage, stummgeschalteter Chat, besetzt),

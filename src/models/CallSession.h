@@ -105,7 +105,8 @@ public:
     QVariantMap peer() const { return m_peer; }
     bool keepAwake() const { return active(); }
     bool keepScreenOn() const;
-    CallVideo *callVideo() const { return m_video; }
+    // The process ends: the camera stops and no video frame comes in any more (the core hangs up itself).
+    void shutdown();
     QVideoSink *remoteVideoSink() const;
     void setRemoteVideoSink(QVideoSink *sink);
     QVideoSink *localVideoSink() const;

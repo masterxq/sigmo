@@ -68,17 +68,16 @@ Kirigami.ScrollablePage {
             rightPadding: Kirigami.Units.smallSpacing
             Accessible.name: title
             onClicked: page.win.openThread(threadId)
-            onPressAndHold: {
-                rowSheet.row = row;
+            // The sheet keeps the row's values: the delegate may show another call by the time an action runs.
+            function openSheet() {
+                rowSheet.row = { threadId: threadId, callId: callId, title: title };
                 rowSheet.open();
             }
+            onPressAndHold: openSheet()
             TapHandler {
                 acceptedButtons: Qt.RightButton
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                onTapped: {
-                    rowSheet.row = row;
-                    rowSheet.open();
-                }
+                onTapped: row.openSheet()
             }
 
             contentItem: RowLayout {

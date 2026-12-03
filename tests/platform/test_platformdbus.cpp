@@ -861,6 +861,17 @@ private Q_SLOTS:
         QVERIFY(!callBack[1][1].toBool());
         QTRY_VERIFY(server.closed.contains(started));
 
+        // Swiped away while it rings: the same call does not ring again (a group call reports every change of who
+        // is in it as "incoming" again).
+        call(u"9"_s, u"incoming"_s);
+        QTRY_COMPARE(server.shown.size(), 13);
+        Q_EMIT server.NotificationClosed(server.shown[12].id, 2);
+        QTest::qWait(50);
+        call(u"9"_s, u"incoming"_s);
+        QTest::qWait(200);
+        QCOMPARE(server.shown.size(), 13);
+        call(u"9"_s, u"ended"_s, u"accepted_elsewhere"_s);
+
         bus.unregisterService(u"org.freedesktop.Notifications"_s);
         bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
     }

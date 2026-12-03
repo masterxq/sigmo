@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: sigmo\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 22:56+0100\n"
+"POT-Creation-Date: 2026-12-03 23:16+0100\n"
 "PO-Revision-Date: 2026-11-26 12:00+0100\n"
 "Last-Translator: Sigmo contributors\n"
 "Language-Team: German\n"
@@ -125,13 +125,13 @@ msgctxt "call bar: name · state"
 msgid "%1 · %2"
 msgstr "%1 · %2"
 
-#: components/CallBar.qml:57 pages/CallPage.qml:258
+#: components/CallBar.qml:57 pages/CallPage.qml:265
 #, kde-format
 msgctxt "@action:button turn the call down"
 msgid "Decline"
 msgstr "Ablehnen"
 
-#: components/CallBar.qml:58 pages/CallPage.qml:318
+#: components/CallBar.qml:58 pages/CallPage.qml:323
 #, kde-format
 msgctxt "@action:button end the call"
 msgid "End"
@@ -1453,13 +1453,13 @@ msgctxt "@action:button"
 msgid "Clear"
 msgstr "Leeren"
 
-#: pages/CallPage.qml:177
+#: pages/CallPage.qml:184
 #, kde-format
 msgctxt "@info group call without others"
 msgid "Waiting for others to join…"
 msgstr "Warten, bis andere beitreten…"
 
-#: pages/CallPage.qml:182
+#: pages/CallPage.qml:189
 #, kde-format
 msgctxt "people in a group call, this device included"
 msgid "%1 person"
@@ -1467,55 +1467,55 @@ msgid_plural "%1 people"
 msgstr[0] "%1 Person"
 msgstr[1] "%1 Personen"
 
-#: pages/CallPage.qml:184
+#: pages/CallPage.qml:191
 #, kde-format
 msgctxt "the other side turned off their microphone"
 msgid "muted"
 msgstr "stummgeschaltet"
 
-#: pages/CallPage.qml:241
+#: pages/CallPage.qml:248
 #, kde-format
 msgctxt "@action:button leave the call page, the call goes on"
 msgid "Back to chats"
 msgstr "Zurück zu den Chats"
 
-#: pages/CallPage.qml:267
+#: pages/CallPage.qml:274
 #, kde-format
 msgctxt "@action:button take a video call with the camera off"
 msgid "Without video"
 msgstr "Ohne Video"
 
-#: pages/CallPage.qml:273
+#: pages/CallPage.qml:280
 #, kde-format
 msgctxt "@action:button take the call"
 msgid "Accept"
 msgstr "Annehmen"
 
-#: pages/CallPage.qml:293
+#: pages/CallPage.qml:299
 #, kde-format
 msgctxt "@action:button turn the own microphone off"
 msgid "Mute"
 msgstr "Stumm"
 
-#: pages/CallPage.qml:294
+#: pages/CallPage.qml:300
 #, kde-format
 msgctxt "@action:button turn the own microphone on"
 msgid "Unmute"
 msgstr "Mikro an"
 
-#: pages/CallPage.qml:303
+#: pages/CallPage.qml:308
 #, kde-format
 msgctxt "@action:button turn the own camera off"
 msgid "Camera off"
 msgstr "Kamera aus"
 
-#: pages/CallPage.qml:304
+#: pages/CallPage.qml:309
 #, kde-format
 msgctxt "@action:button turn the own camera on"
 msgid "Camera on"
 msgstr "Kamera an"
 
-#: pages/CallPage.qml:311
+#: pages/CallPage.qml:316
 #, kde-format
 msgctxt "@action:button front or back camera"
 msgid "Switch"
@@ -1697,7 +1697,7 @@ msgstr "Zeit"
 msgid "New messages disappear %1 after they were seen."
 msgstr "Neue Nachrichten verschwinden %1 nach dem Lesen."
 
-#: pages/ChatDetailsPage.qml:251 ../src/models/SigmoApi.cpp:1228
+#: pages/ChatDetailsPage.qml:251 ../src/models/SigmoApi.cpp:1230
 #, kde-format
 msgctxt "disappearing messages"
 msgid "Off"
@@ -3312,8 +3312,8 @@ msgid ""
 "Calls go through a Signal server, so that the other side does not see your "
 "IP address. The call quality may be lower."
 msgstr ""
-"Anrufe laufen über einen Signal-Server, damit die Gegenseite deine IP-Adresse "
-"nicht sieht. Die Anrufqualität kann darunter leiden."
+"Anrufe laufen über einen Signal-Server, damit die Gegenseite deine IP-"
+"Adresse nicht sieht. Die Anrufqualität kann darunter leiden."
 
 #: pages/SettingsPage.qml:223
 #, kde-format
@@ -3745,22 +3745,22 @@ msgstr ""
 msgid "The old data could not be moved aside to %1: %2"
 msgstr "Die alten Daten konnten nicht nach %1 verschoben werden: %2"
 
-#: ../src/app/main.cpp:117
+#: ../src/app/main.cpp:118
 #, kde-format
 msgid "Sigmo"
 msgstr "Sigmo"
 
-#: ../src/app/main.cpp:119
+#: ../src/app/main.cpp:120
 #, kde-format
 msgid "Messenger for Signal"
 msgstr "Messenger für Signal"
 
-#: ../src/app/main.cpp:121
+#: ../src/app/main.cpp:122
 #, kde-format
 msgid "Unofficial client, not affiliated with Signal Messenger LLC."
 msgstr "Inoffizieller Client, nicht verbunden mit Signal Messenger LLC."
 
-#: ../src/app/main.cpp:123
+#: ../src/app/main.cpp:124
 #, kde-format
 msgid ""
 "GNU Affero General Public License, version 3\n"
@@ -3769,41 +3769,41 @@ msgstr ""
 "GNU Affero General Public License, Version 3\n"
 "https://www.gnu.org/licenses/agpl-3.0.html"
 
-#: ../src/app/main.cpp:135
+#: ../src/app/main.cpp:136
 #, kde-format
 msgid "Start without a window and keep running in the background."
 msgstr "Ohne Fenster starten und im Hintergrund weiterlaufen."
 
-#: ../src/app/main.cpp:136
+#: ../src/app/main.cpp:137
 #, kde-format
 msgid "Show sample data instead of a Signal account; nothing is stored."
 msgstr ""
 "Beispieldaten statt eines Signal-Kontos anzeigen; nichts wird gespeichert."
 
-#: ../src/app/main.cpp:137
+#: ../src/app/main.cpp:138
 #, kde-format
 msgid "Keep the database key in a file instead of the wallet."
 msgstr ""
 "Den Datenbankschlüssel in einer Datei statt im Passwortspeicher ablegen."
 
-#: ../src/app/main.cpp:138
+#: ../src/app/main.cpp:139
 #, kde-format
 msgid "Directory for account data and databases."
 msgstr "Verzeichnis für Kontodaten und Datenbanken."
 
-#: ../src/app/main.cpp:139
+#: ../src/app/main.cpp:140
 #, kde-format
 msgid "sgnl:// or signalcaptcha:// links to open."
 msgstr "Zu öffnende sgnl://- oder signalcaptcha://-Links."
 
-#: ../src/app/main.cpp:257
+#: ../src/app/main.cpp:258
 #, kde-format
 msgid "The wallet did not hand out the key for your messages."
 msgstr ""
 "Der Passwortspeicher hat den Schlüssel für deine Nachrichten nicht "
 "herausgegeben."
 
-#: ../src/app/main.cpp:261
+#: ../src/app/main.cpp:262
 #, kde-format
 msgid "Your messages cannot be opened."
 msgstr "Deine Nachrichten können nicht geöffnet werden."
@@ -3893,103 +3893,103 @@ msgstr "Für die vorhandenen Nachrichten ist kein Passwortspeicher verfügbar."
 msgid "The key file %1 could not be written: %2"
 msgstr "Die Schlüsseldatei %1 konnte nicht geschrieben werden: %2"
 
-#: ../src/models/CallSession.cpp:310
+#: ../src/models/CallSession.cpp:315
 #, kde-format
 msgctxt "@info call state"
 msgid "Incoming group call"
 msgstr "Eingehender Gruppenanruf"
 
-#: ../src/models/CallSession.cpp:311
+#: ../src/models/CallSession.cpp:316
 #, kde-format
 msgctxt "@info call state, %1 is a name"
 msgid "%1 is calling the group"
 msgstr "%1 ruft die Gruppe an"
 
-#: ../src/models/CallSession.cpp:314
+#: ../src/models/CallSession.cpp:319
 #, kde-format
 msgctxt "@info call state"
 msgid "Incoming video call"
 msgstr "Eingehender Videoanruf"
 
-#: ../src/models/CallSession.cpp:314
+#: ../src/models/CallSession.cpp:319
 #, kde-format
 msgctxt "@info call state"
 msgid "Incoming call"
 msgstr "Eingehender Anruf"
 
-#: ../src/models/CallSession.cpp:316
+#: ../src/models/CallSession.cpp:321
 #, kde-format
 msgctxt "@info call state"
 msgid "Calling…"
 msgstr "Anruf wird aufgebaut…"
 
-#: ../src/models/CallSession.cpp:318
+#: ../src/models/CallSession.cpp:323
 #, kde-format
 msgctxt "@info call state"
 msgid "Ringing…"
 msgstr "Klingelt…"
 
-#: ../src/models/CallSession.cpp:320
+#: ../src/models/CallSession.cpp:325
 #, kde-format
 msgctxt "@info call state"
 msgid "Connecting…"
 msgstr "Verbinden…"
 
-#: ../src/models/CallSession.cpp:322
+#: ../src/models/CallSession.cpp:327
 #, kde-format
 msgctxt "@info call state"
 msgid "Reconnecting…"
 msgstr "Verbindung wird wiederhergestellt…"
 
-#: ../src/models/CallSession.cpp:329
+#: ../src/models/CallSession.cpp:334
 #, kde-format
 msgctxt "@info call ended"
 msgid "Declined"
 msgstr "Abgelehnt"
 
-#: ../src/models/CallSession.cpp:331
+#: ../src/models/CallSession.cpp:336
 #, kde-format
 msgctxt "@info call ended"
 msgid "You declined"
 msgstr "Du hast abgelehnt"
 
-#: ../src/models/CallSession.cpp:333
+#: ../src/models/CallSession.cpp:338
 #, kde-format
 msgctxt "@info call ended"
 msgid "Busy"
 msgstr "Besetzt"
 
-#: ../src/models/CallSession.cpp:335
+#: ../src/models/CallSession.cpp:340
 #, kde-format
 msgctxt "@info call ended"
 msgid "Answered on another device"
 msgstr "Auf einem anderen Gerät angenommen"
 
-#: ../src/models/CallSession.cpp:337
+#: ../src/models/CallSession.cpp:342
 #, kde-format
 msgctxt "@info call ended"
 msgid "Declined on another device"
 msgstr "Auf einem anderen Gerät abgelehnt"
 
-#: ../src/models/CallSession.cpp:339
+#: ../src/models/CallSession.cpp:344
 #, kde-format
 msgctxt "@info call ended"
 msgid "Busy on another device"
 msgstr "Auf einem anderen Gerät besetzt"
 
-#: ../src/models/CallSession.cpp:341 ../src/models/CallSession.cpp:347
+#: ../src/models/CallSession.cpp:346 ../src/models/CallSession.cpp:352
 #, kde-format
 msgctxt "@info call ended"
 msgid "Missed call"
 msgstr "Verpasster Anruf"
 
-#: ../src/models/CallSession.cpp:341
+#: ../src/models/CallSession.cpp:346
 #, kde-format
 msgctxt "@info call ended"
 msgid "No answer"
 msgstr "Keine Antwort"
 
-#: ../src/models/CallSession.cpp:343
+#: ../src/models/CallSession.cpp:348
 #, kde-format
 msgctxt "@info call ended"
 msgid ""
@@ -3998,25 +3998,25 @@ msgstr ""
 "Der Anruf kam nicht zustande. Die Person muss zuerst deine "
 "Nachrichtenanfrage annehmen."
 
-#: ../src/models/CallSession.cpp:345
+#: ../src/models/CallSession.cpp:350
 #, kde-format
 msgctxt "@info call ended"
 msgid "Connection failed"
 msgstr "Verbindung fehlgeschlagen"
 
-#: ../src/models/CallSession.cpp:349
+#: ../src/models/CallSession.cpp:354
 #, kde-format
 msgctxt "@info call ended"
 msgid "The call is full"
 msgstr "Der Anruf ist voll"
 
-#: ../src/models/CallSession.cpp:351
+#: ../src/models/CallSession.cpp:356
 #, kde-format
 msgctxt "@info call ended"
 msgid "You were removed from the call"
 msgstr "Du wurdest aus dem Anruf entfernt"
 
-#: ../src/models/CallSession.cpp:352
+#: ../src/models/CallSession.cpp:357
 #, kde-format
 msgctxt "@info call ended"
 msgid "Call ended"
@@ -4045,7 +4045,7 @@ msgctxt "author of the last message in the chat list is the user"
 msgid "You"
 msgstr "Du"
 
-#: ../src/models/SigmoApi.cpp:108
+#: ../src/models/SigmoApi.cpp:110
 #, kde-format
 msgid ""
 "Your messages do not open with their key. The key may be wrong, or the data "
@@ -4054,161 +4054,161 @@ msgstr ""
 "Deine Nachrichten lassen sich mit ihrem Schlüssel nicht öffnen. Der "
 "Schlüssel ist vielleicht falsch, oder die Daten sind beschädigt."
 
-#: ../src/models/SigmoApi.cpp:110
+#: ../src/models/SigmoApi.cpp:112
 #, kde-format
 msgid "The data of your messages is damaged."
 msgstr "Die Daten deiner Nachrichten sind beschädigt."
 
-#: ../src/models/SigmoApi.cpp:112
+#: ../src/models/SigmoApi.cpp:114
 #, kde-format
 msgid "The storage of this device is full. Free some space and try again."
 msgstr ""
 "Der Speicher dieses Geräts ist voll. Schaffe etwas Platz und versuche es "
 "erneut."
 
-#: ../src/models/SigmoApi.cpp:114
+#: ../src/models/SigmoApi.cpp:116
 #, kde-format
 msgid "The folder with your messages cannot be read or written."
 msgstr ""
 "Der Ordner mit deinen Nachrichten lässt sich nicht lesen oder beschreiben."
 
-#: ../src/models/SigmoApi.cpp:116
+#: ../src/models/SigmoApi.cpp:118
 #, kde-format
 msgid "Sigmo is still shutting down. Try again in a moment."
 msgstr "Sigmo beendet sich noch. Versuche es gleich noch einmal."
 
-#: ../src/models/SigmoApi.cpp:119
+#: ../src/models/SigmoApi.cpp:121
 #, kde-format
 msgid "Sigmo could not open your messages."
 msgstr "Sigmo konnte deine Nachrichten nicht öffnen."
 
-#: ../src/models/SigmoApi.cpp:256
+#: ../src/models/SigmoApi.cpp:258
 #, kde-format
 msgctxt "@info command failed"
 msgid "Sigmo cannot open its messages right now"
 msgstr "Sigmo kann seine Nachrichten gerade nicht öffnen"
 
-#: ../src/models/SigmoApi.cpp:258
+#: ../src/models/SigmoApi.cpp:260
 #, kde-format
 msgctxt "@info command failed"
 msgid "no answer in time"
 msgstr "keine Antwort in der vorgesehenen Zeit"
 
-#: ../src/models/SigmoApi.cpp:260
+#: ../src/models/SigmoApi.cpp:262
 #, kde-format
 msgctxt "@info command failed"
 msgid "this device is not linked"
 msgstr "dieses Gerät ist nicht gekoppelt"
 
-#: ../src/models/SigmoApi.cpp:262
+#: ../src/models/SigmoApi.cpp:264
 #, kde-format
 msgctxt "@info command failed"
 msgid "too many attempts, please wait a while"
 msgstr "zu viele Versuche, bitte warte eine Weile"
 
-#: ../src/models/SigmoApi.cpp:264
+#: ../src/models/SigmoApi.cpp:266
 #, kde-format
 msgctxt "@info command failed"
 msgid "messages can only be changed for 24 hours"
 msgstr "Nachrichten lassen sich nur 24 Stunden lang ändern"
 
-#: ../src/models/SigmoApi.cpp:266
+#: ../src/models/SigmoApi.cpp:268
 #, kde-format
 msgctxt "@info command failed"
 msgid "you are not allowed to do this"
 msgstr "das darfst du nicht"
 
-#: ../src/models/SigmoApi.cpp:268
+#: ../src/models/SigmoApi.cpp:270
 #, kde-format
 msgctxt "@info command failed"
 msgid "you are not a member of this group"
 msgstr "du bist kein Mitglied dieser Gruppe"
 
-#: ../src/models/SigmoApi.cpp:270
+#: ../src/models/SigmoApi.cpp:272
 #, kde-format
 msgctxt "@info command failed"
 msgid "choose a new admin first"
 msgstr "wähle zuerst einen neuen Admin"
 
-#: ../src/models/SigmoApi.cpp:272
+#: ../src/models/SigmoApi.cpp:274
 #, kde-format
 msgctxt "@info command failed"
 msgid "not found"
 msgstr "nicht gefunden"
 
-#: ../src/models/SigmoApi.cpp:274
+#: ../src/models/SigmoApi.cpp:276
 #, kde-format
 msgctxt "@info command failed"
 msgid "the phone number is not valid"
 msgstr "die Telefonnummer ist ungültig"
 
-#: ../src/models/SigmoApi.cpp:276
+#: ../src/models/SigmoApi.cpp:278
 #, kde-format
 msgctxt "@info command failed"
 msgid "not supported yet"
 msgstr "wird noch nicht unterstützt"
 
-#: ../src/models/SigmoApi.cpp:278
+#: ../src/models/SigmoApi.cpp:280
 #, kde-format
 msgctxt "@info command failed"
 msgid "the code is wrong"
 msgstr "der Code ist falsch"
 
-#: ../src/models/SigmoApi.cpp:280
+#: ../src/models/SigmoApi.cpp:282
 #, kde-format
 msgctxt "@info command failed"
 msgid "the number is protected by a Signal PIN"
 msgstr "die Nummer ist durch eine Signal-PIN geschützt"
 
-#: ../src/models/SigmoApi.cpp:282
+#: ../src/models/SigmoApi.cpp:284
 #, kde-format
 msgctxt "@info command failed"
 msgid "the verification expired, please start again"
 msgstr "die Bestätigung ist abgelaufen, bitte beginne von vorn"
 
-#: ../src/models/SigmoApi.cpp:284
+#: ../src/models/SigmoApi.cpp:286
 #, kde-format
 msgctxt "@info command failed"
 msgid "the code expired, show a new one"
 msgstr "der Code ist abgelaufen, zeige einen neuen an"
 
-#: ../src/models/SigmoApi.cpp:286
+#: ../src/models/SigmoApi.cpp:288
 #, kde-format
 msgctxt "@info command failed"
 msgid "the phone did not complete the linking"
 msgstr "das Telefon hat das Koppeln nicht abgeschlossen"
 
-#: ../src/models/SigmoApi.cpp:288
+#: ../src/models/SigmoApi.cpp:290
 #, kde-format
 msgctxt "@info command failed"
 msgid "cancelled"
 msgstr "abgebrochen"
 
-#: ../src/models/SigmoApi.cpp:290
+#: ../src/models/SigmoApi.cpp:292
 #, kde-format
 msgctxt "@info command failed"
 msgid "this device is already set up"
 msgstr "dieses Gerät ist schon eingerichtet"
 
-#: ../src/models/SigmoApi.cpp:292
+#: ../src/models/SigmoApi.cpp:294
 #, kde-format
 msgctxt "@info command failed"
 msgid "changed meanwhile, please try again"
 msgstr "inzwischen geändert, bitte versuche es erneut"
 
-#: ../src/models/SigmoApi.cpp:294
+#: ../src/models/SigmoApi.cpp:296
 #, kde-format
 msgctxt "@info command failed"
 msgid "the server refused it"
 msgstr "der Server hat abgelehnt"
 
-#: ../src/models/SigmoApi.cpp:296
+#: ../src/models/SigmoApi.cpp:298
 #, kde-format
 msgctxt "@info command failed"
 msgid "this is not a valid group link"
 msgstr "das ist kein gültiger Gruppenlink"
 
-#: ../src/models/SigmoApi.cpp:298
+#: ../src/models/SigmoApi.cpp:300
 #, kde-format
 msgctxt "@info command failed"
 msgid "the group link is not active, or an admin removed you from the group"
@@ -4216,224 +4216,224 @@ msgstr ""
 "der Gruppenlink ist nicht aktiv, oder ein Admin hat dich aus der Gruppe "
 "entfernt"
 
-#: ../src/models/SigmoApi.cpp:300
+#: ../src/models/SigmoApi.cpp:302
 #, kde-format
 msgctxt "@info command failed"
 msgid "the poll has ended"
 msgstr "die Umfrage ist beendet"
 
-#: ../src/models/SigmoApi.cpp:302
+#: ../src/models/SigmoApi.cpp:304
 #, kde-format
 msgctxt "@info command failed"
 msgid "the time has already passed"
 msgstr "die Zeit ist schon vorbei"
 
-#: ../src/models/SigmoApi.cpp:304
+#: ../src/models/SigmoApi.cpp:306
 #, kde-format
 msgctxt "@info command failed"
 msgid "a call is already running"
 msgstr "es läuft schon ein Anruf"
 
-#: ../src/models/SigmoApi.cpp:306
+#: ../src/models/SigmoApi.cpp:308
 #, kde-format
 msgctxt "@info command failed"
 msgid "you blocked this person"
 msgstr "du hast diese Person blockiert"
 
-#: ../src/models/SigmoApi.cpp:308
+#: ../src/models/SigmoApi.cpp:310
 #, kde-format
 msgctxt "@info command failed"
 msgid "the call has reached its maximum number of participants"
 msgstr "der Anruf hat die Höchstzahl an Teilnehmern erreicht"
 
-#: ../src/models/SigmoApi.cpp:310
+#: ../src/models/SigmoApi.cpp:312
 #, kde-format
 msgctxt "@info command failed"
 msgid "this version of Sigmo cannot make calls"
 msgstr "diese Version von Sigmo kann nicht telefonieren"
 
-#: ../src/models/SigmoApi.cpp:312
+#: ../src/models/SigmoApi.cpp:314
 #, kde-format
 msgctxt "@info command failed"
 msgid "not available in this version"
 msgstr "in dieser Version nicht verfügbar"
 
-#: ../src/models/SigmoApi.cpp:318
+#: ../src/models/SigmoApi.cpp:320
 #, kde-format
 msgctxt "@info failed action"
 msgid "Sending failed"
 msgstr "Senden fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:320
+#: ../src/models/SigmoApi.cpp:322
 #, kde-format
 msgctxt "@info failed action"
 msgid "Scheduling the message failed"
 msgstr "Planen der Nachricht fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:322
+#: ../src/models/SigmoApi.cpp:324
 #, kde-format
 msgctxt "@info failed action"
 msgid "Reaction failed"
 msgstr "Reaktion fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:324
+#: ../src/models/SigmoApi.cpp:326
 #, kde-format
 msgctxt "@info failed action"
 msgid "Editing failed"
 msgstr "Bearbeiten fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:326 ../src/models/SigmoApi.cpp:328
+#: ../src/models/SigmoApi.cpp:328 ../src/models/SigmoApi.cpp:330
 #, kde-format
 msgctxt "@info failed action"
 msgid "Deleting failed"
 msgstr "Löschen fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:330
+#: ../src/models/SigmoApi.cpp:332
 #, kde-format
 msgctxt "@info failed action"
 msgid "Call failed"
 msgstr "Anruf fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:332
+#: ../src/models/SigmoApi.cpp:334
 #, kde-format
 msgctxt "@info failed action"
 msgid "Download failed"
 msgstr "Download fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:334
+#: ../src/models/SigmoApi.cpp:336
 #, kde-format
 msgctxt "@info failed action"
 msgid "Loading the stickers failed"
 msgstr "Laden der Sticker fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:336
+#: ../src/models/SigmoApi.cpp:338
 #, kde-format
 msgctxt "@info failed action"
 msgid "Changing the poll failed"
 msgstr "Ändern der Umfrage fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:338
+#: ../src/models/SigmoApi.cpp:340
 #, kde-format
 msgctxt "@info failed action"
 msgid "Opening failed"
 msgstr "Öffnen fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:340
+#: ../src/models/SigmoApi.cpp:342
 #, kde-format
 msgctxt "@info failed action"
 msgid "Joining the group failed"
 msgstr "Beitritt zur Gruppe fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:342
+#: ../src/models/SigmoApi.cpp:344
 #, kde-format
 msgctxt "@info failed action"
 msgid "Changing the group failed"
 msgstr "Ändern der Gruppe fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:344
+#: ../src/models/SigmoApi.cpp:346
 #, kde-format
 msgctxt "@info failed action"
 msgid "Changing the chat failed"
 msgstr "Ändern des Chats fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:346
+#: ../src/models/SigmoApi.cpp:348
 #, kde-format
 msgctxt "@info failed action"
 msgid "Saving the profile failed"
 msgstr "Speichern des Profils fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:348
+#: ../src/models/SigmoApi.cpp:350
 #, kde-format
 msgctxt "@info failed action"
 msgid "Saving the setting failed"
 msgstr "Speichern der Einstellung fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:350
+#: ../src/models/SigmoApi.cpp:352
 #, kde-format
 msgctxt "@info failed action"
 msgid "Search failed"
 msgstr "Suche fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:352
+#: ../src/models/SigmoApi.cpp:354
 #, kde-format
 msgctxt "@info failed action"
 msgid "Linking failed"
 msgstr "Koppeln fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:354
+#: ../src/models/SigmoApi.cpp:356
 #, kde-format
 msgctxt "@info failed action"
 msgid "Registration failed"
 msgstr "Registrierung fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:356
+#: ../src/models/SigmoApi.cpp:358
 #, kde-format
 msgctxt "@info failed action"
 msgid "Action failed"
 msgstr "Aktion fehlgeschlagen"
 
-#: ../src/models/SigmoApi.cpp:357
+#: ../src/models/SigmoApi.cpp:359
 #, kde-format
 msgctxt "@info failed action: reason"
 msgid "%1: %2"
 msgstr "%1: %2"
 
-#: ../src/models/SigmoApi.cpp:1066 ../src/models/SigmoApi.cpp:1114
+#: ../src/models/SigmoApi.cpp:1068 ../src/models/SigmoApi.cpp:1116
 #, kde-format
 msgctxt "the user themself"
 msgid "You"
 msgstr "Du"
 
-#: ../src/models/SigmoApi.cpp:1175 ../src/models/SigmoApi.cpp:1196
+#: ../src/models/SigmoApi.cpp:1177 ../src/models/SigmoApi.cpp:1198
 #, kde-format
 msgid "Yesterday"
 msgstr "Gestern"
 
-#: ../src/models/SigmoApi.cpp:1194
+#: ../src/models/SigmoApi.cpp:1196
 #, kde-format
 msgid "Today"
 msgstr "Heute"
 
-#: ../src/models/SigmoApi.cpp:1219
+#: ../src/models/SigmoApi.cpp:1221
 #, kde-format
 msgid "Muted"
 msgstr "Stumm"
 
-#: ../src/models/SigmoApi.cpp:1222
+#: ../src/models/SigmoApi.cpp:1224
 #, kde-format
 msgctxt "@info muted until <time>"
 msgid "Muted until %1"
 msgstr "Stumm bis %1"
 
-#: ../src/models/SigmoApi.cpp:1230
+#: ../src/models/SigmoApi.cpp:1232
 #, kde-format
 msgid "%1 week"
 msgid_plural "%1 weeks"
 msgstr[0] "%1 Woche"
 msgstr[1] "%1 Wochen"
 
-#: ../src/models/SigmoApi.cpp:1232
+#: ../src/models/SigmoApi.cpp:1234
 #, kde-format
 msgid "%1 day"
 msgid_plural "%1 days"
 msgstr[0] "%1 Tag"
 msgstr[1] "%1 Tage"
 
-#: ../src/models/SigmoApi.cpp:1234
+#: ../src/models/SigmoApi.cpp:1236
 #, kde-format
 msgid "%1 hour"
 msgid_plural "%1 hours"
 msgstr[0] "%1 Stunde"
 msgstr[1] "%1 Stunden"
 
-#: ../src/models/SigmoApi.cpp:1236
+#: ../src/models/SigmoApi.cpp:1238
 #, kde-format
 msgid "%1 minute"
 msgid_plural "%1 minutes"
 msgstr[0] "%1 Minute"
 msgstr[1] "%1 Minuten"
 
-#: ../src/models/SigmoApi.cpp:1237
+#: ../src/models/SigmoApi.cpp:1239
 #, kde-format
 msgid "%1 second"
 msgid_plural "%1 seconds"
@@ -4454,6 +4454,12 @@ msgstr "Kein Mikrofon gefunden."
 #, kde-format
 msgid "Recording failed: %1"
 msgstr "Aufnahme fehlgeschlagen: %1"
+
+#: ../src/platform/CallInhibitor.cpp:70
+#, kde-format
+msgctxt "@info reason why the screen stays on"
+msgid "Video call"
+msgstr "Videoanruf"
 
 #: ../src/platform/ContactDirectory.cpp:140
 #, kde-format
@@ -4587,8 +4593,8 @@ msgstr "Antwort nicht gesendet"
 msgid "Open the chat to try again."
 msgstr "Öffne den Chat, um es erneut zu versuchen."
 
-#: ../src/platform/Notifier.cpp:283 ../src/platform/Notifier.cpp:449
-#: ../src/platform/Notifier.cpp:524
+#: ../src/platform/Notifier.cpp:283 ../src/platform/Notifier.cpp:451
+#: ../src/platform/Notifier.cpp:526
 #, kde-format
 msgctxt "@action open the chat"
 msgid "Open"
@@ -4612,91 +4618,91 @@ msgctxt "@info:placeholder"
 msgid "Write a reply…"
 msgstr "Antwort schreiben…"
 
-#: ../src/platform/Notifier.cpp:389
+#: ../src/platform/Notifier.cpp:391
 #, kde-format
 msgctxt "@title notification"
 msgid "Incoming group call"
 msgstr "Eingehender Gruppenanruf"
 
-#: ../src/platform/Notifier.cpp:390
+#: ../src/platform/Notifier.cpp:392
 #, kde-format
 msgctxt "@title notification, %1 is a name"
 msgid "%1 is calling the group"
 msgstr "%1 ruft die Gruppe an"
 
-#: ../src/platform/Notifier.cpp:392
+#: ../src/platform/Notifier.cpp:394
 #, kde-format
 msgctxt "@title notification"
 msgid "Incoming video call"
 msgstr "Eingehender Videoanruf"
 
-#: ../src/platform/Notifier.cpp:392
+#: ../src/platform/Notifier.cpp:394
 #, kde-format
 msgctxt "@title notification"
 msgid "Incoming call"
 msgstr "Eingehender Anruf"
 
-#: ../src/platform/Notifier.cpp:395
+#: ../src/platform/Notifier.cpp:397
 #, kde-format
 msgctxt "@action show the call"
 msgid "Show"
 msgstr "Anzeigen"
 
-#: ../src/platform/Notifier.cpp:399
+#: ../src/platform/Notifier.cpp:401
 #, kde-format
 msgctxt "@action take the call"
 msgid "Accept"
 msgstr "Annehmen"
 
-#: ../src/platform/Notifier.cpp:403
+#: ../src/platform/Notifier.cpp:405
 #, kde-format
 msgctxt "@action turn the call down"
 msgid "Decline"
 msgstr "Ablehnen"
 
-#: ../src/platform/Notifier.cpp:426
+#: ../src/platform/Notifier.cpp:428
 #, kde-format
 msgctxt "@title notification"
 msgid "Missed group call"
 msgstr "Verpasster Gruppenanruf"
 
-#: ../src/platform/Notifier.cpp:427
+#: ../src/platform/Notifier.cpp:429
 #, kde-format
 msgctxt "@title notification"
 msgid "Missed video call"
 msgstr "Verpasster Videoanruf"
 
-#: ../src/platform/Notifier.cpp:428
+#: ../src/platform/Notifier.cpp:430
 #, kde-format
 msgctxt "@title notification"
 msgid "Missed call"
 msgstr "Verpasster Anruf"
 
-#: ../src/platform/Notifier.cpp:429
+#: ../src/platform/Notifier.cpp:431
 #, kde-format
 msgctxt "@action call the person back"
 msgid "Call back"
 msgstr "Zurückrufen"
 
-#: ../src/platform/Notifier.cpp:436
+#: ../src/platform/Notifier.cpp:438
 #, kde-format
 msgctxt "@title notification"
 msgid "A group call started"
 msgstr "Ein Gruppenanruf hat begonnen"
 
-#: ../src/platform/Notifier.cpp:437
+#: ../src/platform/Notifier.cpp:439
 #, kde-format
 msgctxt "@title notification, %1 is a name"
 msgid "%1 started a group call"
 msgstr "%1 hat einen Gruppenanruf begonnen"
 
-#: ../src/platform/Notifier.cpp:438
+#: ../src/platform/Notifier.cpp:440
 #, kde-format
 msgctxt "@action join the group call"
 msgid "Join"
 msgstr "Beitreten"
 
-#: ../src/platform/Notifier.cpp:476
+#: ../src/platform/Notifier.cpp:478
 #, kde-format
 msgctxt "@action open the app"
 msgid "Open"
