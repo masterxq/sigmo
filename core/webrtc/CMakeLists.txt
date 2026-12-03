@@ -64,11 +64,21 @@ if(NOT EXISTS "${_out}/build.ninja" OR "${_out}/args.gn" IS_NEWER_THAN "${_out}/
                     WORKING_DIRECTORY "${_src}" COMMAND_ERROR_IS_FATAL ANY)
 endif()
 
-# Libraries libwebrtc.a needs, for RingRTC's build script (WEBRTC_SYSTEM_LIBS)
-execute_process(COMMAND ${CMAKE_COMMAND} -E env ${_env} "${SIGMO_GN}" desc "${_out}" //:webrtc lib_dirs
-                OUTPUT_VARIABLE _dirs WORKING_DIRECTORY "${_src}" COMMAND_ERROR_IS_FATAL ANY)
-execute_process(COMMAND ${CMAKE_COMMAND} -E env ${_env} "${SIGMO_GN}" desc "${_out}" //:webrtc libs
-                OUTPUT_VARIABLE _libs WORKING_DIRECTORY "${_src}" COMMAND_ERROR_IS_FATAL ANY)
+# Libraries libwebrtc.a needs, for RingRTC's build script (WEBRTC_SYSTEM_LIBS). gn desc fails on an empty list
+# ("Don't know how to display"), as lib_dirs is when pkg-config finds everything in the default paths.
+function(_sigmo_gn_list what out)
+    execute_process(COMMAND ${CMAKE_COMMAND} -E env ${_env} "${SIGMO_GN}" desc "${_out}" //:webrtc ${what}
+                    OUTPUT_VARIABLE _v ERROR_VARIABLE _e RESULT_VARIABLE _r WORKING_DIRECTORY "${_src}")
+    if(NOT _r EQUAL 0)
+        if(NOT _v MATCHES "Don't know how to display")
+            message(FATAL_ERROR "gn desc //:webrtc ${what} failed: ${_v}${_e}")
+        endif()
+        set(_v "")
+    endif()
+    set(${out} "${_v}" PARENT_SCOPE)
+endfunction()
+_sigmo_gn_list(lib_dirs _dirs)
+_sigmo_gn_list(libs _libs)
 string(STRIP "${_dirs}" _dirs)
 string(STRIP "${_libs}" _libs)
 string(REPLACE "\n" ";" _dirs "${_dirs}")
