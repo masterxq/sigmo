@@ -360,6 +360,33 @@ pub fn account_gone(core: &Core) {
     core.calls.active.borrow_mut().take();
 }
 
+/// The core stops: a call in progress is hung up and its hangup sent (about a second at most). A call that rings
+/// here is left alone: it goes on ringing on our other devices.
+pub async fn shutdown(core: &Rc<Core>) {
+    let Some(e) = core.calls.engine.borrow().clone() else { return };
+    let direct = core.calls.active.borrow().as_ref().is_some_and(|a| a.state != "incoming");
+    let group_client = core.calls.group.client_in_call();
+    if !direct && group_client.is_none() {
+        return;
+    }
+    info!("hanging up, the core stops");
+    let result = match group_client {
+        Some(client) => e.group_disconnect(client),
+        None => e.hangup(),
+    };
+    if let Err(err) = result {
+        debug!(error = %err, "no hangup");
+        return;
+    }
+    // The engine ends the call and hands over its hangup; signaling goes out in order (`send_lock`).
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    while core.calls.busy() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::task::yield_now().await;
+    let _ = tokio::time::timeout(Duration::from_millis(700), core.calls.send_lock.lock()).await;
+}
+
 /// The network became metered or no longer is (command `network`): the active call adapts its bit rate.
 pub fn network_changed(core: &Core) {
     if !core.calls.busy() {
@@ -374,26 +401,6 @@ pub fn network_changed(core: &Core) {
 }
 
 // ----------------------------------------------------------------------------------------------- receiving
-
-/// Whether a call from `peer` may ring here.
-#[derive(Debug, PartialEq, Eq)]
-enum Permission {
-    Ring,
-    Blocked,
-    /// A message request we have not accepted (a stranger).
-    Request,
-}
-
-fn permission(core: &Core, peer: &str) -> Permission {
-    let db = core.db.borrow();
-    if db.contact_blocked(peer).unwrap_or(false) {
-        Permission::Blocked
-    } else if !db.contact_accepted(peer).unwrap_or(false) {
-        Permission::Request
-    } else {
-        Permission::Ring
-    }
-}
 
 /// Identity keys for RingRTC (32 bytes, without the key type): the peer's and ours.
 async fn identity_keys(core: &Core, peer: &str) -> Result<(Vec<u8>, Vec<u8>)> {
@@ -414,6 +421,11 @@ pub async fn on_message(core: &Rc<Core>, content: &Content, cm: &CallMessage) {
     let meta = &content.metadata;
     let ServiceId::Aci(aci) = meta.sender else { return };
     let peer = Uuid::from(aci).to_string();
+    // Like Signal: call messages of a blocked contact are dropped (calls, group rings); they learn nothing.
+    if core.db.borrow().contact_blocked(&peer).unwrap_or(false) {
+        debug!("call message of a blocked contact dropped");
+        return;
+    }
     let received = signaling::from_proto(cm);
     let dropped = signaling::dropped_parts(cm, &received);
     if dropped > 0 {
@@ -497,11 +509,18 @@ const OFFER_KEPT_MS: i64 = 5 * 60 * 1000;
 /// An incoming offer: the rules decide whether it may ring, then RingRTC checks it.
 async fn offer(core: &Rc<Core>, call: history::Call, opaque: Vec<u8>, sender_device: u32, device: u32, sent: i64) {
     let call_id = call.call_id;
-    let permission = permission(core, &call.peer);
-    if permission != Permission::Ring {
-        // Like Android: the caller learns that we have to accept them first; here it is a missed call.
-        info!(call_id, why = ?permission, "incoming call does not ring");
+    if !core.db.borrow().contact_accepted(&call.peer).unwrap_or(false) {
+        // A message request: like Android, the caller learns that we have to accept them first; here it is a
+        // missed call.
+        info!(call_id, "incoming call of a message request does not ring");
         send_signal(core, call.peer.clone(), call_id, None, Signal::Hangup(HangupKind::NeedPermission(Some(device))), false);
+        history::local_event(core, &call, HistoryEvent::Missed, Detail::None, None);
+        return;
+    }
+    if core.calls.group.busy() {
+        // RingRTC answers busy itself during a group call it runs, not while a group call rings here.
+        info!(call_id, "incoming call during a group call");
+        send_signal(core, call.peer.clone(), call_id, Some(sender_device), Signal::Busy, false);
         history::local_event(core, &call, HistoryEvent::Missed, Detail::None, None);
         return;
     }

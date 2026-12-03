@@ -275,6 +275,10 @@ pub(crate) async fn activate(core: &Rc<Core>, net: Net) {
     crate::presage_ext::prune_message_store(core).await;
     core.emit_account_state();
     crate::groups::sync_all_from_store(core).await;
+    tokio::task::spawn_local({
+        let core = core.clone();
+        async move { crate::groups::fetch_all_once_for_announcements(&core).await }
+    });
     // Our own name and avatar, possibly changed on another device.
     if !aci.is_empty() {
         crate::profile::schedule_profile_fetch(core, &aci);

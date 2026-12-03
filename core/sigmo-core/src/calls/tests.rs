@@ -284,13 +284,13 @@ fn strangers_and_blocked_contacts_do_not_ring() {
         assert!(c.call_events().is_empty(), "missed calls stay on this device");
         assert!(c.states().is_empty());
 
-        // Known, but blocked.
+        // Known, but blocked: dropped like everything of a blocked contact, the caller learns nothing.
         c.bob_is_known();
         c.f.core.db.borrow().set_contact_blocked(&bob, true).unwrap();
         c.receive(c.f.bob, now + 10, offer(6, true)).await;
         assert!(c.engine.take().is_empty());
-        assert_eq!(c.sent().len(), 1);
-        assert_eq!(c.call_messages().len(), 2);
+        assert!(c.sent().is_empty());
+        assert_eq!(c.call_messages().len(), 1);
         assert_eq!(
             super::start(&c.f.core, &json!({"thread": c.f.bob_thread(), "video": false})).unwrap_err().to_string(),
             "blocked"
@@ -613,5 +613,27 @@ fn calls_go_only_through_the_relay_when_asked() {
         c.settle().await;
         let log = c.engine.take();
         assert!(log.contains(&"proceed 21 servers=0 low_data=false relay_only=true".to_owned()), "{log:?}");
+    });
+}
+
+#[test]
+fn the_core_hangs_up_a_call_when_it_stops_but_not_one_that_rings() {
+    run(async {
+        let c = Calls::new().await;
+        let r = super::start(&c.f.core, &json!({"thread": c.f.bob_thread(), "video": false})).unwrap();
+        let call_id: u64 = r["call_id"].as_str().unwrap().parse().unwrap();
+        c.engine.take();
+        super::shutdown(&c.f.core).await;
+        assert_eq!(c.engine.take(), vec!["hangup".to_owned()]);
+        c.event(Event::Ended { call_id, reason: EndReason::LocalHangup });
+
+        c.bob_is_known();
+        c.receive(c.f.bob, crate::timeline::now_ms() as u64, offer(9, false)).await;
+        c.event(Event::Start { peer: c.bob(), call_id: 9, outgoing: false, video: false });
+        c.event(Event::State { call_id: 9, state: State::Ringing });
+        c.settle().await;
+        c.engine.take();
+        super::shutdown(&c.f.core).await;
+        assert!(c.engine.take().is_empty(), "it goes on ringing on the other devices");
     });
 }

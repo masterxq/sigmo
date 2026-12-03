@@ -414,6 +414,7 @@ async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
             Msg::Shutdown => break,
         }
     }
+    crate::calls::shutdown(&core).await;
     crate::receive::stop_and_wait(&core, Duration::from_secs(1)).await;
     core.store.close().await;
 }

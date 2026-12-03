@@ -113,6 +113,11 @@ impl State {
         self.active.borrow().is_some()
     }
 
+    /// Whether a group call is in progress here (not only ringing): its client.
+    pub fn client_in_call(&self) -> Option<u32> {
+        self.active.borrow().as_ref().filter(|a| a.state != "incoming").and_then(|a| a.client)
+    }
+
     /// Whether `call_id` is the active group call.
     pub fn has(&self, call_id: u64) -> bool {
         self.active.borrow().as_ref().is_some_and(|a| a.call_id == call_id)

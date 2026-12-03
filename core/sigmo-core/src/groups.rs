@@ -587,6 +587,62 @@ pub async fn sync_all_from_store(core: &Rc<Core>) {
     }
 }
 
+/// Set once the groups stored before "only admins may send" was kept (`announcements_only`) were fetched again.
+const ANNOUNCEMENTS_KNOWN: &str = "groups_announcements_known";
+
+/// Fetches every group we are in once from the server (in the background after the account loaded): groups
+/// stored before `announcements_only` was kept have it unset, and a member who is no admin could ring their calls.
+pub async fn fetch_all_once_for_announcements(core: &Rc<Core>) {
+    if core.db.borrow().kv_get(ANNOUNCEMENTS_KNOWN).ok().flatten().is_some() {
+        return;
+    }
+    let self_aci = core.db.borrow().self_aci().to_owned();
+    // Groups we are in (as `apply_group` counts it); the others answer with an error, and nothing of them rings.
+    let keys: Vec<[u8; 32]> = match core.store.groups().await {
+        Ok(it) => it
+            .filter_map(|g| g.ok())
+            .filter(|(_, g)| g.members.iter().any(|m| m.aci.service_id_string() == self_aci))
+            .map(|(mk, _)| mk)
+            .collect(),
+        Err(e) => {
+            warn!(error = %e, "cannot list groups");
+            return;
+        }
+    };
+    let mut gs = match core.net() {
+        Ok(net) => match net.groups().await {
+            Ok(gs) => gs,
+            Err(e) => {
+                debug!(error = %e, "groups not fetched again");
+                return;
+            }
+        },
+        Err(_) => return,
+    };
+    let mut failed = 0;
+    for mk in keys {
+        if core.store.is_group_left(mk).await.unwrap_or(false) {
+            continue;
+        }
+        match fetch_into_store(core, &mut gs, &mk).await {
+            Ok(()) => {
+                refresh_from_store(core, &mk).await;
+            }
+            Err(e) => {
+                debug!(error = %e, "group not fetched again");
+                failed += 1;
+            }
+        }
+    }
+    // Offline: again at the next start.
+    if failed > 0 {
+        return;
+    }
+    if let Err(e) = core.db.borrow().kv_set(ANNOUNCEMENTS_KNOWN, "1") {
+        warn!(error = %e, "cannot remember that the groups were fetched");
+    }
+}
+
 /// Mirrors one group from the presage store; returns its thread id.
 pub async fn refresh_from_store(core: &Rc<Core>, master_key: &[u8; 32]) -> Option<String> {
     let group = core.store.group(*master_key).await.ok().flatten()?;

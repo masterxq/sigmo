@@ -98,7 +98,7 @@ fn route_library_log() {
 
 /// A log line of the library without IP addresses: WebRTC only hides the last part of them (ICE candidates,
 /// network interfaces). An IPv4 address is four numbers with dots, an IPv6 address three or more hexadecimal
-/// groups with colons (also when WebRTC replaced some by `x`).
+/// groups with colons (also when WebRTC replaced some by `x`) that has letters, a `::` or all eight groups.
 fn redact(line: &str) -> std::borrow::Cow<'_, str> {
     fn hex_group(g: &str) -> bool {
         (1..=4).contains(&g.len()) && g.chars().all(|c| c.is_ascii_hexdigit()) || g == "x"
@@ -114,9 +114,13 @@ fn redact(line: &str) -> std::borrow::Cow<'_, str> {
         let mut changed = false;
         while i < groups.len() {
             let run = groups[i..].iter().take_while(|g| hex_group(g) || g.is_empty()).count();
-            // Plain numbers with colons are ports and counters; an address has letters or masked groups.
-            let letters = groups[i..i + run].iter().any(|g| g.chars().any(|c| c.is_ascii_alphabetic()));
-            if run >= 3 && letters {
+            // Plain numbers with colons are ports and counters; an address has letters, masked groups, a `::`
+            // (two empty groups in a row, or one inside) or eight groups.
+            let part = &groups[i..i + run];
+            let letters = part.iter().any(|g| g.chars().any(|c| c.is_ascii_alphabetic()));
+            let compressed = part.windows(2).any(|w| w[0].is_empty() && w[1].is_empty())
+                || part.len() > 2 && part[1..part.len() - 1].iter().any(|g| g.is_empty());
+            if run >= 3 && (letters || compressed || run >= 8) {
                 out.push("[ip]");
                 i += run;
                 changed = true;
@@ -556,6 +560,10 @@ mod tests {
         assert_eq!(redact("Net[enp7s0:192.168.0.x/21:Unknown:id=1]"), "Net[enp7s0:[ip]/21:Unknown:id=1]");
         assert_eq!(redact("Ignore Mac based IP:2003:d5:b715:x:x:x:x:x"), "Ignore Mac based IP:[ip]");
         assert_eq!(redact("fe80::1%eth0"), "[ip]%eth0");
+        // Addresses of digits only.
+        assert_eq!(redact("Net[wlan0:2001:1234::5/64]"), "Net[wlan0:[ip]/64]");
+        assert_eq!(redact("to 2003:1234:5678:9012:3456:7890:1234:5678 ok"), "to [ip] ok");
+        assert_eq!(redact("::1"), "[ip]");
         let plain = "RingRTC v2.77.0 call_id: 0xe43e6ace2f316b4c rtt=1ms state: Ringing";
         assert!(matches!(redact(plain), std::borrow::Cow::Borrowed(_)));
     }

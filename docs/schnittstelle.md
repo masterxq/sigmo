@@ -470,9 +470,11 @@ connected_at, relayed}`
   Zustands `connected`, sonst 0. `relayed`: die Medien laufen über einen TURN-Server.
 
 Regeln:
-- Ein Anruf eines blockierten Kontakts oder in einem Chat mit offener Nachrichtenanfrage klingelt nicht; er erscheint
-  als verpasst (`need_permission` an die Gegenseite, wie Android). Ein weiterer Anruf während eines laufenden bekommt
-  `busy` und erscheint als verpasst.
+- Anrufnachrichten blockierter Kontakte verwirft der Kern wie Signal ganz (kein Klingeln, auch kein Gruppenklingeln,
+  kein Eintrag, keine Antwort). Ein Anruf in einem Chat mit offener Nachrichtenanfrage klingelt nicht; er erscheint
+  als verpasst (`need_permission` an die Gegenseite, wie Android). Ein weiterer Anruf während eines laufenden (auch
+  während ein Gruppenanruf hier klingelt) bekommt `busy` und erscheint als verpasst. Endet der Kern während eines
+  Anrufs, legt er auf; ein Anruf, der hier nur klingelt, klingelt auf den anderen Geräten weiter.
 - In einem stummgeschalteten Chat klingelt ein Anruf nur, wenn Anrufe die Stummschaltung durchbrechen dürfen (wie
   Signal: `notifyForCallsIfMuted` des Chat-Eintrags im Storage Service, sonst der des Kontoeintrags, also die Option
   `calls_when_muted`, sonst nein).

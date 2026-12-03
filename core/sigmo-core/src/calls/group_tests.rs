@@ -465,6 +465,25 @@ fn only_the_ringer_calls_a_ring_off_and_our_own_rings_do_not_ring() {
 }
 
 #[test]
+fn a_call_while_a_group_call_rings_is_busy() {
+    run(async {
+        let g = Groups::new().await;
+        g.ring(g.f.bob, RingUpdate::Requested);
+        g.states();
+        g.f.core.db.borrow().upsert_contact(&g.carol.to_string(), "Carol", "", "", "").unwrap();
+        let offer = super::signaling::to_proto(9, &super::signaling::Signal::Offer { video: false, opaque: vec![1] }, None);
+        let content = g.f.content(g.carol, crate::timeline::now_ms() as u64, ContentBody::CallMessage(offer));
+        crate::receive::ingest(&g.f.core, &content).await.unwrap();
+        let sent = std::mem::take(&mut *g.f.core.calls.sent.borrow_mut());
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].0.as_str(), sent[0].1, &sent[0].3), (g.carol.to_string().as_str(), 9, &super::signaling::Signal::Busy));
+        assert!(g.states().is_empty(), "the group call goes on ringing");
+        let missed = g.calls().into_iter().find(|c| c["call"]["call_id"] == "9").expect("in the history");
+        assert_eq!(missed["call"]["outcome"], "missed");
+    });
+}
+
+#[test]
 fn rings_follow_the_rules() {
     run(async {
         // Busy: the ring is answered busy, nothing rings, the history knows the call.
