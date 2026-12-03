@@ -5,7 +5,7 @@
 use anyhow::{anyhow, Result};
 use sigmo_calls_sys as sys;
 use tokio::sync::mpsc::UnboundedSender;
-use tracing::{debug, error, info, trace, warn};
+use tracing::{debug, error, trace, warn};
 use uuid::Uuid;
 
 use super::engine::{EndReason, Engine, Event, IceServer, Offer, State};
@@ -49,23 +49,26 @@ fn error(e: sys::Error) -> anyhow::Error {
     }
 }
 
-/// The library logs through the core's log (`sigmo_core::calls::library`), at most at the level of the core's
-/// filter; once per process.
+/// The library logs through the core's log (target `sigmo_core::calls::library`): warnings and errors as such,
+/// its informational lines (several hundred per call) at debug, once that target logs debug. Once per process.
 fn route_library_log() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let max = if tracing::enabled!(target: "sigmo_core::calls::library", tracing::Level::DEBUG) {
+        let max = if tracing::enabled!(target: "sigmo_core::calls::library", tracing::Level::TRACE) {
             sys::LogLevel::Debug
-        } else {
+        } else if tracing::enabled!(target: "sigmo_core::calls::library", tracing::Level::DEBUG) {
             sys::LogLevel::Info
+        } else {
+            sys::LogLevel::Warn
         };
         let result = sys::set_logger(
             |level, target, message| match level {
                 sys::LogLevel::Error => error!(target: "sigmo_core::calls::library", module = target, "{message}"),
                 sys::LogLevel::Warn => warn!(target: "sigmo_core::calls::library", module = target, "{message}"),
-                sys::LogLevel::Info => info!(target: "sigmo_core::calls::library", module = target, "{message}"),
-                sys::LogLevel::Debug => debug!(target: "sigmo_core::calls::library", module = target, "{message}"),
-                sys::LogLevel::Trace => trace!(target: "sigmo_core::calls::library", module = target, "{message}"),
+                sys::LogLevel::Info => debug!(target: "sigmo_core::calls::library", module = target, "{message}"),
+                sys::LogLevel::Debug | sys::LogLevel::Trace => {
+                    trace!(target: "sigmo_core::calls::library", module = target, "{message}")
+                }
             },
             max,
         );

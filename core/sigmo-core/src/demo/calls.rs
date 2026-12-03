@@ -225,10 +225,8 @@ mod imp {
                     }
                 });
             }
-            Event::Ended { call_id, reason } => {
-                debug!(call_id, reason = ?reason, "demo call ended at the person");
-                calls.borrow_mut().remove(&call_id);
-            }
+            // The person stays known for the call id: RingRTC may still send a hangup after the end.
+            Event::Ended { call_id, reason } => debug!(call_id, reason = ?reason, "demo call ended at the person"),
             _ => {}
         }
     }

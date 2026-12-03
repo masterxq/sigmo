@@ -61,7 +61,7 @@ pub struct Calls {
     offers: RefCell<HashMap<u64, history::Call>>,
     /// Signaling messages go out one after another, in the order RingRTC made them.
     send_lock: tokio::sync::Mutex<()>,
-    /// Signaling messages of unit tests, which never reach the network.
+    /// Signaling messages of unit tests without the demo service, which never reach the network.
     #[cfg(test)]
     pub(crate) sent: RefCell<Vec<SentSignal>>,
 }
@@ -512,12 +512,11 @@ fn hangup_without_engine(core: &Rc<Core>, peer: &str, call_id: u64, h: HangupKin
 
 /// Sends a signaling message to the peer (to one device or all). `report`: tell the engine how it went.
 fn send_signal(core: &Rc<Core>, peer: String, call_id: u64, device: Option<u32>, signal: Signal, report: bool) {
+    // Unit tests run on an account without network; the demo service answers like the real one.
     #[cfg(test)]
-    {
-        let _ = report;
+    if core.demo.is_none() {
         return core.calls.sent.borrow_mut().push((peer, call_id, device, signal));
     }
-    #[cfg_attr(test, allow(unreachable_code))]
     let core = core.clone();
     tokio::task::spawn_local(async move {
         let _order = core.calls.send_lock.lock().await;
