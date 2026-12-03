@@ -501,6 +501,7 @@ Objekt mit `"q"`; Antwort ist JSON (auch `null` oder eine Zahl). Unbekannte IDs 
 | `group` | `group` | `{thread, title, description, avatar, members [{aci, name, role}], pending [{aci, name}], requesting [{aci, name}], invite_link, i_am_admin}` oder `null`; `requesting`: Beitrittsanfragen über den Einladungslink, die auf einen Admin warten |
 | `identity` | `aci` | `{safety_number, verified}` |
 | `calls` | `before_ts` (optional), `limit` (Vorgabe 50, höchstens 500) | Anrufliste: `[message]` der Art `call`, neueste zuerst |
+| `calls_available` | | `true`, wenn der Bau Anrufe kann und die Bibliothek geladen ist (sonst liefern `call_*` `calls_unavailable`) |
 | `call_active` | | der laufende Anruf als `call_state`-Objekt oder `null` (nach einem Neuaufbau der Oberfläche) |
 | `scheduled` | `thread` (optional, ohne = alle) | `[{id, thread, at, body, mentions, quote, attachments: [{path, name, mime, voice_note}]}]`, früheste zuerst; `body`/`mentions` in der Form von `send` (sichtbarer Text mit "@Name"), `quote` `{author, ts}` oder `null` |
 
