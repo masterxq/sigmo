@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // CallSession against a stand-in core: state from call_state and call_active, commands with the call id, a build
-// without calls, the log model.
+// without calls, the log model; CallVideo with frames from a foreign thread and the generated test cameras.
 #include "CallLogModel.h"
 #include "CallSession.h"
+#include "CallVideo.h"
 #include "Fakes.h"
 #include "SigmoApi.h"
 #include "SigmoModels.h"
@@ -11,6 +12,10 @@
 #include <QJsonArray>
 #include <QSignalSpy>
 #include <QTest>
+#include <QVideoFrame>
+#include <QVideoSink>
+
+#include <thread>
 
 using namespace Qt::StringLiterals;
 
@@ -188,6 +193,57 @@ private Q_SLOTS:
         core->emitEvent(u"message_removed"_s, QJsonObject{{u"id"_s, 2}, {u"thread"_s, u"c:a"_s}});
         QCOMPARE(model.rowCount(), 2);
         QCOMPARE(model.callIds(), (QStringList{u"3"_s, u"11"_s}));
+    }
+
+    // Frames of the other side come from a thread of the call library and are drawn in the Qt thread.
+    void remoteFrames()
+    {
+        CallVideo video;
+        QVideoSink sink;
+        video.setRemoteSink(&sink);
+        // 4x2 packed I420: Y 8 bytes, U and V 2 bytes each.
+        const QByteArray frame = QByteArray(8, char(200)) + QByteArray(2, char(90)) + QByteArray(2, char(240));
+        std::thread library([&video, &frame] {
+            video.deliverRemote(4, 2, reinterpret_cast<const uchar *>(frame.constData()), frame.size());
+            // Too short for its size: dropped.
+            video.deliverRemote(64, 64, reinterpret_cast<const uchar *>(frame.constData()), frame.size());
+        });
+        library.join();
+        QTRY_VERIFY(sink.videoFrame().isValid());
+        QVideoFrame shown = sink.videoFrame();
+        QCOMPARE(shown.size(), QSize(4, 2));
+        QVERIFY(shown.map(QVideoFrame::ReadOnly));
+        QCOMPARE(shown.bits(0)[3], uchar(200));
+        QCOMPARE(shown.bits(1)[1], uchar(90));
+        QCOMPARE(shown.bits(2)[0], uchar(240));
+        shown.unmap();
+        video.clearRemote();
+        QVERIFY(!sink.videoFrame().isValid());
+    }
+
+    // The generated cameras (SIGMO_CAMERA_SOURCE=test) run through the same conversion as a real one.
+    void testCameras()
+    {
+        qputenv("SIGMO_CAMERA_SOURCE", "test");
+        CallVideo video;
+        qputenv("SIGMO_CAMERA_SOURCE", "none");
+        QVERIFY(video.cameraAvailable());
+        QCOMPARE(video.cameraCount(), 2);
+        QVERIFY(video.frontCamera());
+        QVideoSink sink;
+        video.setLocalSink(&sink);
+        video.setCameraActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(sink.videoFrame().isValid(), 5000);
+        QCOMPARE(sink.videoFrame().size(), QSize(640, 480));
+        QCOMPARE(sink.videoFrame().pixelFormat(), QVideoFrameFormat::Format_YUV420P);
+        QSignalSpy changed(&video, &CallVideo::cameraChanged);
+        video.switchCamera();
+        QVERIFY(!video.frontCamera());
+        QVERIFY(changed.size() > 0);
+        sink.setVideoFrame(QVideoFrame());
+        QTRY_VERIFY_WITH_TIMEOUT(sink.videoFrame().isValid(), 5000);
+        video.setCameraActive(false);
+        QVERIFY(!sink.videoFrame().isValid());
     }
 };
 

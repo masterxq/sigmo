@@ -28,9 +28,9 @@ target_link_libraries(tst_models PRIVATE sigmo_demo sigmo_models sigmo_platform 
 add_test(NAME ui-models COMMAND tst_models)
 set_tests_properties(ui-models PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-# CallSession and the call log against a stand-in core (no call library, no demo core needed).
+# CallSession, the call log and the video handoff against a stand-in core (no call library, no demo core needed).
 add_executable(tst_callsession tst_callsession.cpp)
-target_link_libraries(tst_callsession PRIVATE sigmo_models sigmo_platform sigmo_test_corebackend Qt6::Test Qt6::Gui)
+target_link_libraries(tst_callsession PRIVATE sigmo_models sigmo_platform sigmo_test_corebackend Qt6::Test Qt6::Gui Qt6::Multimedia)
 add_test(NAME ui-callsession COMMAND tst_callsession)
 set_tests_properties(ui-callsession PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SIGMO_CAMERA_SOURCE=none")
 
