@@ -467,9 +467,9 @@ Regeln:
   Ergebnisse anderer eigener Geräte (`SyncMessage.CallEvent`) und Löschungen (`CallLogEvent`) werden übernommen,
   eigene gehen an die anderen Geräte.
 - Ton: Echounterdrückung, Rauschunterdrückung und Pegel macht WebRTC. Die Tonströme tragen `media.role` =
-  `Communication`; Hörmuschel/Lautsprecher, Annäherungssensor und Klingeln über dem Sperrbildschirm regelt die
+  `phone` (PulseAudio-Name, PipeWire führt die Rolle als `Communication`); Hörmuschel/Lautsprecher, Annäherungssensor und Klingeln über dem Sperrbildschirm regelt die
   Plattform. Videobilder laufen nicht über diese Schnittstelle, sondern direkt zwischen der C++-Seite und
-  `libsigmo-calls.so` (`core/sigmo-calls/include/sigmo_calls.h`).
+  `libsigmo_calls.so` (`core/sigmo-calls/include/sigmo_calls.h`).
 - Ohne Anrufunterstützung im Bau liefern alle `call_*`-Befehle `calls_unavailable`.
 - Tests ohne Audiogeräte: Umgebung `SIGMO_CALLS_AUDIO=tone` ersetzt Mikrofon und Lautsprecher durch einen Ton bzw.
   verwirft den empfangenen Ton.
