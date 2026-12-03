@@ -46,6 +46,7 @@ CallVideo::CallVideo(QObject *parent)
     , m_camera(new CameraCapture(this))
 {
     connect(m_camera, &CameraCapture::changed, this, &CallVideo::cameraChanged);
+    connect(m_camera, &CameraCapture::failed, this, &CallVideo::cameraFailed);
     m_camera->setFrameHandler([this](const uchar *i420, qsizetype length, int width, int height) {
         sendFrame(i420, length, width, height);
         post(m_local, frameFromI420(width, height, i420, length));

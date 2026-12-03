@@ -149,10 +149,12 @@ void Services::attachApi(SigmoApi *api)
     });
 
     CallSession *call = api->call();
-    connect(call, &CallSession::changed, this, [this, call] {
+    const auto followCall = [this, call] {
         m_callInhibitor->setKeepAwake(call->keepAwake());
         m_callInhibitor->setKeepScreenOn(call->keepScreenOn());
-    });
+    };
+    connect(call, &CallSession::changed, this, followCall);
+    followCall();
     connect(m_notifier, &Notifier::acceptCallRequested, this, [this, call](const QString &callId, bool video, const QString &token) {
         if (call->callId() != callId) {
             return;

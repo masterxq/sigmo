@@ -46,6 +46,8 @@ public:
 Q_SIGNALS:
     void sinksChanged();
     void cameraChanged();
+    // The camera could not start or broke off (no access, device gone).
+    void cameraFailed();
 
 private:
     // A frame handed from a foreign thread to the Qt thread.

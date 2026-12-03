@@ -18,6 +18,11 @@ CallSession::CallSession(SigmoApi *api)
 {
     connect(m_video, &CallVideo::sinksChanged, this, &CallSession::videoSinksChanged);
     connect(m_video, &CallVideo::cameraChanged, this, &CallSession::cameraChanged);
+    // Without a picture the other side would see black: the own video goes off.
+    connect(m_video, &CallVideo::cameraFailed, this, [this] {
+        if (localVideo())
+            setLocalVideo(false);
+    });
     if (CoreBackend *core = m_api->core())
         connect(core, &CoreBackend::event, this, &CallSession::onCoreEvent);
     connect(m_api, &SigmoApi::contactsChanged, this, &CallSession::updatePeer);
