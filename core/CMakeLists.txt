@@ -54,7 +54,11 @@ if(SIGMO_CALLS)
     corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml CRATES sigmo-calls LOCKED)
     # RingRTC's build script links libwebrtc.a of core/webrtc and the system libraries it needs.
     corrosion_set_env_vars(sigmo_calls "WEBRTC_LIB_DIR=${SIGMO_WEBRTC_LIB_DIR}"
-                           "WEBRTC_SYSTEM_LIBS=${SIGMO_WEBRTC_SYSTEM_LIBS}")
+                           "WEBRTC_SYSTEM_LIBS=${SIGMO_WEBRTC_SYSTEM_LIBS}"
+                           # cubeb's PulseAudio backend comes as a static library with a Rust std of its own; with
+                           # cross-crate LTO (the package's release profile) std would also be part of the library's
+                           # own object, and the two collide (multiple definitions). The core keeps its LTO.
+                           "CARGO_PROFILE_RELEASE_LTO=false")
     if(DEFINED ENV{PROTOC})
         corrosion_set_env_vars(sigmo_calls "PROTOC=$ENV{PROTOC}")
     endif()
