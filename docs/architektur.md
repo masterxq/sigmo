@@ -199,7 +199,7 @@ sie mit denselben Ereignissen. Was hier entsteht, geht an die anderen Geräte: C
 | Gruppen | Erstellen, Namen/Bild/Beschreibung ändern, Mitglieder einladen/entfernen, Rollen, Verlassen, aus dem Verlauf löschen; per Einladungslink beitreten oder anfragen (Links aus Nachrichten, Browser, `sgnl://`), Anfragen als Admin beantworten; Einladungslink anzeigen und kopieren (verwalten noch nicht) | libsignal-service GroupsManager (presage hat dafür keine API) |
 | Kontakte | neue Chats per Nummer (CDSI, Fremde über ihre PNI bis zur ersten Antwort) oder Benutzername, optional Telefonbuch (KPeople) | presage `discover_contacts_by_phone_number`, `lookup_username` |
 | Sicherheit | Sicherheitsnummer prüfen, Identitätswechsel anzeigen, Blockieren | libsignal IdentityKeyStore |
-| Anrufe | 1:1-Sprach- und Videoanrufe (annehmen, ablehnen, besetzt, an anderem Gerät angenommen, stumm, Kamera an/aus/wechseln), Anrufliste mit Sync zu den eigenen Geräten, Blockierte und Nachrichtenanfragen klingeln nicht, stummgeschaltete Chats wie bei Signal; keine Gruppenanrufe (siehe "Anrufe") | RingRTC in `libsigmo_calls.so` mit selbst gebautem WebRTC (Signals Fork, Debian-Werkzeuge), CallMessage, CallEvent, CallLogEvent, TURN |
+| Anrufe | 1:1-Sprach- und Videoanrufe (annehmen, ablehnen, besetzt, an anderem Gerät angenommen, stumm, Kamera an/aus/wechseln), Anrufliste mit Sync zu den eigenen Geräten, Blockierte und Nachrichtenanfragen klingeln nicht, stummgeschaltete Chats wie bei Signal; Gruppenanrufe über Signals SFU (Peek, Beitreten, Klingeln, Kacheln, Admin-Gruppen); ohne Anruflinks, Handheben, Reaktionen, Fernstummschalten (siehe "Anrufe") | RingRTC in `libsigmo_calls.so` mit selbst gebautem WebRTC (Signals Fork, Debian-Werkzeuge), CallMessage, CallEvent, CallLogEvent, TURN |
 
 ## Sprachnachrichten aufnehmen
 
@@ -215,8 +215,8 @@ liefert `SIGMO_VOICE_SOURCE=tone` einen erzeugten Ton durch denselben Encoder, o
 
 ## Anrufe
 
-1:1-Sprach- und Videoanrufe wie Signal: RingRTC macht den Anruf, der Kern die Signalisierung über den normalen
-Sende- und Empfangsweg, C++ die Plattform. Schnittstelle in `docs/schnittstelle.md` ("Anrufe").
+1:1- und Gruppenanrufe mit Ton und Video wie Signal: RingRTC macht den Anruf, der Kern die Signalisierung über den normalen
+Sende- und Empfangsweg, C++ die Plattform. Schnittstelle in `docs/schnittstelle.md` ("Anrufe", "Gruppenanrufe").
 
 ```
 QML  CallPage, CallBar, CallButton, CallLogPage            Sigmo.call (CallSession)
@@ -241,7 +241,8 @@ Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; 
   `keepAwake` und `keepScreenOn` steuern `CallInhibitor` (`src/platform`: logind-Block über `SleepControl`, für
   Video `org.freedesktop.ScreenSaver.Inhibit`), verdrahtet in `Services`.
 - `CallVideo`: übergibt Bilder zwischen fremden Threads und den `VideoOutput`s der Anrufseite (neuestes Bild gewinnt),
-  Kamerabilder an `sigmo_calls_video_send_frame`, empfangene über `sigmo_calls_video_set_sink`.
+  Kamerabilder an `sigmo_calls_video_send_frame`, empfangene über `sigmo_calls_video_set_remote_sink` (eine Senke je
+  `demux_id`; bei 1:1 geht jedes Bild an die große Ausgabe).
 - `CameraCapture`: Kamera nur über das Kamera-Portal (`org.freedesktop.portal.Camera`: vorhanden?, Zugriff,
   PipeWire-Verbindung), Strom per GStreamer (`pipewiresrc` mit dem Portal-fd, `decodebin`, I420 bis 720p30,
   `appsink`); Qt Multimedia erreicht Kameras in forky nur über V4L2, nicht hinter libcamera. Front/Rück aus
@@ -257,6 +258,14 @@ Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; 
   ausgeschalteten Benachrichtigungen oder offenem Chat). Stummgeschaltete Chats: wie Signal Android und Desktop
   klingelt ein Anruf dort nur, wenn `notifyForCallsIfMuted` (Chat, sonst Konto, Storage Service) es erlaubt; der
   Kern kündigt ihn sonst gar nicht an und trägt ihn als verpasst ein.
+- Gruppenanrufe: Der Kern holt das Gruppen-Token (`/v1/groups/token`) und führt die HTTP-Anfragen der SFU über den
+  HTTP-Stack von libsignal-service aus (Signals eigene CA für sfu.voip.signal.org ist dort hinterlegt; ein Stack für
+  alle Signal-Server, die Bibliothek braucht kein eigenes TLS). Peek beim Öffnen eines Gruppenchats und auf
+  `GroupCallUpdate` (höchstens eine Abfrage je Gruppe), Ergebnis in `thread.group_call`. Klingeln nach Desktops Regeln
+  (in Admin-Gruppen nur von Admins, beendete Klingelanfragen 30 min gespeichert); Antworten gehen über
+  `send_to_own_devices` (vendored presage) an die eigenen Geräte. Oberfläche: `CallParticipantModel` (Teilnehmer je
+  Gerät, Zeilen bleiben stabil, damit Kacheln ihre Videoausgabe behalten), `CallTile` im Raster der Anrufseite,
+  `GroupCallBar` mit "Beitreten" im Gruppenchat; sichtbare Kachelgrößen gehen als `call_video_request` an die SFU.
 - Anrufseite (`qml/pages/CallPage.qml`) über dem ganzen Fenster, nach Zurück die Leiste `CallBar` über der
   Chatliste, Knöpfe in der Chat-Kopfleiste, `CallLogPage` aus dem Menü.
 - Ton: WebRTC macht Echo-, Rauschunterdrückung und Pegel; die Ströme gehen über die PulseAudio-Schnittstelle
@@ -266,6 +275,8 @@ Rust sigmo-core::calls ── dlopen ── libsigmo_calls.so (RingRTC, WebRTC; 
   Benachrichtigungen nur über Standardschnittstellen und baut keine eigenen Wege.
 - Demo: die Demo-Gegenstelle ist eine zweite Engine im selben Prozess (Sinuston als Mikrofon, bewegtes Testbild als
   Kamera); im Demo-Modus nimmt auch die Hauptengine einen Ton statt der Audiogeräte (`SIGMO_CALLS_AUDIO`).
+  Ein Demo-SFU spielt RingRTCs Gruppen-Client nach (Teilnehmer, Sprecherwechsel, Klingeln, Testbilder je Teilnehmer;
+  kein Ton). `SIGMO_CALLS_CAMERA=pattern` sendet das Testbild der Bibliothek statt der Kamera.
 - Paket: Laufzeit braucht `gstreamer1.0-pipewire` und `gstreamer1.0-plugins-base` (Kamera), empfohlen
   `xdg-desktop-portal` (Kamera-Portal) und `gstreamer1.0-plugins-good` (MJPEG-Kameras); Build-Depends für WebRTC
   siehe `debian/control`, die WebRTC-Quellen liegen im Quellpaket.
