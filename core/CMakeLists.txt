@@ -34,6 +34,11 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(sigmo_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
 
+# Calling library (sigmo-calls/include/sigmo_calls.h) for the C++ side (video frames). Code using it compiles the
+# calls to the library only with SIGMO_HAVE_CALLS=1, which the target carries once the library is part of the build.
+add_library(sigmo_calls INTERFACE)
+target_include_directories(sigmo_calls INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/sigmo-calls/include)
+
 if(BUILD_TESTING)
     add_subdirectory(ffi-test)
 endif()

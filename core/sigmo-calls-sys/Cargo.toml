@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Safe Rust interface to libsigmo_calls.so (core/sigmo-calls/include/sigmo_calls.h). The library is loaded at run
+# time, so crates using this one build and test without WebRTC; without the library every engine reports
+# `Error::Unavailable`.
+[package]
+name = "sigmo-calls-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libloading = "0.8"
