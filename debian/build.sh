@@ -187,7 +187,8 @@ done
 log "dpkg-buildpackage"
 export DEB_BUILD_OPTIONS="nocheck noautodbgsym parallel=${PARALLEL:-$(nproc)}"
 t0=$(date +%s)
-dpkg-buildpackage --build=source,any -us -uc > /b/build.log 2>&1 || { tail -100 /b/build.log; exit 1; }
+dpkg-buildpackage --build=source,any -us -uc > /b/build.log 2>&1 || {
+	tail -100 /b/build.log; gzip -9n < /b/build.log > /out/build-failed.log.gz; echo "whole log: build-failed.log.gz"; exit 1; }
 echo "built in $(( ($(date +%s) - t0) / 60 )) min"
 # Wall time of the WebRTC build from its ninja log (start and end of each step in ms)
 awk '!/^#/ { if (s == "" || $1 < s) s = $1; if ($2 > e) e = $2; n++ }
