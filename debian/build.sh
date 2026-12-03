@@ -9,8 +9,9 @@
 # The container uses the package sources of the phone image: Debian testing,
 # Mobian (source and key from mobian-archive-keyring in Debian) and the APT
 # registry moblix on Codeberg (key debian/moblix-registry.asc, fingerprint
-# F0D85C02BABC5EF196CD5622702460EA27D00B4F), pinned to 1001 so that its
-# versions of Qt, KDE Frameworks and the rest win as they do on the phone.
+# F0D85C02BABC5EF196CD5622702460EA27D00B4F), pinned to 1001 for what it builds for
+# the architecture, so that its versions of Qt, KDE Frameworks and the rest win
+# as they do on the phone.
 #
 # The version is <project version in CMakeLists.txt>+git<commit date UTC,
 # YYYYMMDD.HHMMSS>.g<commit>, so every later commit builds a higher version.
@@ -86,17 +87,40 @@ export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 log() { echo "== $*"; }
 apt() { apt-get "$@" >> /b/apt.log 2>&1 || { tail -40 /b/apt.log; exit 1; }; }
 
-log "package sources: Debian $SUITE, Mobian, moblix (pin 1001)"
+log "package sources: Debian $SUITE, Mobian, moblix (pin 1001 for what it builds here)"
 apt update
 apt install -y --no-install-recommends ca-certificates mobian-archive-keyring
 [ -f /etc/apt/sources.list.d/mobian.sources ] || { echo "mobian-archive-keyring brought no mobian.sources"; exit 1; }
 install -m 644 /b/moblix-registry.asc /usr/share/keyrings/moblix-registry.asc
 printf '%s\n' 'Types: deb' 'URIs: https://codeberg.org/api/packages/moblix/debian' 'Suites: testing' \
 	'Components: main' 'Signed-By: /usr/share/keyrings/moblix-registry.asc' > /etc/apt/sources.list.d/moblix.sources
-printf '%s\n' 'Package: *' 'Pin: origin codeberg.org' 'Pin-Priority: 1001' > /etc/apt/preferences.d/moblix
 apt update
 ls /var/lib/apt/lists/codeberg.org_api_packages_moblix_*_Packages* > /dev/null 2>&1 || { echo "moblix not reachable"; exit 1; }
 ls /var/lib/apt/lists/repo.mobian.org_*_Packages* > /dev/null 2>&1 || { echo "Mobian not reachable"; exit 1; }
+# moblix builds for the phone (arm64), but its packages of architecture all are offered everywhere: on another
+# architecture they could need libraries moblix does not build there (libkirigami-data without its libkirigami6).
+# Its versions win for what it builds for this architecture and for architecture-independent packages of sources
+# that have no binaries for it in Debian or Mobian; the rest of moblix only where nothing else has the package.
+A=$(dpkg --print-architecture)
+lists() { for f in /var/lib/apt/lists/*_binary-"$1"_Packages*; do
+	case $f in *codeberg.org_api_packages_moblix_*) [ "$2" = moblix ] && echo "$f" ;; *) [ "$2" = other ] && echo "$f" ;; esac
+done; }
+sources() { for f in "$@"; do /usr/lib/apt/apt-helper cat-file "$f"; done \
+	| awk '/^Package:/ {p = $2; s = $2} /^Source:/ {s = $2} /^$/ {if (p) print p, s; p = ""} END {if (p) print p, s}'; }
+sources $(lists "$A" moblix) > /tmp/moblix-arch
+sources $(lists all moblix) > /tmp/moblix-all
+sources $(lists "$A" other) | cut -d' ' -f2 | sort -u > /tmp/other-sources
+pin=$({ cut -d' ' -f1 /tmp/moblix-arch
+	cut -d' ' -f2 /tmp/moblix-arch | sort -u > /tmp/moblix-sources
+	while read -r p s; do
+		grep -qxF "$s" /tmp/moblix-sources || ! grep -qxF "$s" /tmp/other-sources || continue
+		echo "$p"
+	done < /tmp/moblix-all; } | sort -u | tr '\n' ' ')
+{
+	[ -z "$pin" ] || printf '%s\n' "Package: $pin" 'Pin: origin codeberg.org' 'Pin-Priority: 1001' ''
+	printf '%s\n' 'Package: *' 'Pin: origin codeberg.org' 'Pin-Priority: 100'
+} > /etc/apt/preferences.d/moblix
+echo "moblix first for $(echo $pin | wc -w) packages"
 apt dist-upgrade -y --allow-downgrades --no-install-recommends
 apt install -y --no-install-recommends build-essential dpkg-dev fakeroot cargo git curl xz-utils
 if [ -n "${SCCACHE_DIR:-}" ]; then
