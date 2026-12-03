@@ -3309,18 +3309,11 @@ msgstr "Anrufe über Signal-Server"
 #: pages/SettingsPage.qml:215
 #, kde-format
 msgid ""
-"A one-to-one call normally connects the two devices directly. The other side "
-"then sees your IP address, which tells roughly where you are and which "
-"provider you use. With this on, the call goes through a Signal server and the "
-"other side sees only the server. The call may then have a little more delay "
-"or lower quality. Group calls always go through Signal servers."
+"Hides your IP address from the other side (it tells roughly where you are "
+"and your provider). The quality may be a little lower."
 msgstr ""
-"Ein Anruf zu zweit verbindet die beiden Geräte normalerweise direkt. Die "
-"Gegenseite sieht dann deine IP-Adresse und damit ungefähr, wo du bist und "
-"welchen Anbieter du nutzt. Ist der Schalter an, läuft der Anruf über einen "
-"Signal-Server, und die Gegenseite sieht nur den Server. Der Anruf kann dann "
-"etwas mehr Verzögerung oder eine schlechtere Qualität haben. Gruppenanrufe "
-"laufen immer über Signal-Server."
+"Die Gegenseite sieht deine IP-Adresse nicht (sie verrät ungefähr Ort und "
+"Anbieter). Die Qualität kann etwas schlechter sein."
 
 #: pages/SettingsPage.qml:223
 #, kde-format

@@ -212,7 +212,7 @@ FormCard.FormCardPage {
             objectName: "callsRelaySwitch"
             visible: Sigmo.call.available
             text: i18nc("@option:check", "Calls through Signal servers")
-            description: i18n("A one-to-one call normally connects the two devices directly. The other side then sees your IP address, which tells roughly where you are and which provider you use. With this on, the call goes through a Signal server and the other side sees only the server. The call may then have a little more delay or lower quality. Group calls always go through Signal servers.")
+            description: i18n("Hides your IP address from the other side (it tells roughly where you are and your provider). The quality may be a little lower.")
             checked: !!Sigmo.options.calls_relay
             onToggled: Sigmo.setOptions({ calls_relay: checked })
         }
