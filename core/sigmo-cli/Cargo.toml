@@ -7,9 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-calls = ["sigmo-core/calls"]
+calls = ["sigmo-core/calls", "dep:sigmo-calls-sys"]
 
 [dependencies]
 sigmo-core.workspace = true
+# `--video-log`: the received video of calls (the application takes it in C++)
+sigmo-calls-sys = { path = "../sigmo-calls-sys", optional = true }
 anyhow.workspace = true
 serde_json.workspace = true

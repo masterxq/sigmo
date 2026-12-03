@@ -578,9 +578,14 @@ Desktop).
 
 Demo-Modus: Ohne echten SFU spielt die Demo-Gegenstelle den SFU des Kerns (Peek, Beitreten, Teilnehmer mit
 wechselndem Sprecher, Mikrofon/Kamera, Klingeln); der Weg durch den Kern (Regeln, Anrufliste, Ereignisse) ist
-derselbe wie echt, nur Ton und Bild fehlen (keine Medien, keine Videobilder der Teilnehmer). `demo {action:"group_call"}`
+derselbe wie echt, nur Ton fehlt. Teilnehmer mit eingeschalteter Kamera liefern das bewegte Testbild der Bibliothek
+an die Senke (mit ihrer `demux_id`, je Teilnehmer andere Farben), in der mit `call_video_request` verlangten Größe
+(höchstens 640 x 480, 4:3 eingepasst). `demo {action:"group_call"}`
 lässt ein Mitglied einen Anruf beginnen (mit `ring` klingelt es hier) bzw. dem laufenden beitreten,
-`demo {action:"group_call_end"}` beendet ihn. In der Gruppe „Familie“ läuft beim Start ein Anruf (Thomas und Sabine), den Thomas begonnen hat.
+`demo {action:"group_call_end"}` beendet ihn. In der Gruppe „Familie“ läuft beim Start ein Anruf (Thomas und Sabine mit Kamera), den Thomas begonnen hat.
+
+Tests ohne Kamera: Umgebung `SIGMO_CALLS_CAMERA=pattern` sendet statt der Bilder der C++-Seite das bewegte Testbild
+der Bibliothek (für `sigmo-cli`; `sigmo-cli --video-log` meldet die empfangenen Bilder je `demux_id`).
 
 ## Abfragen (`query`)
 

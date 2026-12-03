@@ -131,6 +131,11 @@ pub trait Engine {
     fn cancel_group_ring(&self, _group_id: &[u8], _ring_id: i64, _reason: Option<RingCancel>) -> anyhow::Result<()> {
         anyhow::bail!("not_supported")
     }
+    /// The demo SFU: a moving test picture of `width` x `height` as the received video of the device `demux_id`
+    /// (0 x 0: none).
+    fn video_test_remote(&self, _demux_id: u32, _width: u32, _height: u32) -> anyhow::Result<()> {
+        anyhow::bail!("not_supported")
+    }
 }
 
 /// A member of a group for RingRTC: the ACI and the member's id in the group (the ACI encrypted with the group's

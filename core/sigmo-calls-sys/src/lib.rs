@@ -24,7 +24,7 @@ pub use group::{
 };
 
 /// Version of the C interface this crate is written against (`SIGMO_CALLS_API_VERSION`).
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 
 /// RingRTC's 64-bit call id (CallMessage `id`).
 pub type CallId = u64;
@@ -427,6 +427,8 @@ struct Api {
     set_audio_enabled: unsafe extern "C" fn(*mut ffi::Engine, bool) -> i32,
     set_video_enabled: unsafe extern "C" fn(*mut ffi::Engine, bool) -> i32,
     set_data_mode: unsafe extern "C" fn(*mut ffi::Engine, i32) -> i32,
+    video_test_remote: unsafe extern "C" fn(*mut ffi::Engine, u32, u32, u32) -> i32,
+    video_set_remote_sink: unsafe extern "C" fn(Option<RemoteVideoFn>, *mut c_void),
     group: group::GroupApi,
     _lib: libloading::Library,
 }
@@ -474,6 +476,8 @@ fn load() -> std::result::Result<Api, String> {
         set_audio_enabled: sym!("sigmo_calls_set_audio_enabled"),
         set_video_enabled: sym!("sigmo_calls_set_video_enabled"),
         set_data_mode: sym!("sigmo_calls_set_data_mode"),
+        video_test_remote: sym!("sigmo_calls_video_test_remote"),
+        video_set_remote_sink: sym!("sigmo_calls_video_set_remote_sink"),
         group: group::GroupApi {
             http_response: sym!("sigmo_calls_http_response"),
             peek: sym!("sigmo_calls_group_peek"),
@@ -564,6 +568,37 @@ pub fn set_logger(handler: impl Fn(LogLevel, &str, &str) + Send + Sync + 'static
     }
     // SAFETY: the trampoline matches the declared type and uses no user data.
     unsafe { (api.set_logger)(Some(log_trampoline), std::ptr::null_mut(), max as i32) };
+    Ok(())
+}
+
+type RemoteVideoFn = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *const u8, usize);
+/// A received video frame: demux id of the sending device, width, height, packed I420.
+type VideoHandler = Arc<dyn Fn(u32, u32, u32, &[u8]) + Send + Sync>;
+static VIDEO_SINK: RwLock<Option<VideoHandler>> = RwLock::new(None);
+
+unsafe extern "C" fn video_trampoline(_: *mut c_void, demux_id: u32, width: u32, height: u32, i420: *const u8, len: usize) {
+    let handler = match VIDEO_SINK.read() {
+        Ok(guard) => guard.clone(),
+        Err(_) => return,
+    };
+    let Some(handler) = handler else { return };
+    // SAFETY: the library passes `len` bytes for the duration of the call.
+    let frame = unsafe { std::slice::from_raw_parts(i420, len) };
+    if catch_unwind(AssertUnwindSafe(|| handler(demux_id, width, height, frame))).is_err() {
+        eprintln!("sigmo-calls-sys: the video handler panicked");
+    }
+}
+
+/// Video received by the main engine goes to `handler` (from decoder threads; for tools and tests, the application
+/// takes it in C++), None turns it off.
+pub fn set_remote_video_sink(handler: Option<Box<dyn Fn(u32, u32, u32, &[u8]) + Send + Sync>>) -> Result<()> {
+    let api = api()?;
+    let on = handler.is_some();
+    if let Ok(mut guard) = VIDEO_SINK.write() {
+        *guard = handler.map(Arc::from);
+    }
+    // SAFETY: the trampoline matches the declared type and uses no user data.
+    unsafe { (api.video_set_remote_sink)(on.then_some(video_trampoline as RemoteVideoFn), std::ptr::null_mut()) };
     Ok(())
 }
 
@@ -1022,6 +1057,12 @@ impl Engine {
     /// Camera on/off.
     pub fn set_video_enabled(&self, enabled: bool) -> Result<()> {
         check(unsafe { (self.api.set_video_enabled)(self.raw, enabled) })
+    }
+
+    /// The main engine's received video shows a moving test picture of `width` x `height` for the device
+    /// `demux_id` (demo group calls without an SFU); 0 x 0 stops it.
+    pub fn video_test_remote(&self, demux_id: u32, width: u32, height: u32) -> Result<()> {
+        check(unsafe { (self.api.video_test_remote)(self.raw, demux_id, width, height) })
     }
 
     pub fn set_data_mode(&self, mode: DataMode) -> Result<()> {

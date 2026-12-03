@@ -335,9 +335,14 @@ fn starting_a_group_call_joins_rings_and_reports_participants() {
         // Leaving: RingRTC ends the call, the client goes, the group learns it.
         super::hangup(&g.f.core, &json!({"call_id": call_id})).unwrap();
         assert_eq!(g.engine.take(), vec!["disconnect 5"]);
+        g.states();
+        // RingRTC's states on the way out are not shown: the next state is the end.
+        g.event(GroupEvent::Join { client: 5, state: Join::NotJoined });
+        g.event(GroupEvent::Connection { client: 5, state: Connection::NotConnected });
         g.event(GroupEvent::Ended { client: 5, reason: GroupEnd::Left });
-        let s = g.states().pop().unwrap();
-        assert_eq!((s["state"].as_str(), s["reason"].as_str()), (Some("ended"), Some("hangup_local")));
+        let states = g.states();
+        assert_eq!(states.len(), 1, "{states:?}");
+        assert_eq!((states[0]["state"].as_str(), states[0]["reason"].as_str()), (Some("ended"), Some("hangup_local")));
         assert_eq!(g.engine.take(), vec!["delete 5"]);
         assert_eq!(g.f.core.calls.shared.get(), Value::Null);
         assert_eq!(g.calls()[0]["call"]["outcome"], "accepted");

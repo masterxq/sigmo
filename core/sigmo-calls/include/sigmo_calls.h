@@ -39,7 +39,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; sigmo_calls_api_version() of the loaded library must return the same number. */
-#define SIGMO_CALLS_API_VERSION 3
+#define SIGMO_CALLS_API_VERSION 4
 
 /* Results of the functions returning int32_t. */
 #define SIGMO_CALLS_OK 0
@@ -444,6 +444,9 @@ int32_t sigmo_calls_video_send_frame(uint32_t width, uint32_t height, int32_t fo
 void sigmo_calls_video_set_remote_sink(void (*fn)(void *user_data, uint32_t demux_id, uint32_t width, uint32_t height,
                                                   const uint8_t *i420, size_t len),
                                        void *user_data);
+/* Demo and tests (group calls without an SFU): the main engine's sink gets a moving test picture of width x height
+ * as the video of the device demux_id, about 15 frames a second, until 0 x 0 or the engine is freed. */
+int32_t sigmo_calls_video_test_remote(SigmoCallsEngine *engine, uint32_t demux_id, uint32_t width, uint32_t height);
 
 #ifdef __cplusplus
 }

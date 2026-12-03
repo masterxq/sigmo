@@ -27,7 +27,12 @@ pub fn create(events: UnboundedSender<Event>, me: Uuid, demo: bool) -> Result<Bo
         _ => demo,
     };
     let audio = if tone { sys::Audio::Tone { hz: 660 } } else { sys::Audio::Devices };
-    let config = sys::EngineConfig { audio, camera: sys::Camera::Frames, main: true, field_trials: String::new() };
+    // Tests without a camera: SIGMO_CALLS_CAMERA=pattern sends the library's moving test picture.
+    let camera = match std::env::var("SIGMO_CALLS_CAMERA").as_deref() {
+        Ok("pattern") => sys::Camera::Pattern,
+        _ => sys::Camera::Frames,
+    };
+    let config = sys::EngineConfig { audio, camera, main: true, field_trials: String::new() };
     Ok(Box::new(SysEngine::new(&config, events, me)?))
 }
 
@@ -501,6 +506,10 @@ impl Engine for SysEngine {
             RingCancel::Busy => sys::RingCancelReason::Busy,
         });
         self.0.cancel_group_ring(group_id, ring_id, reason).map_err(error)
+    }
+
+    fn video_test_remote(&self, demux_id: u32, width: u32, height: u32) -> Result<()> {
+        self.0.video_test_remote(demux_id, width, height).map_err(error)
     }
 }
 

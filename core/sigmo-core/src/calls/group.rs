@@ -164,6 +164,8 @@ struct Active {
     sent_update: Option<String>,
     /// The interface asked for the video sizes itself.
     explicit_video: bool,
+    /// We leave: the state stays until the end comes.
+    leaving: bool,
 }
 
 impl Active {
@@ -330,6 +332,7 @@ fn new_active(thread: &str, group: &str, call_id: u64, creator: Option<String>, 
         full: false,
         sent_update: None,
         explicit_video: false,
+        leaving: false,
     }
 }
 
@@ -391,6 +394,7 @@ pub fn hangup(core: &Rc<Core>, call_id: u64) -> Result<Value> {
         Some(("incoming", _)) => decline(core, call_id),
         Some((_, Some(client))) => {
             info!(call_id, client, "leaving the group call");
+            with_active(core, |a| a.leaving = true);
             super::engine(core)?.group_disconnect(client)?;
             Ok(json!({}))
         }
@@ -817,8 +821,11 @@ fn provide_members(core: &Rc<Core>, client: u32) {
     }
 }
 
-/// The state shown for the call from connection and join state.
+/// The state shown for the call from connection and join state; while leaving the last one.
 fn shown_state(a: &Active) -> &'static str {
+    if a.leaving {
+        return a.state;
+    }
     match (a.connection, a.joined) {
         (Connection::Reconnecting, _) => "reconnecting",
         (Connection::Connected, true) => "connected",
@@ -854,8 +861,9 @@ fn join_state(core: &Rc<Core>, client: u32, state: Join) {
             Join::NotJoined | Join::Joining => a.joined = false,
         }
         a.state = shown_state(a);
+        !a.leaving
     });
-    if changed.is_some() {
+    if changed == Some(true) {
         if matches!(state, Join::Joined(_)) {
             info!(client, "joined the group call");
             joined_and_known(core);

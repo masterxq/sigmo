@@ -3,7 +3,8 @@
 //! demo the engine's group call client is played here: the demo engine (`DemoEngine`) hands its 1:1 calls to the
 //! real engine and answers the group commands like RingRTC with a real SFU would, with the same events (join
 //! state, participants, peeks, audio levels, rings). The core above it is the code of a real account: its rules,
-//! history, `thread.group_call` and `call_state` are the same. There is no media: no sound, no video frames.
+//! history, `thread.group_call` and `call_state` are the same. There is no sound; a participant with the camera on
+//! shows the library's moving test picture in the size the interface asked for.
 //!
 //! Demo people take part through the demo service like real members: a call they start or join comes with a
 //! `GroupCallUpdate` message, a ring as an opaque call message in a format of this demo (which only the demo
@@ -39,6 +40,8 @@ const SPEAKER_TURN: Duration = Duration::from_millis(1500);
 /// After our ring, a member answers after this.
 const RING_ANSWER: Duration = Duration::from_secs(3);
 const MAX_DEVICES: u32 = 16;
+/// The largest picture the SFU sends of a participant (4:3, as calls send video).
+const PICTURE: (u32, u32) = (640, 480);
 
 /// A device in a demo call.
 #[derive(Debug, Clone)]
@@ -78,6 +81,12 @@ pub struct Sfu {
     next_client: Cell<u32>,
     next_demux: Cell<u32>,
     started: Cell<bool>,
+    /// The engine of the demo core, whose video sink shows the participants' test pictures.
+    engine: RefCell<Option<Weak<dyn Engine>>>,
+    /// Sizes our client asked for: demux id -> width, height.
+    requested: RefCell<HashMap<u32, (u16, u16)>>,
+    /// Test pictures shown: demux id -> size.
+    pictures: RefCell<HashMap<u32, (u32, u32)>>,
 }
 
 impl Sfu {
@@ -104,10 +113,10 @@ impl Sfu {
         let devices = people
             .iter()
             .enumerate()
-            .map(|(i, key)| Device {
+            .map(|(i, (key, video))| Device {
                 demux_id: self.demux(),
                 aci: server.person_by_key(key).aci,
-                video: false,
+                video: *video,
                 added_ms: now - 600_000 + i as u64 * 60_000,
                 speaker_ms: 0,
             })
@@ -156,6 +165,34 @@ impl Sfu {
             .unwrap_or_default();
         self.send(GroupEvent::Devices { client, devices: others });
         self.send(GroupEvent::Peek { client, peek: self.peek(group) });
+        self.update_pictures(me);
+    }
+
+    /// Shows a test picture for every other device with the camera on in the call our client is in, as large as
+    /// asked for (at most `PICTURE`, keeping its shape); none after leaving.
+    fn update_pictures(&self, me: Aci) {
+        let joined = self.clients.borrow().values().find(|c| c.joined.is_some()).map(|c| c.group.clone());
+        let mut wanted = HashMap::new();
+        if let Some(call) = joined.and_then(|g| self.calls.borrow().get(&g).cloned()) {
+            for d in call.devices.iter().filter(|d| d.aci != me && d.video) {
+                let (w, h) = self.requested.borrow().get(&d.demux_id).copied().unwrap_or((PICTURE.0 as u16, PICTURE.1 as u16));
+                let scale = f64::min(1.0, f64::min(w as f64 / PICTURE.0 as f64, h as f64 / PICTURE.1 as f64));
+                let size = ((PICTURE.0 as f64 * scale) as u32 & !1, (PICTURE.1 as f64 * scale) as u32 & !1);
+                if size.0 > 0 && size.1 > 0 {
+                    wanted.insert(d.demux_id, size);
+                }
+            }
+        }
+        let Some(engine) = self.engine.borrow().as_ref().and_then(Weak::upgrade) else { return };
+        let mut shown = self.pictures.borrow_mut();
+        for (demux_id, size) in shown.iter().filter(|(id, _)| !wanted.contains_key(id)).map(|(id, _)| (*id, (0, 0))).chain(
+            wanted.iter().filter(|(id, size)| shown.get(id) != Some(size)).map(|(id, size)| (*id, *size)),
+        ) {
+            if let Err(e) = engine.video_test_remote(demux_id, size.0, size.1) {
+                debug!(demux_id, error = %e, "demo SFU: no test picture");
+            }
+        }
+        *shown = wanted;
     }
 
     /// Finishes joining once the client asked to join and has its membership proof.
@@ -225,13 +262,15 @@ impl Sfu {
 
 /// The engine of a demo core: 1:1 calls go to the real engine, group calls to the demo SFU.
 pub struct DemoEngine {
-    inner: Box<dyn Engine>,
+    inner: Rc<dyn Engine>,
     server: Weak<Server>,
 }
 
 /// Wraps the engine of a demo core; the demo SFU's events go to `events`, like the engine's.
 pub fn wrap(server: &Rc<Server>, inner: Box<dyn Engine>, events: UnboundedSender<Event>) -> Box<dyn Engine> {
+    let inner: Rc<dyn Engine> = inner.into();
     *server.group_calls.events.borrow_mut() = Some(events);
+    *server.group_calls.engine.borrow_mut() = Some(Rc::downgrade(&inner));
     server.group_calls.start(server);
     Box::new(DemoEngine { inner, server: Rc::downgrade(server) })
 }
@@ -368,6 +407,7 @@ impl Engine for DemoEngine {
                 }
             }
         }
+        sfu.update_pictures(server.me());
         sfu.send(GroupEvent::Join { client, state: Join::NotJoined });
         sfu.send(GroupEvent::Connection { client, state: Connection::NotConnected });
         sfu.send(GroupEvent::Ended { client, reason: GroupEnd::Left });
@@ -419,7 +459,10 @@ impl Engine for DemoEngine {
     }
 
     fn group_request_video(&self, client: u32, requests: Vec<VideoRequest>, _speaker_height: u16) -> Result<()> {
+        let (server, sfu) = self.sfu()?;
         debug!(client, requests = requests.len(), "demo SFU: video sizes");
+        *sfu.requested.borrow_mut() = requests.iter().map(|r| (r.demux_id, (r.width, r.height))).collect();
+        sfu.update_pictures(server.me());
         Ok(())
     }
 

@@ -4,6 +4,7 @@
 //! Signal Desktop uses: an engine per CallManager, events copied out of RingRTC's threads to the caller, video
 //! frames as bytes. Only the `#[no_mangle]` functions `sigmo_calls_*` are exported.
 
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
@@ -35,7 +36,7 @@ macro_rules! info {
 
 mod group;
 
-const API_VERSION: u32 = 3;
+const API_VERSION: u32 = 4;
 
 const OK: i32 = 0;
 const ERR_INVALID_ARGUMENT: i32 = 1;
@@ -556,6 +557,8 @@ struct Shared {
     /// Group call clients of the engine (at most one joins at a time).
     group_clients: Mutex<Vec<u32>>,
     main: bool,
+    /// Test pictures shown as received video: demux id -> size (`sigmo_calls_video_test_remote`).
+    remote_test_pictures: Mutex<HashMap<u32, (u32, u32)>>,
 }
 
 impl Shared {
@@ -689,6 +692,7 @@ impl SigmoCallsEngine {
             video_enabled: Mutex::new(false),
             group_clients: Mutex::new(Vec::new()),
             main: config.main,
+            remote_test_pictures: Mutex::new(HashMap::new()),
         });
         if let Ok(mut engine) = reporter.engine.lock() {
             *engine = Arc::downgrade(&shared);
@@ -705,50 +709,104 @@ impl SigmoCallsEngine {
     }
 }
 
-/// Sends the moving test picture of SIGMO_CALLS_CAMERA_PATTERN while the engine's video is enabled, until the
-/// engine is gone: colored bars that move to the left and a white square that moves to the right.
-fn send_test_pattern(shared: Weak<Shared>) {
-    let spawned = std::thread::Builder::new().name("sigmo-test-camera".into()).spawn(move || {
-        let (w, h) = (PATTERN_WIDTH as usize, PATTERN_HEIGHT as usize);
-        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-        let mut frame = vec![0u8; w * h + 2 * cw * ch];
+/// The moving test picture: colored bars that move to the left and a white square that moves to the right. `hue`
+/// shifts the bars, so that several pictures can be told apart.
+struct Pattern {
+    w: usize,
+    h: usize,
+    hue: usize,
+    n: usize,
+    frame: Vec<u8>,
+}
+
+impl Pattern {
+    fn new(w: u32, h: u32, hue: usize) -> Self {
+        let (w, h) = (w.max(2) as usize, h.max(2) as usize);
+        let frame = vec![0u8; w * h + 2 * w.div_ceil(2) * h.div_ceil(2)];
+        Pattern { w, h, hue, n: 0, frame }
+    }
+
+    /// The next picture, packed I420.
+    fn next(&mut self) -> VideoFrame {
         // Y, U, V of the bars (white, yellow, cyan, green, magenta, red, blue).
         const BARS: [(u8, u8, u8); 7] =
             [(235, 128, 128), (210, 16, 146), (170, 166, 16), (145, 54, 34), (106, 202, 222), (81, 90, 240), (41, 240, 110)];
-        let mut n = 0usize;
+        let (w, h, n) = (self.w, self.h, self.n);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let shift = n * 4 + self.hue * w / BARS.len();
+        let bar = |x: usize| BARS[((x + shift) * BARS.len() / w) % BARS.len()];
+        let square = (h / 8).max(2);
+        let (sx, sy) = ((n * 6) % (w.saturating_sub(square).max(1)), (h - square) / 2);
+        let (y_plane, uv) = self.frame.split_at_mut(w * h);
+        let (u_plane, v_plane) = uv.split_at_mut(cw * ch);
+        for y in 0..h {
+            for x in 0..w {
+                let inside = (sx..sx + square).contains(&x) && (sy..sy + square).contains(&y);
+                y_plane[y * w + x] = if inside { 255 } else { bar(x).0 };
+            }
+        }
+        for y in 0..ch {
+            for x in 0..cw {
+                let inside = (sx..sx + square).contains(&(x * 2)) && (sy..sy + square).contains(&(y * 2));
+                let (_, u, v) = if inside { (0, 128, 128) } else { bar(x * 2) };
+                u_plane[y * cw + x] = u;
+                v_plane[y * cw + x] = v;
+            }
+        }
+        self.n += 1;
+        VideoFrame::copy_from_slice(w as u32, h as u32, VideoPixelFormat::I420, &self.frame)
+    }
+}
+
+/// Sends the moving test picture of SIGMO_CALLS_CAMERA_PATTERN while the engine's video is enabled, until the
+/// engine is gone.
+fn send_test_pattern(shared: Weak<Shared>) {
+    let spawned = std::thread::Builder::new().name("sigmo-test-camera".into()).spawn(move || {
+        let mut pattern = Pattern::new(PATTERN_WIDTH, PATTERN_HEIGHT, 0);
         loop {
             std::thread::sleep(PATTERN_INTERVAL);
             let Some(shared) = shared.upgrade() else { break };
             if !shared.video_enabled.lock().map(|v| *v).unwrap_or(false) {
                 continue;
             }
-            let shift = n * 4;
-            let bar = |x: usize| BARS[((x + shift) * BARS.len() / w) % BARS.len()];
-            let square = 64;
-            let (sx, sy) = ((n * 6) % (w - square), (h - square) / 2);
-            let (y_plane, uv) = frame.split_at_mut(w * h);
-            let (u_plane, v_plane) = uv.split_at_mut(cw * ch);
-            for y in 0..h {
-                for x in 0..w {
-                    let inside = (sx..sx + square).contains(&x) && (sy..sy + square).contains(&y);
-                    y_plane[y * w + x] = if inside { 255 } else { bar(x).0 };
-                }
-            }
-            for y in 0..ch {
-                for x in 0..cw {
-                    let inside = (sx..sx + square).contains(&(x * 2)) && (sy..sy + square).contains(&(y * 2));
-                    let (_, u, v) = if inside { (0, 128, 128) } else { bar(x * 2) };
-                    u_plane[y * cw + x] = u;
-                    v_plane[y * cw + x] = v;
-                }
-            }
-            n += 1;
-            let video = VideoFrame::copy_from_slice(PATTERN_WIDTH, PATTERN_HEIGHT, VideoPixelFormat::I420, &frame);
-            shared.outgoing_video_source.push_frame(video);
+            shared.outgoing_video_source.push_frame(pattern.next());
         }
     });
     if let Err(e) = spawned {
         error!("cannot start the test picture: {e}");
+    }
+}
+
+/// Shows the moving test picture as the received video of the device `demux_id` (the main engine's sink) in the
+/// given size, while the engine lives and until the size is set to 0 x 0.
+fn show_remote_test_pattern(shared: &Arc<Shared>, demux_id: u32, width: u32, height: u32) {
+    let Ok(mut pictures) = shared.remote_test_pictures.lock() else { return };
+    let running = pictures.contains_key(&demux_id);
+    if width == 0 || height == 0 {
+        pictures.remove(&demux_id);
+        return;
+    }
+    pictures.insert(demux_id, (width, height));
+    if running {
+        return;
+    }
+    let weak = Arc::downgrade(shared);
+    let spawned = std::thread::Builder::new().name("sigmo-test-remote".into()).spawn(move || {
+        let mut pattern: Option<Pattern> = None;
+        loop {
+            std::thread::sleep(PATTERN_INTERVAL);
+            let Some(shared) = weak.upgrade() else { break };
+            let size = shared.remote_test_pictures.lock().ok().and_then(|p| p.get(&demux_id).copied());
+            let Some((w, h)) = size else { break };
+            let p = match pattern.as_mut() {
+                Some(p) if (p.w, p.h) == (w as usize, h as usize) => p,
+                _ => pattern.insert(Pattern::new(w, h, demux_id as usize / 16)),
+            };
+            MainVideoSink.on_video_frame(demux_id, p.next());
+        }
+    });
+    if let Err(e) = spawned {
+        error!("cannot start the remote test picture: {e}");
     }
 }
 
@@ -1217,6 +1275,22 @@ pub unsafe extern "C" fn sigmo_calls_video_send_frame(
         let frame = VideoFrame::copy_from_slice(width, height, format, buffer);
         let frame = if rotation == VideoRotation::None { frame } else { frame.rotated(rotation) };
         main.outgoing_video_source.push_frame(frame);
+        OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sigmo_calls_video_test_remote(
+    engine: *mut SigmoCallsEngine,
+    demux_id: u32,
+    width: u32,
+    height: u32,
+) -> i32 {
+    with_engine(engine, |e| {
+        if !e.shared.main {
+            return ERR_NO_CALL;
+        }
+        show_remote_test_pattern(&e.shared, demux_id, width, height);
         OK
     })
 }

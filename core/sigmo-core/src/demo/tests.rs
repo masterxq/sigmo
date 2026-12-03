@@ -893,6 +893,49 @@ fn calls_with_the_demo_partner() {
     assert_eq!(d.q(json!({"q": "call_active"})), Value::Null);
 }
 
+/// Video frames the calling library delivers to its sink (as to the C++ side): demux id, width, height.
+struct Frames(Arc<Mutex<Vec<(u32, u32, u32)>>>);
+
+#[cfg(feature = "calls")]
+fn video_frames() -> Frames {
+    let frames = Frames(Arc::default());
+    let sink = frames.0.clone();
+    sigmo_calls_sys::set_remote_video_sink(Some(Box::new(move |demux_id, w, h, _| sink.lock().unwrap().push((demux_id, w, h)))))
+        .unwrap();
+    frames
+}
+
+#[cfg(not(feature = "calls"))]
+fn video_frames() -> Frames {
+    unreachable!("group calls need the calling library")
+}
+
+impl Frames {
+    /// Waits for a frame of `demux_id` in `size`.
+    fn wait(&self, demux_id: u32, size: (u32, u32)) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !self.0.lock().unwrap().iter().any(|f| *f == (demux_id, size.0, size.1)) {
+            assert!(Instant::now() < until, "no frame {size:?} of {demux_id}: {:?}", self.0.lock().unwrap().last());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// No more frames of `demux_id` come.
+    fn stopped(&self, demux_id: u32) {
+        std::thread::sleep(Duration::from_millis(200));
+        self.0.lock().unwrap().clear();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!self.0.lock().unwrap().iter().any(|f| f.0 == demux_id));
+    }
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        #[cfg(feature = "calls")]
+        let _ = sigmo_calls_sys::set_remote_video_sink(None);
+    }
+}
+
 /// The call list without the group calls (the sample account has one in the family group).
 fn one_to_one(d: &Demo) -> Value {
     d.q(json!({"q": "calls"})).as_array().unwrap().iter().filter(|c| c["call"]["group"] == false).cloned().collect()
@@ -944,14 +987,24 @@ fn group_calls_on_the_demo_sfu() {
     assert_eq!(connected["participants"][0]["aci"], person("papa").as_str());
     assert_eq!(d.q(json!({"q": "call_active"}))["call_id"], call_id.as_str());
     d.wait("a speaker", |e| state(&family, "connected")(e) && e["participants"].as_array().unwrap().iter().any(|p| p["speaking"] == true));
-    let demux = connected["participants"][0]["demux_id"].clone();
-    let asked = d.cmd(json!({"cmd": "call_video_request", "call_id": call_id, "requests": [{"demux_id": demux, "width": 320, "height": 240}]}));
+    // Sabine's camera is on: her test picture arrives at the video sink, in the size asked for.
+    let sabine = &connected["participants"][1];
+    assert_eq!((sabine["aci"].as_str(), sabine["video"].as_bool()), (Some(person("mama").as_str()), Some(true)));
+    let demux = sabine["demux_id"].as_u64().unwrap() as u32;
+    let frames = video_frames();
+    frames.wait(demux, (640, 480));
+    let asked = d.cmd(json!({"cmd": "call_video_request", "call_id": call_id, "requests": [{"demux_id": demux, "width": 320, "height": 320}]}));
     assert_eq!(asked["ok"], true, "{asked}");
+    frames.wait(demux, (320, 240));
     assert_eq!(d.cmd(json!({"cmd": "call_set", "call_id": call_id, "mic": false}))["ok"], true);
     d.wait("muted", |e| state(&family, "connected")(e) && e["mic"] == false);
     assert_eq!(d.cmd(json!({"cmd": "group_call_peek", "thread": family}))["data"]["group_call"]["joined"], true);
     assert_eq!(d.cmd(json!({"cmd": "call_hangup", "call_id": call_id}))["ok"], true);
     assert_eq!(d.wait("left", state(&family, "ended"))["reason"], "hangup_local");
+    frames.stopped(demux);
+    let states: Vec<Value> = d.events.0.lock().unwrap().iter().filter(|e| e["ev"] == "call_state" && e["thread"] == family.as_str()).cloned().collect();
+    let last_two: Vec<&str> = states[states.len() - 2..].iter().map(|e| e["state"].as_str().unwrap()).collect();
+    assert_eq!(last_two, ["connected", "ended"], "leaving shows no other state");
     assert_eq!(d.q(json!({"q": "call_active"})), Value::Null);
     let call = entry(&call_id)["call"].clone();
     assert_eq!((call["outcome"].as_str(), call["direction"].as_str()), (Some("accepted"), Some("incoming")), "{call}");
