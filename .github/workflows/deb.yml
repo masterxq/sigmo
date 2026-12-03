@@ -35,7 +35,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/webrtc
-          key: webrtc-sources-${{ hashFiles('core/webrtc/sources.txt') }}
+          key: webrtc-sources-${{ hashFiles('core/webrtc/sources.txt', 'core/webrtc/*.sparse', 'core/webrtc/fetch.sh') }}
       # Compiler cache (sccache: Rust, C, C++ including WebRTC): the newest one is restored, each run saves its own
       - uses: actions/cache@v6
         with:

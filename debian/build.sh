@@ -135,6 +135,8 @@ cd /b/sigmo
 # crates with local fixes (core/patches) into core/third_party, before cargo resolves anything
 core/patches/prepare.sh
 core/webrtc/fetch.sh /webrtc/sources
+# The tree may come from a cache: it goes into the source package only as pinned.
+core/webrtc/fetch.sh --verify /webrtc/sources
 cp -a /webrtc/sources core/third_party/webrtc
 echo "WebRTC sources: $(du -sm core/third_party/webrtc | cut -f1) MB"
 export CARGO_HOME=/cargo CARGO_TERM_COLOR=never

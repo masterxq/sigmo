@@ -50,6 +50,8 @@ const AUDIO_LEVELS_TICK_MS: u32 = 200;
 const MAX_VIDEO_WIDTH: u16 = 960;
 const MAX_VIDEO_HEIGHT: u16 = 720;
 const MAX_VIDEO_FPS: u8 = 30;
+/// The largest width or height of a frame the C side hands over (camera frames, test pictures).
+const MAX_FRAME_SIDE: u32 = 8192;
 
 // The test picture of SIGMO_CALLS_CAMERA_PATTERN: size (4:3 as calls send it) and frame interval (15 per second).
 const PATTERN_WIDTH: u32 = 640;
@@ -381,12 +383,8 @@ impl SignalingSender for Events {
     ) -> ringrtc::common::Result<()> {
         self.0.with(|cb, user_data| {
             if let Some(f) = cb.send_call_message {
-                let urgency = match urgency {
-                    group_call::SignalingMessageUrgency::Droppable => 0,
-                    group_call::SignalingMessageUrgency::HandleImmediately => 1,
-                };
                 // SAFETY: buffers live during the call.
-                unsafe { f(user_data, SigmoCallsBytes::of(&recipient_id), SigmoCallsBytes::of(&message), urgency) };
+                unsafe { f(user_data, SigmoCallsBytes::of(&recipient_id), SigmoCallsBytes::of(&message), urgency_to_c(urgency)) };
             }
         });
         Ok(())
@@ -424,8 +422,15 @@ impl CallStateHandler for Events {
             CallState::Ringing => (2, 0),
             CallState::Connected => {
                 // The remote learns the microphone and camera state only from a connected call.
-                if let Some(engine) = self.0.engine.lock().ok().and_then(|e| e.upgrade()) {
-                    std::thread::spawn(move || engine.send_sender_status());
+                // Not on RingRTC's thread, which the update waits for; the engine may be freed meanwhile.
+                let engine = self.0.engine.lock().map(|e| e.clone()).unwrap_or_default();
+                let spawned = std::thread::Builder::new().name("sigmo-sender-status".into()).spawn(move || {
+                    if let Some(engine) = engine.upgrade() {
+                        engine.send_sender_status();
+                    }
+                });
+                if let Err(e) = spawned {
+                    warn!("cannot send microphone and camera state: {e}");
                 }
                 (3, 0)
             }
@@ -516,6 +521,19 @@ impl Events {
 // Video of the main engine.
 
 static MAIN_ENGINE: RwLock<Option<Weak<Shared>>> = RwLock::new(None);
+/// RingRTC polls the audio levels every 200 ms tick; shorter intervals would never fire. 0: no levels.
+fn levels_interval(ms: u32) -> Option<Duration> {
+    (ms > 0).then(|| Duration::from_millis(ms.max(AUDIO_LEVELS_TICK_MS).into()))
+}
+
+/// The urgency of a call message for the C side: 0 droppable, 1 handle at once.
+fn urgency_to_c(urgency: group_call::SignalingMessageUrgency) -> i32 {
+    match urgency {
+        group_call::SignalingMessageUrgency::Droppable => 0,
+        group_call::SignalingMessageUrgency::HandleImmediately => 1,
+    }
+}
+
 /// The sink of received video, called with the demux id of the sending device.
 static VIDEO_SINK: RwLock<Option<(RemoteVideoFn, UserData)>> = RwLock::new(None);
 
@@ -529,12 +547,14 @@ impl VideoSink for MainVideoSink {
         let Some((f, user_data)) = *sink else { return };
         let frame = frame.apply_rotation();
         let (w, h) = (frame.width(), frame.height());
-        // Decoded frames have padded rows; a scaled copy to the same size is packed.
-        let frame = if frame.as_i420().is_some() { frame } else { frame.scale(w, h) };
+        // A scaled copy to the same size is a new I420 buffer of WebRTC (I420Buffer::Create): Y, U and V packed one
+        // after the other with strides w and (w+1)/2. Decoded frames have padded rows, and RingRTC's `as_i420`
+        // checks only that U follows Y.
+        let frame = frame.scale(w, h);
         let Some(data) = frame.as_i420() else { return };
         let (cw, ch) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
         let len = w as usize * h as usize + 2 * cw * ch;
-        // SAFETY: an I420 buffer whose planes are contiguous holds `len` bytes.
+        // SAFETY: the packed buffer of the copy above holds `len` bytes from the start of Y.
         unsafe { f(user_data.0, demux_id, w, h, data.as_ptr(), len) };
     }
 
@@ -596,9 +616,13 @@ impl Shared {
         g.len() != before
     }
 
+    /// The sink of received video: the C++ side's for the main engine, none for others.
+    fn video_sink(&self) -> Option<Box<dyn VideoSink>> {
+        if self.main { Some(Box::new(MainVideoSink)) } else { None }
+    }
+
     fn send_sender_status(&self) {
-        let audio_enabled = self.audio_enabled.lock().map(|g| *g).unwrap_or(true);
-        let video_enabled = self.video_enabled.lock().map(|g| *g).unwrap_or(false);
+        let (audio_enabled, video_enabled) = (self.audio_on(), self.video_on());
         if let Ok(mut connection) = self.call_manager.active_connection() {
             if let Err(e) = connection.update_sender_status(signaling::SenderStatus {
                 audio_enabled: Some(audio_enabled),
@@ -642,14 +666,17 @@ impl SigmoCallsEngine {
             1 => true,
             _ => return Err(ERR_INVALID_ARGUMENT),
         };
-        if config.main {
-            if let Ok(main) = MAIN_ENGINE.read() {
-                if main.as_ref().is_some_and(|m| m.strong_count() > 0) {
-                    error!("there is a main engine already");
-                    return Err(ERR_INVALID_ARGUMENT);
-                }
+        // Held while the engine is made: two main engines created at once cannot both pass the check.
+        let mut main_slot = if config.main {
+            let slot = MAIN_ENGINE.write().map_err(|_| ERR_FAILED)?;
+            if slot.as_ref().is_some_and(|m| m.strong_count() > 0) {
+                error!("there is a main engine already");
+                return Err(ERR_INVALID_ARGUMENT);
             }
-        }
+            Some(slot)
+        } else {
+            None
+        };
         let reporter = Arc::new(Reporter {
             registered: RwLock::new(Some(Registered { callbacks, user_data })),
             engine: Mutex::new(Weak::new()),
@@ -697,11 +724,10 @@ impl SigmoCallsEngine {
         if let Ok(mut engine) = reporter.engine.lock() {
             *engine = Arc::downgrade(&shared);
         }
-        if config.main {
-            if let Ok(mut main) = MAIN_ENGINE.write() {
-                *main = Some(Arc::downgrade(&shared));
-            }
+        if let Some(slot) = main_slot.as_mut() {
+            **slot = Some(Arc::downgrade(&shared));
         }
+        drop(main_slot);
         if pattern {
             send_test_pattern(Arc::downgrade(&shared));
         }
@@ -766,7 +792,7 @@ fn send_test_pattern(shared: Weak<Shared>) {
         loop {
             std::thread::sleep(PATTERN_INTERVAL);
             let Some(shared) = shared.upgrade() else { break };
-            if !shared.video_enabled.lock().map(|v| *v).unwrap_or(false) {
+            if !shared.video_on() {
                 continue;
             }
             shared.outgoing_video_source.push_frame(pattern.next());
@@ -818,7 +844,9 @@ impl Drop for SigmoCallsEngine {
         }
         if self.shared.main {
             if let Ok(mut main) = MAIN_ENGINE.write() {
-                *main = None;
+                if main.as_ref().is_some_and(|m| std::ptr::eq(m.as_ptr(), Arc::as_ptr(&self.shared))) {
+                    *main = None;
+                }
             }
         }
     }
@@ -965,18 +993,14 @@ pub unsafe extern "C" fn sigmo_calls_proceed(
             outgoing_video_track: Some(shared.outgoing_video_track.clone()),
         };
         let ice_config = IceConfig { hide_ip, ice_servers: IceServers::new(ice_servers) };
-        // RingRTC polls the levels every 200 ms tick; shorter intervals would never fire.
-        let interval = (audio_levels_interval_ms > 0)
-            .then(|| Duration::from_millis(audio_levels_interval_ms.max(AUDIO_LEVELS_TICK_MS).into()));
-        let sink: Option<Box<dyn VideoSink>> = if shared.main { Some(Box::new(MainVideoSink)) } else { None };
         shared.call_manager().proceed(
             CallId::new(call_id),
             NativeCallContext,
             CallConfig::default().with_data_mode(mode),
-            interval,
+            levels_interval(audio_levels_interval_ms),
             local_media,
             ice_config,
-            sink,
+            shared.video_sink(),
         );
         OK
     })
@@ -1262,9 +1286,13 @@ pub unsafe extern "C" fn sigmo_calls_video_send_frame(
             270 => VideoRotation::Clockwise270,
             _ => return ERR_INVALID_ARGUMENT,
         };
+        // WebRTC rotates only I420 buffers; NV12 would go out unrotated.
+        if format == VideoPixelFormat::Nv12 && rotation != VideoRotation::None {
+            return ERR_INVALID_ARGUMENT;
+        }
         let (w, h) = (width as usize, height as usize);
         let needed = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
-        if data.is_null() || width == 0 || height == 0 || width > 8192 || height > 8192 || len < needed {
+        if data.is_null() || width == 0 || height == 0 || width > MAX_FRAME_SIDE || height > MAX_FRAME_SIDE || len < needed {
             return ERR_INVALID_ARGUMENT;
         }
         let Some(main) = MAIN_ENGINE.read().ok().and_then(|m| m.as_ref().and_then(Weak::upgrade)) else {
@@ -1280,7 +1308,7 @@ pub unsafe extern "C" fn sigmo_calls_video_send_frame(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sigmo_calls_video_test_remote(
+pub unsafe extern "C" fn sigmo_calls_video_test_remote(
     engine: *mut SigmoCallsEngine,
     demux_id: u32,
     width: u32,
@@ -1289,6 +1317,9 @@ pub extern "C" fn sigmo_calls_video_test_remote(
     with_engine(engine, |e| {
         if !e.shared.main {
             return ERR_NO_CALL;
+        }
+        if width > MAX_FRAME_SIDE || height > MAX_FRAME_SIDE {
+            return ERR_INVALID_ARGUMENT;
         }
         show_remote_test_pattern(&e.shared, demux_id, width, height);
         OK

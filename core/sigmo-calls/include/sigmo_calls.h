@@ -45,7 +45,6 @@ extern "C" {
 #define SIGMO_CALLS_OK 0
 #define SIGMO_CALLS_ERR_INVALID_ARGUMENT 1 /* null pointer, bad UTF-8, unknown enum value */
 #define SIGMO_CALLS_ERR_NO_CALL 2          /* no active call (or not this one) where one is needed */
-#define SIGMO_CALLS_ERR_UNIMPLEMENTED 3
 #define SIGMO_CALLS_ERR_FAILED 4 /* the library could not do it; details are logged */
 
 /* Media type of a call (CallMessage.Offer.Type). */
@@ -345,10 +344,11 @@ void sigmo_calls_set_logger(void (*fn)(void *user_data, int32_t level, const cha
  * returns. */
 int32_t sigmo_calls_engine_new(const SigmoCallsEngineConfig *config, const SigmoCallsCallbacks *callbacks,
                                void *user_data, SigmoCallsEngine **engine_out);
-/* Ends any call of the engine and frees it. No callback runs after it returned. Not from inside a callback. */
+/* Ends any call of the engine (without telling the remote: hang up and let the hangup go out first) and frees it.
+ * No callback runs after it returned. Not from inside a callback. */
 void sigmo_calls_engine_free(SigmoCallsEngine *engine);
 
-/* The own account's ACI as 16 bytes (needed for group calls later). */
+/* The own account's ACI as 16 bytes (group calls; ring answers count only from the own account). */
 int32_t sigmo_calls_set_self_uuid(SigmoCallsEngine *engine, SigmoCallsBytes uuid);
 /* TURN servers for the calls proceeding from now on (they are short-lived: set them before each proceed). */
 int32_t sigmo_calls_set_ice_servers(SigmoCallsEngine *engine, const SigmoCallsIceServer *servers, size_t count);
@@ -434,8 +434,9 @@ int32_t sigmo_calls_cancel_group_ring(SigmoCallsEngine *engine, SigmoCallsBytes 
 
 /* Video of the main engine, for the C++ side. */
 
-/* A camera frame (SIGMO_CALLS_VIDEO_*, packed as described there) rotated by rotation degrees clockwise (0, 90,
- * 180, 270) to show upright. Copied; dropped (SIGMO_CALLS_ERR_NO_CALL) without a main engine. */
+/* A camera frame (SIGMO_CALLS_VIDEO_*, packed as described there, at most 8192 x 8192) rotated by rotation degrees
+ * clockwise (0, 90, 180, 270) to show upright; NV12 only with rotation 0. Copied; dropped (SIGMO_CALLS_ERR_NO_CALL)
+ * without a main engine. */
 int32_t sigmo_calls_video_send_frame(uint32_t width, uint32_t height, int32_t format, int32_t rotation,
                                      const uint8_t *data, size_t len);
 /* Each frame received by the main engine, upright, as packed I420 (len = w*h + 2 * ((w+1)/2 * (h+1)/2)), with the
@@ -445,7 +446,8 @@ void sigmo_calls_video_set_remote_sink(void (*fn)(void *user_data, uint32_t demu
                                                   const uint8_t *i420, size_t len),
                                        void *user_data);
 /* Demo and tests (group calls without an SFU): the main engine's sink gets a moving test picture of width x height
- * as the video of the device demux_id, about 15 frames a second, until 0 x 0 or the engine is freed. */
+ * (at most 8192 x 8192) as the video of the device demux_id, about 15 frames a second, until 0 x 0 or the engine is
+ * freed. */
 int32_t sigmo_calls_video_test_remote(SigmoCallsEngine *engine, uint32_t demux_id, uint32_t width, uint32_t height);
 
 #ifdef __cplusplus

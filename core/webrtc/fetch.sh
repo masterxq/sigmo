@@ -5,23 +5,15 @@
 # DEST, without gclient or depot_tools: shallow git fetches by commit (third_party and tools only in part), the
 # Opus DNN weights checked against their SHA-256, no .git directories and no PyTorch sources of the weights. The
 # result is checked against CONTENT, a checksum over every file and symlink of the tree, and is not changed later
-# (prepare.sh copies it). Does nothing when DEST was fetched for the same sources.txt already. Needs git, curl,
-# tar, sha256sum and flock.
+# (prepare.sh copies it). Does nothing when DEST was fetched for the same sources.txt, sparse lists and CONTENT
+# already. "fetch.sh --verify DEST" only checks an existing tree against CONTENT (a tree from a cache). Needs git,
+# curl, tar, sha256sum and flock.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-dest=${1:?destination directory}
 # Checksum over the tree as content_sum below computes it.
 CONTENT=c2d1a5bff7ce8df089c883a2e8f8133df278a3ddeeb862f8172ce8c4ebd86752
 
 fail() { echo "fetch.sh: $*" >&2; exit 1; }
-stamp=$(sha256sum < "$here/sources.txt" | cut -d' ' -f1)
-fetched() { [ -f "$dest/.sigmo-fetched" ] && [ "$(cat "$dest/.sigmo-fetched")" = "$stamp" ]; }
-fetched && exit 0
-
-mkdir -p "$(dirname "$dest")"
-exec 9> "$dest.lock"
-flock 9
-fetched && exit 0
 
 # Every file with its SHA-256 and every symlink with its target, sorted by path.
 content_sum() {
@@ -30,6 +22,28 @@ content_sum() {
 		find . -type l -printf '%p -> %l\n' | LC_ALL=C sort
 	} | sha256sum | cut -d' ' -f1)
 }
+
+if [ "${1:-}" = --verify ]; then
+	dest=${2:?destination directory}
+	sum=$(content_sum "$dest")
+	[ "$sum" = "$CONTENT" ] || fail "$dest does not match the pinned content ($sum)"
+	exit 0
+fi
+dest=${1:?destination directory}
+# Everything that decides what is fetched.
+stamp=$( (cd "$here" && cat sources.txt ./*.sparse; echo "$CONTENT") | sha256sum | cut -d' ' -f1)
+fetched() { [ -f "$dest/.sigmo-fetched" ] && [ "$(cat "$dest/.sigmo-fetched")" = "$stamp" ]; }
+fetched && exit 0
+
+mkdir -p "$(dirname "$dest")"
+exec 9> "$dest.lock"
+flock 9
+fetched && exit 0
+# A tree of other sources or sparse lists has other content; one that matches CONTENT is the pinned tree.
+if [ -f "$dest/.sigmo-fetched" ] && [ "$(content_sum "$dest")" = "$CONTENT" ]; then
+	echo "$stamp" > "$dest/.sigmo-fetched"
+	exit 0
+fi
 
 work=$(mktemp -d "$dest.tmp.XXXXXX")
 trap 'rm -rf "$work"' EXIT

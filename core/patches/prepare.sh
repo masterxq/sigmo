@@ -27,6 +27,7 @@ prepare() {
 	fi
 	echo "prepare.sh: fetching $name $rev"
 	work=$(mktemp -d)
+	trap 'rm -rf "$work"' EXIT
 	curl -fsSL --retry 3 -o "$work/archive" "$url" || fail "cannot download $url"
 	mkdir "$work/out"
 	"unpack_$(echo "$name" | tr - _)"
@@ -40,6 +41,7 @@ prepare() {
 		mv "$d" "$dest/"
 	done
 	rm -rf "$work"
+	trap - EXIT
 	echo "prepare.sh: $name ready in $dest/$name"
 }
 

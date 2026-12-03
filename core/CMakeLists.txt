@@ -13,7 +13,7 @@ endif()
 file(GLOB _sigmo_patches CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/patches/prepare.sh ${_sigmo_patches})
 
-# 1:1 calls (option SIGMO_CALLS): the core loads libsigmo_calls.so at run time; without it calls are unavailable.
+# Calls (option SIGMO_CALLS): the core loads libsigmo_calls.so at run time; without it calls are unavailable.
 if(SIGMO_CALLS)
     set(_sigmo_ffi_features FEATURES calls)
 endif()
@@ -54,7 +54,10 @@ if(SIGMO_CALLS)
     corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml CRATES sigmo-calls LOCKED)
     # RingRTC's build script links libwebrtc.a of core/webrtc and the system libraries it needs.
     corrosion_set_env_vars(sigmo_calls "WEBRTC_LIB_DIR=${SIGMO_WEBRTC_LIB_DIR}"
-                           "WEBRTC_SYSTEM_LIBS=${SIGMO_WEBRTC_SYSTEM_LIBS}" "PROTOC=$ENV{PROTOC}")
+                           "WEBRTC_SYSTEM_LIBS=${SIGMO_WEBRTC_SYSTEM_LIBS}")
+    if(DEFINED ENV{PROTOC})
+        corrosion_set_env_vars(sigmo_calls "PROTOC=$ENV{PROTOC}")
+    endif()
     if(SIGMO_SCCACHE)
         corrosion_set_env_vars(sigmo_calls "RUSTC_WRAPPER=${SIGMO_SCCACHE}" "SCCACHE_DIR=$ENV{SCCACHE_DIR}")
     endif()

@@ -36,7 +36,6 @@ pub enum Error {
     InvalidArgument,
     /// No active call, or not the one named.
     NoCall,
-    Unimplemented,
     /// The library failed; details are in its log.
     Failed,
 }
@@ -47,7 +46,6 @@ impl fmt::Display for Error {
             Error::Unavailable(why) => write!(f, "calls unavailable: {why}"),
             Error::InvalidArgument => f.write_str("invalid argument"),
             Error::NoCall => f.write_str("no such call"),
-            Error::Unimplemented => f.write_str("not implemented"),
             Error::Failed => f.write_str("calling library failed"),
         }
     }
@@ -310,7 +308,6 @@ mod ffi {
     pub const OK: i32 = 0;
     pub const ERR_INVALID_ARGUMENT: i32 = 1;
     pub const ERR_NO_CALL: i32 = 2;
-    pub const ERR_UNIMPLEMENTED: i32 = 3;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -513,7 +510,6 @@ fn check(code: i32) -> Result<()> {
         ffi::OK => Ok(()),
         ffi::ERR_INVALID_ARGUMENT => Err(Error::InvalidArgument),
         ffi::ERR_NO_CALL => Err(Error::NoCall),
-        ffi::ERR_UNIMPLEMENTED => Err(Error::Unimplemented),
         _ => Err(Error::Failed),
     }
 }

@@ -5,18 +5,15 @@
 //! as a callback; RingRTC's types cross the interface as numbers and bytes.
 
 use std::ffi::{c_char, c_void, CString};
-use std::time::Duration;
 
 use ringrtc::core::call_manager::CreateGroupCallParams;
 use ringrtc::core::group_call::{self, ConnectionState, JoinState, RemoteDeviceState, RingCancelReason, VideoRequest};
 use ringrtc::lite::http;
 use ringrtc::lite::sfu::{GroupMember, PeekInfo};
 use ringrtc::native::{GroupUpdate, GroupUpdateHandler};
-use ringrtc::webrtc::media::VideoSink;
 
 use super::{
-    str_arg, with_engine, Events, MainVideoSink, SigmoCallsBytes, SigmoCallsEngine, AUDIO_LEVELS_TICK_MS,
-    ERR_FAILED, ERR_INVALID_ARGUMENT, ERR_NO_CALL, MAX_VIDEO_FPS, MAX_VIDEO_HEIGHT, MAX_VIDEO_WIDTH, OK,
+    levels_interval, str_arg, urgency_to_c, with_engine, Events, SigmoCallsBytes, SigmoCallsEngine, ERR_FAILED, ERR_INVALID_ARGUMENT, ERR_NO_CALL, MAX_VIDEO_FPS, MAX_VIDEO_HEIGHT, MAX_VIDEO_WIDTH, OK,
 };
 
 // Sizes of video sent in group calls, as Signal Desktop.
@@ -306,16 +303,12 @@ impl Events {
         urgency: group_call::SignalingMessageUrgency,
         recipients: &[Vec<u8>],
     ) {
-        let urgency = match urgency {
-            group_call::SignalingMessageUrgency::Droppable => 0,
-            group_call::SignalingMessageUrgency::HandleImmediately => 1,
-        };
         let list: Vec<SigmoCallsBytes> = recipients.iter().map(|r| SigmoCallsBytes::of(r)).collect();
         self.0.with(|cb, user_data| {
             if let Some(f) = cb.group.send_call_message_to_group {
                 // SAFETY: buffers live during the call.
                 unsafe {
-                    f(user_data, SigmoCallsBytes::of(group_id), SigmoCallsBytes::of(message), urgency, list.as_ptr(), list.len())
+                    f(user_data, SigmoCallsBytes::of(group_id), SigmoCallsBytes::of(message), urgency_to_c(urgency), list.as_ptr(), list.len())
                 };
             }
         });
@@ -399,24 +392,22 @@ pub unsafe extern "C" fn sigmo_calls_group_create(
             return ERR_INVALID_ARGUMENT;
         }
         let shared = &e.shared;
-        shared.outgoing_video_source.adapt_output_format(GROUP_MAX_VIDEO_WIDTH, GROUP_MAX_VIDEO_HEIGHT, MAX_VIDEO_FPS);
-        let interval = (audio_levels_interval_ms > 0)
-            .then(|| Duration::from_millis(audio_levels_interval_ms.max(AUDIO_LEVELS_TICK_MS).into()));
-        let sink: Option<Box<dyn VideoSink>> = if shared.main { Some(Box::new(MainVideoSink)) } else { None };
         let result = shared.call_manager().create_group_call_client(CreateGroupCallParams {
             group_id,
             sfu_url: url.to_string(),
             hkdf_extra_info: Vec::new(),
-            audio_levels_interval: interval,
+            audio_levels_interval: levels_interval(audio_levels_interval_ms),
             dred_duration: 0,
             svc_config: None,
             outgoing_audio_track: shared.outgoing_audio_track.clone(),
             outgoing_video_track: shared.outgoing_video_track.clone(),
-            incoming_video_sink: sink,
+            incoming_video_sink: shared.video_sink(),
         });
         match result {
             Ok(client) => {
                 shared.add_group_client(client);
+                // Group calls send smaller video (Desktop does the same), until the last group client is gone.
+                shared.outgoing_video_source.adapt_output_format(GROUP_MAX_VIDEO_WIDTH, GROUP_MAX_VIDEO_HEIGHT, MAX_VIDEO_FPS);
                 // A new group call starts with the microphone and camera as set (RingRTC's default is unmuted).
                 let mut cm = shared.call_manager();
                 cm.set_outgoing_audio_muted(client, !shared.audio_on());
@@ -465,7 +456,9 @@ pub unsafe extern "C" fn sigmo_calls_group_delete(engine: *mut SigmoCallsEngine,
             return ERR_NO_CALL;
         }
         e.shared.call_manager().delete_group_call_client(client);
-        e.shared.outgoing_video_source.adapt_output_format(MAX_VIDEO_WIDTH, MAX_VIDEO_HEIGHT, MAX_VIDEO_FPS);
+        if e.shared.group_clients().is_empty() {
+            e.shared.outgoing_video_source.adapt_output_format(MAX_VIDEO_WIDTH, MAX_VIDEO_HEIGHT, MAX_VIDEO_FPS);
+        }
         OK
     })
 }
@@ -497,8 +490,8 @@ pub unsafe extern "C" fn sigmo_calls_group_set_members(
     members: *const SigmoCallsGroupMember,
     count: usize,
 ) -> i32 {
-    let Some(members) = (unsafe { members_arg(members, count) }) else { return ERR_INVALID_ARGUMENT };
     with_client(engine, client, |cm| {
+        let Some(members) = (unsafe { members_arg(members, count) }) else { return ERR_INVALID_ARGUMENT };
         cm.set_group_members(client, members);
         OK
     })
@@ -512,15 +505,15 @@ pub unsafe extern "C" fn sigmo_calls_group_request_video(
     count: usize,
     active_speaker_height: u16,
 ) -> i32 {
-    if requests.is_null() && count > 0 {
-        return ERR_INVALID_ARGUMENT;
-    }
-    let list = if count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(requests, count) } };
-    let requests: Vec<VideoRequest> = list
-        .iter()
-        .map(|r| VideoRequest { demux_id: r.demux_id, width: r.width, height: r.height, framerate: None })
-        .collect();
     with_client(engine, client, |cm| {
+        if requests.is_null() && count > 0 {
+            return ERR_INVALID_ARGUMENT;
+        }
+        let list = if count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(requests, count) } };
+        let requests: Vec<VideoRequest> = list
+            .iter()
+            .map(|r| VideoRequest { demux_id: r.demux_id, width: r.width, height: r.height, framerate: None })
+            .collect();
         cm.request_video(client, requests, active_speaker_height);
         OK
     })
