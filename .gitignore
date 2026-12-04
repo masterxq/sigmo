@@ -6,3 +6,7 @@
 # Editor backups
 *~
 /core/third_party/
+
+# Local, never versioned
+/intern/
+/.claude/
