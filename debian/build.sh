@@ -8,7 +8,7 @@
 #
 # The container uses the package sources of the phone image: Debian testing,
 # Mobian (source and key from mobian-archive-keyring in Debian) and the APT
-# registry moblix on Codeberg (key debian/moblix-registry.asc, fingerprint
+# registry tuxling on Codeberg (key debian/tuxling-registry.asc, fingerprint
 # F0D85C02BABC5EF196CD5622702460EA27D00B4F), pinned to 1001 for what it builds for
 # the architecture, so that its versions of Qt, KDE Frameworks and the rest win
 # as they do on the phone.
@@ -63,7 +63,7 @@ S=$W/sigmo
 mkdir -p "$S"
 git archive HEAD | tar -x -C "$S"
 [ ! -e "$S/vendor" ] && [ ! -e "$S/.cargo" ] || fail "vendor/ or .cargo/ is part of the repository"
-cp debian/moblix-registry.asc "$W/moblix-registry.asc"
+cp debian/tuxling-registry.asc "$W/tuxling-registry.asc"
 
 # This build's changelog entry, dated by the commit
 branch=$(git rev-parse --abbrev-ref HEAD)
@@ -87,40 +87,40 @@ export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 log() { echo "== $*"; }
 apt() { apt-get "$@" >> /b/apt.log 2>&1 || { tail -40 /b/apt.log; exit 1; }; }
 
-log "package sources: Debian $SUITE, Mobian, moblix (pin 1001 for what it builds here)"
+log "package sources: Debian $SUITE, Mobian, tuxling (pin 1001 for what it builds here)"
 apt update
 apt install -y --no-install-recommends ca-certificates mobian-archive-keyring
 [ -f /etc/apt/sources.list.d/mobian.sources ] || { echo "mobian-archive-keyring brought no mobian.sources"; exit 1; }
-install -m 644 /b/moblix-registry.asc /usr/share/keyrings/moblix-registry.asc
-printf '%s\n' 'Types: deb' 'URIs: https://codeberg.org/api/packages/moblix/debian' 'Suites: testing' \
-	'Components: main' 'Signed-By: /usr/share/keyrings/moblix-registry.asc' > /etc/apt/sources.list.d/moblix.sources
+install -m 644 /b/tuxling-registry.asc /usr/share/keyrings/tuxling-registry.asc
+printf '%s\n' 'Types: deb' 'URIs: https://codeberg.org/api/packages/tuxling/debian' 'Suites: testing' \
+	'Components: main' 'Signed-By: /usr/share/keyrings/tuxling-registry.asc' > /etc/apt/sources.list.d/tuxling.sources
 apt update
-ls /var/lib/apt/lists/codeberg.org_api_packages_moblix_*_Packages* > /dev/null 2>&1 || { echo "moblix not reachable"; exit 1; }
+ls /var/lib/apt/lists/codeberg.org_api_packages_tuxling_*_Packages* > /dev/null 2>&1 || { echo "tuxling not reachable"; exit 1; }
 ls /var/lib/apt/lists/repo.mobian.org_*_Packages* > /dev/null 2>&1 || { echo "Mobian not reachable"; exit 1; }
-# moblix builds for the phone (arm64), but its packages of architecture all are offered everywhere: on another
-# architecture they could need libraries moblix does not build there (libkirigami-data without its libkirigami6).
+# tuxling builds for the phone (arm64), but its packages of architecture all are offered everywhere: on another
+# architecture they could need libraries tuxling does not build there (libkirigami-data without its libkirigami6).
 # Its versions win for what it builds for this architecture and for architecture-independent packages of sources
-# that have no binaries for it in Debian or Mobian; the rest of moblix only where nothing else has the package.
+# that have no binaries for it in Debian or Mobian; the rest of tuxling only where nothing else has the package.
 A=$(dpkg --print-architecture)
 lists() { for f in /var/lib/apt/lists/*_binary-"$1"_Packages*; do
-	case $f in *codeberg.org_api_packages_moblix_*) [ "$2" = moblix ] && echo "$f" ;; *) [ "$2" = other ] && echo "$f" ;; esac
+	case $f in *codeberg.org_api_packages_tuxling_*) [ "$2" = tuxling ] && echo "$f" ;; *) [ "$2" = other ] && echo "$f" ;; esac
 done; }
 sources() { for f in "$@"; do /usr/lib/apt/apt-helper cat-file "$f"; done \
 	| awk '/^Package:/ {p = $2; s = $2} /^Source:/ {s = $2} /^$/ {if (p) print p, s; p = ""} END {if (p) print p, s}'; }
-sources $(lists "$A" moblix) > /tmp/moblix-arch
-sources $(lists all moblix) > /tmp/moblix-all
+sources $(lists "$A" tuxling) > /tmp/tuxling-arch
+sources $(lists all tuxling) > /tmp/tuxling-all
 sources $(lists "$A" other) | cut -d' ' -f2 | sort -u > /tmp/other-sources
-pin=$({ cut -d' ' -f1 /tmp/moblix-arch
-	cut -d' ' -f2 /tmp/moblix-arch | sort -u > /tmp/moblix-sources
+pin=$({ cut -d' ' -f1 /tmp/tuxling-arch
+	cut -d' ' -f2 /tmp/tuxling-arch | sort -u > /tmp/tuxling-sources
 	while read -r p s; do
-		grep -qxF "$s" /tmp/moblix-sources || ! grep -qxF "$s" /tmp/other-sources || continue
+		grep -qxF "$s" /tmp/tuxling-sources || ! grep -qxF "$s" /tmp/other-sources || continue
 		echo "$p"
-	done < /tmp/moblix-all; } | sort -u | tr '\n' ' ')
+	done < /tmp/tuxling-all; } | sort -u | tr '\n' ' ')
 {
 	[ -z "$pin" ] || printf '%s\n' "Package: $pin" 'Pin: origin codeberg.org' 'Pin-Priority: 1001' ''
 	printf '%s\n' 'Package: *' 'Pin: origin codeberg.org' 'Pin-Priority: 100'
-} > /etc/apt/preferences.d/moblix
-echo "moblix first for $(echo $pin | wc -w) packages"
+} > /etc/apt/preferences.d/tuxling
+echo "tuxling first for $(echo $pin | wc -w) packages"
 apt dist-upgrade -y --allow-downgrades --no-install-recommends
 apt install -y --no-install-recommends build-essential dpkg-dev fakeroot cargo git curl xz-utils
 if [ -n "${SCCACHE_DIR:-}" ]; then
@@ -181,9 +181,9 @@ unset CARGO_HOME
 
 log "build dependencies"
 apt build-dep -y --arch-only --no-install-recommends ./
-for b in $(/usr/lib/apt/apt-helper cat-file /var/lib/apt/lists/codeberg.org_api_packages_moblix_*_Packages* \
+for b in $(/usr/lib/apt/apt-helper cat-file /var/lib/apt/lists/codeberg.org_api_packages_tuxling_*_Packages* \
 		| sed -n 's/^Package: //p' | sort -u); do
-	dpkg-query -W -f '${db:Status-Abbrev} ${Package} ${Version}\n' "$b" 2> /dev/null | awk '$1 == "ii" {print "  from moblix:", $2, $3}'
+	dpkg-query -W -f '${db:Status-Abbrev} ${Package} ${Version}\n' "$b" 2> /dev/null | awk '$1 == "ii" {print "  from tuxling:", $2, $3}'
 done
 
 log "dpkg-buildpackage"

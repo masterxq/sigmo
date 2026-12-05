@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The Debian package for arm64, built by debian/build.sh on every push to main
 # and on request (Actions, "Run workflow"), against Debian testing, Mobian and
-# the APT registry moblix. A build of main is published to that registry
-# (codeberg.org/moblix, suite testing) by the reusable workflow of
+# the APT registry tuxling. A build of main is published to that registry
+# (codeberg.org/tuxling, suite testing) by the reusable workflow of
 # masterxq/pocket-debs, which also removes the previous version there; builds
 # of other branches only leave the artifact. Needs the secret CODEBERG_TOKEN.
 name: deb

@@ -379,7 +379,7 @@ Quellen der Signale:
   Kirigami-Hinweis am unteren Rand. Nachstellen am PC: Tests in `tests/ui/tst_touch.cpp` mit
   `QT_QUICK_CONTROLS_MOBILE=1` und Touch-Ereignissen.
 - Systemweites Zurück (Zurück-Knopf der Navigationsleiste, Wayland-Protokoll `kde_back_navigation_v1` über
-  `Kirigami.BackNavigation`, nur im gepatchten Kirigami aus moblix): Popups, Dialoge, Ebenen und Spalten des
+  `Kirigami.BackNavigation`, nur im gepatchten Kirigami aus tuxling): Popups, Dialoge, Ebenen und Spalten des
   Seitenstapels macht Kirigami selbst; Seiten mit eigenen Schritten nutzen `Page.backRequested` (Neue Gruppe: vom
   Benennen zurück zur Auswahl). Eigene Zustände außerhalb davon melden sich über `SystemBack` (qml/components): die
   Suche und das Archiv der Chatliste, im Chat die Suche, dann Antwort/Bearbeiten. `SystemBack` erzeugt den
