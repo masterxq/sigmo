@@ -236,9 +236,13 @@ void CameraCapture::enumerate()
                     continue;
                 GstStructure *props = gst_device_get_properties(device);
                 gchar *name = gst_device_get_display_name(device);
-                devices.append({QString::fromUtf8(name), valueText(props, "object.serial"),
-                                valueText(props, "api.libcamera.location") == "front"_L1,
-                                valueText(props, "api.libcamera.rotation").toInt()});
+                const QString serial = valueText(props, "object.serial");
+                // The provider can report a node more than once.
+                const bool known = !serial.isEmpty()
+                    && std::any_of(devices.cbegin(), devices.cend(), [&serial](const Device &d) { return d.target == serial; });
+                if (!known)
+                    devices.append({QString::fromUtf8(name), serial, valueText(props, "api.libcamera.location") == "front"_L1,
+                                    valueText(props, "api.libcamera.rotation").toInt()});
                 g_free(name);
                 if (props)
                     gst_structure_free(props);
@@ -272,12 +276,13 @@ void CameraCapture::launch()
         description = u"videotestsrc is-live=true pattern=%1 ! video/x-raw,width=640,height=480,framerate=15/1 ! "_s
                           .arg(device.front ? u"ball"_s : u"smpte"_s);
     } else {
-        description = u"pipewiresrc fd=%1 always-copy=true"_s.arg(m_fd);
+        description = u"pipewiresrc name=camera fd=%1 always-copy=true"_s.arg(m_fd);
         if (!device.target.isEmpty())
             description += u" target-object=%1"_s.arg(device.target);
         // Raw video only: PipeWire classes the stream by the formats it accepts, and with any format (decodebin) it is
-        // no video stream, so the session manager links no camera to it.
-        description += u" ! video/x-raw ! "_s;
+        // no video stream, so the session manager links no camera to it. At most the size a call sends: a camera
+        // offers its full sensor size first, and scaling that down on the CPU leaves a few frames per second.
+        description += u" ! video/x-raw,width=(int)[16,1280],height=(int)[16,720] ! "_s;
     }
     description += QString::fromLatin1(Convert);
     GError *error = nullptr;
@@ -289,6 +294,26 @@ void CameraCapture::launch()
             gst_object_unref(pipeline);
         fail(u"camera pipeline: "_s + message);
         return;
+    }
+    if (GstElement *camera = gst_bin_get_by_name(GST_BIN(pipeline), "camera")) {
+        // The format the camera delivers, once per negotiation.
+        GstPad *pad = gst_element_get_static_pad(camera, "src");
+        gst_pad_add_probe(
+            pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+            [](GstPad *, GstPadProbeInfo *info, gpointer) {
+                GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+                if (GST_EVENT_TYPE(event) == GST_EVENT_CAPS) {
+                    GstCaps *caps = nullptr;
+                    gst_event_parse_caps(event, &caps);
+                    gchar *text = gst_caps_to_string(caps);
+                    qCInfo(lcCall) << "camera delivers" << text;
+                    g_free(text);
+                }
+                return GST_PAD_PROBE_OK;
+            },
+            nullptr, nullptr);
+        gst_object_unref(pad);
+        gst_object_unref(camera);
     }
     GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "sink");
     GstAppSinkCallbacks callbacks{};
