@@ -670,17 +670,35 @@ private Q_SLOTS:
         QVERIFY(log.filter(u"connect"_s).isEmpty());
     }
 
-    // After "connecting" an offline belongs to the new connection: without a disconnect of ours it is a loss.
-    void offlineAfterConnectingIsLoss()
+    // Wake, sleep and wake again before the core answered: its events come in the order of the commands, the
+    // offline of our disconnect between the two connections is no loss.
+    void quickSleepAndWakeIsNoLoss()
     {
         settlePersistent();
-        sched->mediumChanged();
-        core->connection(u"connecting"_s);
+        goToSleep();
         log.clear();
+        sched->resumed();
+        sched->prepareForSleep();
+        sched->resumed();
+        QCOMPARE(log.filter(u"connect"_s),
+                 (QStringList{u"connect:persistent"_s, u"disconnect"_s, u"connect:persistent"_s}));
+        core->connection(u"connecting"_s);
+        core->connection(u"offline"_s);
+        core->connection(u"connecting"_s);
+        QVERIFY(!sched->retryAt().isValid());
+        core->connection(u"online"_s);
+        core->emitEvent(u"queue_empty"_s);
+        QCOMPARE(sched->state(), State::Connected);
+        QCOMPARE(log.filter(u"connect"_s).size(), 3);
+    }
+
+    // An offline without an error and without a disconnect of ours is a loss.
+    void unexpectedOfflineIsLoss()
+    {
+        settlePersistent();
         core->connection(u"offline"_s);
         QCOMPARE(sched->state(), State::Backoff);
         QVERIFY(sched->retryAt().isValid());
-        QVERIFY(log.filter(u"connect"_s).isEmpty());
     }
 
     // An offline with an error is a loss even while a disconnect of ours is pending.

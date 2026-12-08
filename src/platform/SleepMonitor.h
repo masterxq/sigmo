@@ -14,6 +14,8 @@ class QDBusServiceWatcher;
 // - holds a "delay" inhibitor while awake, so aboutToSleep() handlers get time before the system suspends;
 //   releaseSleepDelay() (or a 2 s failsafe) lets the suspend continue
 // - emits resumed() after PrepareForSleep(false) and takes a new delay inhibitor
+// - reports signals that arrive together (queued while the process was frozen) by their outcome: aboutToSleep()
+//   when the system is about to sleep, resumed() when it is awake and slept meanwhile
 // - blockSleep() hands out RAII "block" inhibitors for fetches
 // Without logind (isAvailable() false) all of this is a no-op and blockSleep() returns an empty blocker.
 class SleepMonitor : public QObject, public SleepControl
@@ -42,6 +44,7 @@ Q_SIGNALS:
 
 private Q_SLOTS:
     void onPrepareForSleep(bool start);
+    void reportSettled();
 
 private:
     void connectToLogind();
@@ -53,8 +56,12 @@ private:
     QDBusServiceWatcher *m_watcher;
     QDBusUnixFileDescriptor m_delayFd;
     QTimer m_failsafe;
+    QTimer m_settle;
     bool m_available = false;
     bool m_connected = false;
     bool m_sleeping = false;
+    // What the last report said, and whether the system woke since.
+    bool m_reportedSleeping = false;
+    bool m_wokeMeanwhile = false;
     quint64 m_delayRequest = 0;
 };

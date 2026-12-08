@@ -332,7 +332,7 @@ Signale greift ein eigener, seltener Takt.
 | Fenster sichtbar, Netz da | dauerhafte Verbindung |
 | Hintergrund, System wach, Netz da | dauerhafte Verbindung (Vorgabe) oder "sparsam": nur Abruf im Takt |
 | kein Netz | Verbindung zu, keine Wiederholversuche; warten auf Netzänderung |
-| vor dem Schlaf (logind `PrepareForSleep(true)`) | ausstehende Sendungen kurz abschließen (Delay-Inhibitor, höchstens 2 s), Verbindung schließen |
+| vor dem Schlaf (logind `PrepareForSleep(true)`) | ausstehende Sendungen kurz abschließen (Delay-Inhibitor, höchstens 2 s), Verbindung schließen (beide Websockets; offen gebliebene würden das Telefon wecken und der Server schließt sie nach 90 s ohne Keepalive ohnehin) |
 | nach dem Aufwachen (`PrepareForSleep(false)`) | sofort verbinden, Warteschlange bis `QueueEmpty` abholen, ausstehende Nachrichten senden |
 | geplantes Wecken (PowerDevil `scheduleWakeup`) | Block-Inhibitor nehmen, abrufen bis `QueueEmpty` (höchstens 45 s), Benachrichtigungen zeigen, Inhibitor lösen, nächstes Wecken planen |
 | geplante Nachricht fällig | Wecken zur Zeit der frühesten geplanten Nachricht (Ereignis `scheduled` des Kerns), auch wenn sie vor dem nächsten Takt liegt oder der Takt aus ist; der Kern sendet sie beim `connect` des Abrufs |
@@ -341,7 +341,9 @@ Signale greift ein eigener, seltener Takt.
 
 Quellen der Signale:
 - Netz: `QNetworkInformation` (Backend NetworkManager), Reachability und Transportmedium (WLAN/Mobilfunk, getaktet).
-- Schlaf: logind `PrepareForSleep`, Inhibitoren über `org.freedesktop.login1.Manager.Inhibit`.
+- Schlaf: logind `PrepareForSleep`, Inhibitoren über `org.freedesktop.login1.Manager.Inhibit`. Signale, die sich
+  angestaut haben, während Sigmo eingefroren war (lull), zählen nach ihrem Ergebnis: ein Aufwachen bzw. ein
+  bevorstehender Schlaf, nicht jeder Wechsel einzeln.
 - Wecken: PowerDevil `org.kde.Solid.PowerManagement.scheduleWakeup` (timerfd `CLOCK_REALTIME_ALARM`), Rückruf
   `org.kde.PowerManagement.wakeupCallback` auf unserem D-Bus-Objekt. Takt einstellbar (Vorgabe 15 min, aus, 5 bis
   60 min), nachts und bei niedrigem Akku seltener.

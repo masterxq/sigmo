@@ -764,7 +764,7 @@ pub async fn logout(core: &Rc<Core>) -> Result<Value> {
     core.epoch.set(core.epoch.get() + 1);
     core.profile_queue.borrow_mut().clear();
     crate::calls::account_gone(core);
-    crate::receive::stop_and_wait(core, std::time::Duration::from_secs(2)).await;
+    crate::receive::end_receiving(core).await;
     next_linking_attempt(core);
     core.registration.borrow_mut().take();
     let net = core.net.borrow_mut().take();

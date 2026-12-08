@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Receive loop and mapping of incoming content to the timeline.
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use anyhow::Result;
 use base64::Engine;
 use futures::channel::oneshot;
+use futures::future::{self, Either, LocalBoxFuture, Shared};
 use futures::{FutureExt, StreamExt};
 use presage::libsignal_service::content::{Content, ContentBody};
 use presage::libsignal_service::prelude::ProtobufMessage;
@@ -39,30 +42,42 @@ pub(crate) const STORY_MS: i64 = 24 * 3600 * 1000;
 
 /// The running receive loop of a connection.
 pub struct ReceiveTask {
-    /// Ends the loop between two items (dropping it does too).
+    /// Ends the loop while it connects or between two items.
     stop: Option<oneshot::Sender<()>>,
+    /// False once the loop ended by itself (connection lost, drain connection done); it may still be closing.
+    alive: Rc<Cell<bool>>,
+    /// Completes when the loop task has ended.
+    ended: Shared<LocalBoxFuture<'static, ()>>,
     abort: AbortHandle,
 }
 
+/// How long ending a connection waits for the loop to finish the item it is processing before aborting it.
+const STOP_LIMIT: Duration = Duration::from_secs(2);
+
+const DRAIN_FLUSH: Duration = Duration::from_secs(20);
+
 /// Opens the receive connection. On a running connection only the mode changes; `drain` on a connection whose
-/// queue is already empty reports `queue_empty` again and disconnects. Reconnecting after a loss is up to the caller.
-pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+/// queue is already empty reports `queue_empty` again and disconnects. Connect and disconnect take turns in the
+/// order they were asked, so there is never more than one connection. Reconnecting after a loss is up to the caller.
+pub async fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
     let drain = cmd["mode"].as_str() == Some("drain");
     let net = core.net()?;
+    let _turn = core.receive_turn.lock().await;
     // Scheduled messages that came due while the system slept go out with this connection.
     crate::scheduled::release_due(core);
-    if core.receiving.borrow().is_some() {
+    if core.receiving.borrow().as_ref().is_some_and(|t| t.alive.get()) {
         core.receive_drain.set(drain);
         if drain && core.online.get() {
             let core = core.clone();
             let generation = core.receive_generation.get();
             tokio::task::spawn_local(async move {
                 crate::send::finish_pending(&core, DRAIN_FLUSH).await;
+                let _turn = core.receive_turn.lock().await;
                 if core.receive_generation.get() != generation {
                     return;
                 }
                 core.emit.emit("queue_empty", json!({}));
-                stop(&core);
+                end(&core).await;
                 core.emit.emit("connection", json!({"state": "offline"}));
             });
         } else if core.online.get() {
@@ -70,71 +85,85 @@ pub fn connect(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
         }
         return Ok(json!({"already": true}));
     }
-    stop(core);
+    // A loop that ended by itself may still be closing.
+    end(core).await;
     core.receive_drain.set(drain);
     let generation = core.receive_generation.get();
     info!(mode = if drain { "drain" } else { "persistent" }, "connecting");
     core.emit.emit("connection", json!({"state": "connecting"}));
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
-    let task = tokio::task::spawn_local(receive_loop(core.clone(), net, generation, stop_rx));
-    *core.receiving.borrow_mut() = Some(ReceiveTask { stop: Some(stop_tx), abort: task.abort_handle() });
-    // A loop that ends by a panic does not report itself.
-    let watcher = core.clone();
-    tokio::task::spawn_local(async move {
+    let alive = Rc::new(Cell::new(true));
+    let task = tokio::task::spawn_local(receive_loop(core.clone(), net, generation, stop_rx, alive.clone()));
+    let abort = task.abort_handle();
+    let (watcher, watched) = (core.clone(), alive.clone());
+    let ended = async move {
+        // A loop that ends by a panic does not report itself.
         if let Err(e) = task.await {
             if e.is_panic() {
                 warn!("receive loop panicked");
-                let _ = finish(&watcher, generation, Some("internal error".to_owned()));
+                watched.set(false);
+                finish(&watcher, generation, Some("internal error".to_owned()));
             }
         }
-        watcher.receive_ended.notify_waiters();
-    });
+    }
+    .boxed_local()
+    .shared();
+    tokio::task::spawn_local(ended.clone());
+    *core.receiving.borrow_mut() = Some(ReceiveTask { stop: Some(stop_tx), alive, ended, abort });
     Ok(json!({}))
 }
 
-/// Sends what is pending (at most two seconds), then closes the connection.
+/// Sends what is pending (at most two seconds), then closes the connection. Always answers with one `offline`.
 pub async fn disconnect(core: &Rc<Core>) -> Result<Value> {
     core.require_registered()?;
-    let generation = core.receive_generation.get();
+    let _turn = core.receive_turn.lock().await;
     if core.online.get() {
-        crate::send::finish_pending(core, std::time::Duration::from_secs(2)).await;
+        crate::send::finish_pending(core, Duration::from_secs(2)).await;
     }
-    // A newer connect while the queue was flushed owns the connection now.
-    if core.receive_generation.get() == generation {
-        stop(core);
-        core.emit.emit("connection", json!({"state": "offline"}));
-    }
-    Ok(json!({"generation_changed": core.receive_generation.get() != generation}))
+    end(core).await;
+    core.emit.emit("connection", json!({"state": "offline"}));
+    Ok(json!({}))
 }
 
-const DRAIN_FLUSH: std::time::Duration = std::time::Duration::from_secs(20);
+/// Ends receiving for good (logout, shutdown): closes the connection after the commands before, without events.
+pub async fn end_receiving(core: &Core) {
+    let _turn = core.receive_turn.lock().await;
+    end(core).await;
+}
 
-/// Ends the receive loop without emitting events. The loop finishes the item it is processing; envelopes it
-/// has not processed stay unacknowledged and come again on the next connection.
+/// Tells the receive loop to end, without waiting or events; it closes its websockets when it does.
 pub fn stop(core: &Core) {
-    if let Some(mut t) = core.receiving.borrow_mut().take() {
-        if let Some(s) = t.stop.take() {
-            let _ = s.send(());
-        }
-    }
+    signal_stop(core);
+}
+
+fn signal_stop(core: &Core) -> Option<ReceiveTask> {
     core.receive_generation.set(core.receive_generation.get() + 1);
     core.online.set(false);
-}
-
-/// Stops receiving and waits up to `limit` for the loop to end; aborts it after that.
-pub async fn stop_and_wait(core: &Core, limit: std::time::Duration) {
-    let Some(mut t) = core.receiving.borrow_mut().take() else {
-        stop(core);
-        return;
-    };
+    let mut t = core.receiving.borrow_mut().take()?;
     if let Some(s) = t.stop.take() {
         let _ = s.send(());
     }
-    stop(core);
-    if !t.abort.is_finished() && tokio::time::timeout(limit, core.receive_ended.notified()).await.is_err() {
+    Some(t)
+}
+
+/// Ends the receive loop and waits until its connection is closed. The loop finishes the item it is processing
+/// (aborted after `STOP_LIMIT`); envelopes it has not processed stay unacknowledged and come again on the next
+/// connection. Callers hold `Core::receive_turn`.
+async fn end(core: &Core) {
+    let Some(t) = signal_stop(core) else { return };
+    if tokio::time::timeout(STOP_LIMIT, t.ended.clone()).await.is_err() {
         warn!("receive loop did not end in time, aborting");
         t.abort.abort();
+        t.ended.await;
     }
+    // The loop closes its websockets when it ends, but not when it panicked or was aborted.
+    if let Ok(net) = core.net() {
+        net.close().await;
+    }
+}
+
+fn current(core: &Core, generation: u64) -> bool {
+    core.receive_generation.get() == generation
 }
 
 /// Minimum time between two `sync {what:"queue", state:"running"}` reports.
@@ -145,30 +174,56 @@ async fn receive_loop(
     mut net: crate::net::Net,
     generation: u64,
     stop: oneshot::Receiver<()>,
+    alive: Rc<Cell<bool>>,
 ) {
-    let stream = match net.receive(stop.map(|_| ()).boxed_local()).await {
-        Ok(s) => s,
-        Err(e) => {
-            if finish(&core, generation, Some(e.to_string())) {
-                crate::account::check_authorized(&core).await;
-            }
-            return;
+    let stop = stop.map(|_| ()).boxed_local().shared();
+    let error = {
+        let connecting = net.receive(stop.clone().boxed_local());
+        futures::pin_mut!(connecting);
+        match future::select(connecting, stop).await {
+            Either::Left((Ok(stream), _)) => receive_items(&core, generation, stream).await,
+            Either::Left((Err(e), _)) => Some(e.to_string()),
+            // Stopped while connecting: nothing to report, the connection is not established.
+            Either::Right(_) => None,
         }
     };
+    alive.set(false);
+    // The websockets close with their last user, so the stream is gone by now.
+    net.close().await;
+    if finish(&core, generation, error) {
+        let core = core.clone();
+        tokio::task::spawn_local(async move { crate::account::check_authorized(&core).await });
+    }
+}
+
+/// Processes what the connection delivers until it ends. Returns the error that ended it (`None` for a drain
+/// connection that finished).
+async fn receive_items(
+    core: &Rc<Core>,
+    generation: u64,
+    stream: futures::stream::LocalBoxStream<'static, Received>,
+) -> Option<String> {
     futures::pin_mut!(stream);
+    let error = Some("connection closed".to_owned());
+    if !current(core, generation) {
+        return error;
+    }
     let state = if core.receive_drain.get() { "draining" } else { "online" };
     info!(state, "connected");
     core.emit.emit("connection", json!({"state": state}));
     let started = now_ms();
     let (mut count, mut reported, mut queue_done) = (0usize, 0i64, false);
-    let mut error = Some("connection closed".to_owned());
     while let Some(item) = stream.next().await {
+        // Stopped: an item not yet processed stays unacknowledged.
+        if !current(core, generation) {
+            break;
+        }
         if !queue_done && !matches!(item, Received::QueueEmpty) {
             count += 1;
             let now = now_ms();
             if now - reported >= QUEUE_REPORT_MS {
                 reported = now;
-                crate::sync::set(&core, "queue", "running", Some(count), None);
+                crate::sync::set(core, "queue", "running", Some(count), None);
             }
         }
         match item {
@@ -176,43 +231,39 @@ async fn receive_loop(
                 if !queue_done {
                     queue_done = true;
                     info!(count, ms = now_ms() - started, "queue empty");
-                    crate::sync::set(&core, "queue", "done", Some(count), None);
+                    crate::sync::set(core, "queue", "done", Some(count), None);
                 }
                 core.online.set(true);
                 core.emit.emit("queue_empty", json!({}));
-                crate::profile::refresh_identities(&core).await;
-                crate::sync::on_queue_empty(&core);
+                crate::profile::refresh_identities(core).await;
+                crate::sync::on_queue_empty(core);
                 core.outbox_wake.notify_one();
                 if core.receive_drain.get() {
                     // Send what is queued before closing.
-                    crate::send::finish_pending(&core, DRAIN_FLUSH).await;
-                    error = None;
-                    break;
+                    crate::send::finish_pending(core, DRAIN_FLUSH).await;
+                    return None;
                 }
             }
-            Received::Contacts { complete, contacts } => crate::sync::contacts_received(&core, complete, contacts).await,
+            Received::Contacts { complete, contacts } => crate::sync::contacts_received(core, complete, contacts).await,
             Received::DecryptionError(sender) => {
                 warn!(sender = %sender.service_id_string(), "message could not be decrypted");
             }
             Received::Content(content) => {
-                if let Err(e) = ingest(&core, &content).await {
+                if let Err(e) = ingest(core, &content).await {
                     warn!(error = %e, "cannot store incoming content");
                 }
             }
         }
     }
-    if finish(&core, generation, error) {
-        crate::account::check_authorized(&core).await;
-    }
+    error
 }
 
 /// Reports the end of the connection of `generation`. Returns whether it ended with an error (and was still the
 /// current one): then the service may have stopped accepting this device, which the caller checks.
 fn finish(core: &Core, generation: u64, error: Option<String>) -> bool {
-    if core.receive_generation.get() != generation {
+    if !current(core, generation) {
         return false; // superseded by a newer connect or a disconnect
     }
-    core.receiving.borrow_mut().take();
     core.online.set(false);
     let mut ev = json!({"state": "offline"});
     let failed = error.is_some();

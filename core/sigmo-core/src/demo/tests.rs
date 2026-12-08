@@ -757,6 +757,44 @@ fn quick_refusals_count_once() {
     assert_eq!(d.q(json!({"q": "account"}))["state"], "registered");
 }
 
+/// Connect and disconnect asked in quick succession (sleep and wake signals that piled up while the app was
+/// frozen) take turns: every disconnect answers with one `offline`, a connection that was superseded before it got
+/// going reports nothing, and the last connect leaves exactly one connection.
+#[test]
+fn connect_and_disconnect_take_turns() {
+    let d = Demo::start(json!({}));
+    let mia = d.thread_of("Mia Hoffmann")["id"].clone();
+    let link = |e: &Value| e["ev"] == "queue_empty" || e["ev"] == "connection";
+    let before = d.count(link);
+    for _ in 0..5 {
+        d.core.command(&json!({"cmd": "connect", "mode": "persistent"}).to_string());
+        d.core.command(&json!({"cmd": "disconnect"}).to_string());
+    }
+    d.connect();
+    d.cmd(json!({"cmd": "demo", "action": "receive", "thread": mia, "body": "Nur einmal"}));
+    d.wait("notify", |e| e["ev"] == "notify" && e["body"] == "Nur einmal");
+
+    let seen: Vec<String> = d.events.0.lock().unwrap().iter().filter(|e| link(e)).skip(before)
+        .map(|e| if e["ev"] == "queue_empty" { "queue_empty".to_owned() } else { e["state"].as_str().unwrap().to_owned() })
+        .collect();
+    assert_eq!(seen.iter().filter(|s| *s == "offline").count(), 5, "{seen:?}");
+    assert_eq!(seen.iter().filter(|s| *s == "connecting").count(), 6, "{seen:?}");
+    // Each connection runs connecting, online, queue_empty in that order and ends before the next one starts.
+    let mut expect_next = vec!["connecting"];
+    for s in &seen {
+        assert!(expect_next.contains(&s.as_str()), "{s} out of order in {seen:?}");
+        expect_next = match s.as_str() {
+            "connecting" => vec!["online", "offline"],
+            "online" => vec!["queue_empty", "offline"],
+            "queue_empty" => vec!["offline"],
+            _ => vec!["connecting"],
+        };
+    }
+    assert_eq!(seen[seen.len() - 3..], ["connecting", "online", "queue_empty"], "{seen:?}");
+    let delivered = d.count(|e| e["ev"] == "notify" && e["body"] == "Nur einmal");
+    assert_eq!(delivered, 1);
+}
+
 /// What was queued when the device turned out to be unlinked, and scheduled messages that come due while it is,
 /// never go out, also not after linking again: they fail, with a note in each chat.
 #[test]

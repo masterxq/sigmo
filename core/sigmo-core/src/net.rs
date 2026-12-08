@@ -169,6 +169,14 @@ impl Net {
         }
     }
 
+    /// Lets go of the account's websockets, so they close (one still in use when its user is done); the next
+    /// request or `receive` opens new ones.
+    pub async fn close(&self) {
+        if let Net::Signal(m) = self {
+            m.close_websockets().await;
+        }
+    }
+
     /// Answers the server's challenge before sending goes on.
     pub async fn submit_recaptcha(&self, token: &str, captcha: &str) -> Result<()> {
         match self {

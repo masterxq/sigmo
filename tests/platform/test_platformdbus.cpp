@@ -440,6 +440,35 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(logind.open(u"delay"_s), 0, 2000);
         Q_EMIT logind.PrepareForSleep(false);
         QTRY_COMPARE(logind.open(u"delay"_s), 1);
+        QTRY_COMPARE(resumed.size(), 2);
+
+        // Signals that queued up while the process was frozen are reported by their outcome: awake after sleeping.
+        for (bool start : {true, false, true, false}) {
+            Q_EMIT logind.PrepareForSleep(start);
+        }
+        QTRY_COMPARE(resumed.size(), 3);
+        QTest::qWait(150);
+        QCOMPARE(about.size(), 2);
+        QCOMPARE(resumed.size(), 3);
+        // About to sleep.
+        for (bool start : {true, false, true}) {
+            Q_EMIT logind.PrepareForSleep(start);
+        }
+        QTRY_COMPARE(about.size(), 3);
+        QTest::qWait(150);
+        QCOMPARE(resumed.size(), 3);
+        // Already asleep: waking and going back to sleep in one go needs no preparation, the delay is released.
+        QTRY_COMPARE(logind.open(u"delay"_s), 0);
+        for (bool start : {false, true}) {
+            Q_EMIT logind.PrepareForSleep(start);
+        }
+        QTest::qWait(150);
+        QCOMPARE(about.size(), 3);
+        QCOMPARE(resumed.size(), 3);
+        QTRY_COMPARE(logind.open(u"delay"_s), 0);
+        Q_EMIT logind.PrepareForSleep(false);
+        QTRY_COMPARE(resumed.size(), 4);
+        QTRY_COMPARE(logind.open(u"delay"_s), 1);
 
         // Block inhibitors live as long as the blocker.
         {

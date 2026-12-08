@@ -285,32 +285,52 @@ impl<S: Store> Manager<S, Registered> {
     /// A new one is created if the current websocket is closed, or if there is none yet.
     async fn identified_websocket(
         &self,
-        require_unused: bool,
     ) -> Result<SignalWebSocket<websocket::Identified>, Error<S::Error>> {
         let mut identified_ws = self.state.identified_websocket.lock().await;
-        match identified_ws
-            .as_ref()
-            .filter(|ws| !ws.is_closed())
-            .filter(|ws| !(require_unused && ws.is_used()))
-        {
+        match identified_ws.as_ref().filter(|ws| !ws.is_closed()) {
             Some(ws) => Ok(ws.clone()),
             None => {
-                let headers = &[("X-Signal-Receive-Stories", "false")];
-                let ws = self
-                    .identified_push_service()
-                    .ws(
-                        "/v1/websocket/",
-                        "/v1/keepalive",
-                        headers,
-                        Some(self.credentials()),
-                    )
-                    .await?;
+                let ws = self.open_identified_websocket().await?;
                 identified_ws.replace(ws.clone());
-                debug!("initialized identified websocket");
-
                 Ok(ws)
             }
         }
+    }
+
+    /// Sigmo: a new identified websocket for receiving, which also becomes the current one. The server sends the
+    /// queue-empty marker once per connection, so a receive stream on a websocket that already delivered its queue
+    /// would wait for it forever. The previous websocket closes once its last user lets go of it.
+    async fn fresh_identified_websocket(
+        &self,
+    ) -> Result<SignalWebSocket<websocket::Identified>, Error<S::Error>> {
+        let mut identified_ws = self.state.identified_websocket.lock().await;
+        let ws = self.open_identified_websocket().await?;
+        identified_ws.replace(ws.clone());
+        Ok(ws)
+    }
+
+    async fn open_identified_websocket(
+        &self,
+    ) -> Result<SignalWebSocket<websocket::Identified>, Error<S::Error>> {
+        let headers = &[("X-Signal-Receive-Stories", "false")];
+        let ws = self
+            .identified_push_service()
+            .ws(
+                "/v1/websocket/",
+                "/v1/keepalive",
+                headers,
+                Some(self.credentials()),
+            )
+            .await?;
+        debug!("initialized identified websocket");
+        Ok(ws)
+    }
+
+    /// Sigmo: lets go of the current websockets. A websocket closes once its last user lets go of it, so one
+    /// that a running send or receive stream still holds closes when that ends. The next request opens new ones.
+    pub async fn close_websockets(&self) {
+        self.state.identified_websocket.lock().await.take();
+        self.state.unidentified_websocket.lock().await.take();
     }
 
     /// Returns the current unidentified websocket, or creates a new one
@@ -381,7 +401,7 @@ impl<S: Store> Manager<S, Registered> {
             self.state.unidentified_sender_certificate.lock().await;
         if needs_renewal(unidentified_sender_certificate.as_ref()) {
             let sender_certificate = self
-                .identified_websocket(false)
+                .identified_websocket()
                 .await?
                 .get_uuid_only_sender_certificate()
                 .await?;
@@ -417,7 +437,7 @@ impl<S: Store> Manager<S, Registered> {
     ) -> Result<(), Error<S::Error>> {
         let mut account_manager = AccountManager::new(
             self.identified_push_service(),
-            self.identified_websocket(false).await?,
+            self.identified_websocket().await?,
             None,
         );
         account_manager
@@ -428,7 +448,7 @@ impl<S: Store> Manager<S, Registered> {
 
     /// Fetches basic information on the registered device.
     pub async fn whoami(&self) -> Result<WhoAmIResponse, Error<S::Error>> {
-        Ok(self.identified_websocket(false).await?.whoami().await?)
+        Ok(self.identified_websocket().await?.whoami().await?)
     }
 
     pub fn device_id(&self) -> DeviceId {
@@ -464,7 +484,7 @@ impl<S: Store> Manager<S, Registered> {
 
         let mut account_manager = AccountManager::new(
             self.identified_push_service(),
-            self.identified_websocket(false).await?,
+            self.identified_websocket().await?,
             Some(profile_key),
         );
 
@@ -487,7 +507,7 @@ impl<S: Store> Manager<S, Registered> {
         let aci = self.state.data.service_ids.aci();
         let mut account_manager = AccountManager::new(
             self.identified_push_service(),
-            self.identified_websocket(false).await?,
+            self.identified_websocket().await?,
             Some(self.state.data.profile_key),
         );
 
@@ -670,8 +690,7 @@ impl<S: Store> Manager<S, Registered> {
         }
 
         let identified_push_service = self.identified_push_service();
-        // NB: here, we initialise a *fresh* Signal websocket, which means any other use of the previous one will go into nirvana
-        let identified_websocket = self.identified_websocket(true).await?;
+        let identified_websocket = self.fresh_identified_websocket().await?;
 
         let mut account_manager = AccountManager::new(
             identified_push_service.clone(),
@@ -727,9 +746,10 @@ impl<S: Store> Manager<S, Registered> {
                 loop {
                     // The previous item has been processed by the consumer (or skipped here).
                     state.pipe.ack();
-                    let next = match future::select(Box::pin(state.pipe.next()), state.stop.as_mut()).await {
-                        future::Either::Left((next, _)) => next,
-                        future::Either::Right(_) => {
+                    // Stop first: envelopes that are already buffered wait for the next connection.
+                    let next = match future::select(state.stop.as_mut(), Box::pin(state.pipe.next())).await {
+                        future::Either::Right((next, _)) => next,
+                        future::Either::Left(_) => {
                             debug!("receiving stopped");
                             return None;
                         }
@@ -1090,7 +1110,7 @@ impl<S: Store> Manager<S, Registered> {
     ) -> Result<Vec<(PhoneNumber, Option<ServiceId>)>, Error<S::Error>> {
         use libsignal_service::websocket::directory::LookupRequest;
 
-        let mut ws = self.identified_websocket(false).await?;
+        let mut ws = self.identified_websocket().await?;
 
         let lookup_request = LookupRequest {
             new_e164s: phone_numbers
@@ -1739,7 +1759,7 @@ impl<S: Store> Manager<S, Registered> {
     /// Fetches short-lived TURN credentials for 1:1 calls.
     pub async fn calling_relays(&self) -> Result<Vec<TurnServer>, Error<S::Error>> {
         Ok(self
-            .identified_websocket(false)
+            .identified_websocket()
             .await?
             .get_calling_relays()
             .await?)
@@ -1759,7 +1779,7 @@ impl<S: Store> Manager<S, Registered> {
     }
 
     async fn new_message_sender(&self) -> Result<MessageSender<S::AciStore>, Error<S::Error>> {
-        let identified_websocket = self.identified_websocket(false).await?;
+        let identified_websocket = self.identified_websocket().await?;
         let unidentified_websocket = self.unidentified_websocket().await?;
 
         let aci_protocol_store = self.store.aci_protocol_store();
@@ -1866,7 +1886,7 @@ impl<S: Store> Manager<S, Registered> {
         let credentials = self.credentials();
         let mut account_manager = AccountManager::new(
             self.identified_push_service(),
-            self.identified_websocket(false).await?,
+            self.identified_websocket().await?,
             Some(self.state.data.profile_key),
         );
 
@@ -1900,7 +1920,7 @@ impl<S: Store> Manager<S, Registered> {
         if self.registration_type() != RegistrationType::Primary {
             return Err(Error::NotPrimaryDevice);
         }
-        self.identified_websocket(false)
+        self.identified_websocket()
             .await?
             .unlink_device(device_id.try_into().map_err(|_| Error::InvalidDeviceId)?)
             .await?;
@@ -1912,7 +1932,7 @@ impl<S: Store> Manager<S, Registered> {
         let aci_protocol_store = self.store.aci_protocol_store();
         let mut account_manager = AccountManager::new(
             self.identified_push_service(),
-            self.identified_websocket(false).await?,
+            self.identified_websocket().await?,
             Some(self.state.data.profile_key),
         );
 
@@ -1924,7 +1944,7 @@ impl<S: Store> Manager<S, Registered> {
         if self.registration_type() == RegistrationType::Primary {
             return Err(Error::NotSecondaryDevice);
         }
-        self.identified_websocket(false)
+        self.identified_websocket()
             .await?
             .unlink_device(self.device_id())
             .await?;
@@ -1937,7 +1957,7 @@ impl<S: Store> Manager<S, Registered> {
         let aci_protocol_store = self.store.aci_protocol_store();
         let mut account_manager = AccountManager::new(
             self.identified_push_service(),
-            self.identified_websocket(false).await?,
+            self.identified_websocket().await?,
             Some(self.state.data.profile_key),
         );
         account_manager

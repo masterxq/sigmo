@@ -79,7 +79,7 @@ Reihenfolge der `result`-Ereignisse entspricht nicht unbedingt der Reihenfolge d
 | `link_device` | `url` (`sgnl://linkdevice?uuid=…&pub_key=…` aus dem QR-Code des neuen Geräts) | nur auf dem Hauptgerät: koppelt das neue Gerät; `data {}`; Fehler `invalid_link` |
 | `unlink_device` | `device_id` | |
 | `connect` | `mode` `persistent`/`drain` | `connection`; bei `drain` nach `queue_empty` selbst trennen (siehe Verbindung) |
-| `disconnect` | | `connection {state:"offline"}`; hat inzwischen ein neuerer `connect` die Verbindung übernommen, bleibt sie bestehen (`data {generation_changed:true}`) |
+| `disconnect` | | schließt die Verbindung, dann genau ein `connection {state:"offline"}` (auch ohne bestehende Verbindung) |
 | `send` | `thread`, `body`, `mentions` `[{start, length, aci}]` (optional, siehe Erwähnungen), `quote` `{author, ts}` (optional), `attachments` `[path` oder `{path, voice_note}]` (`voice_note:true` = Sprachnachricht), `sticker` `{pack_id, sticker_id}` (optional, statt Text und Dateien; siehe Sticker), `local_id` | `message_new` sofort (Status `pending`), später `message_updated`; `result.data {message_id, ts}`; leert den Entwurf des Threads. In einer Gruppe, deren Mitglied wir nicht (mehr) sind, Fehler `not_member`; Nachrichten von Nichtmitgliedern einer Gruppe verwirft der Kern beim Empfang |
 | `schedule` | `thread`, `at` (ms, in der Zukunft), sonst wie `send` (`body`, `mentions`, `quote`, `attachments`; keine Sticker) | geplante Nachricht (siehe Geplante Nachrichten): `data {id}`, Ereignis `scheduled`; Fehler `invalid_time` (Zeit vorbei), `empty message`, `unknown group` |
 | `schedule_update` | `id`, `at` (optional), `body` + `mentions` (optional; ein neuer Text ersetzt die Erwähnungen) | `data {id}`, `scheduled`; Fehler `not_found`, `invalid_time` |
@@ -298,7 +298,10 @@ Ist es bewiesen:
 2. `connect` auf eine bestehende Verbindung wechselt nur den Modus. `drain` auf eine bereits geleerte Verbindung sendet
    Ausstehendes (höchstens 20 s), meldet sofort `queue_empty` und trennt mit `connection{state:"offline"}` (ohne
    `error`). Eine `drain`-Verbindung trennt ebenso nach ihrem `queue_empty`.
-3. `disconnect` sendet Ausstehendes höchstens 2 s lang und meldet dann `connection{state:"offline"}`.
+3. `disconnect` sendet Ausstehendes höchstens 2 s lang, schließt die Websockets und meldet dann genau einmal
+   `connection{state:"offline"}` (ohne `error`). `connect` und `disconnect` wirken nacheinander in der Reihenfolge der
+   Befehle, ihre Ereignisse kommen in derselben Reihenfolge; es gibt nie mehr als eine Verbindung. Eine Verbindung,
+   die ein späteres `disconnect` schon beim Aufbau beendet, meldet nichts mehr außer ihrem `connecting`.
 4. Bei Verbindungsabbruch kommt `connection{state:"offline", error}`. Der Kern verbindet nicht selbst neu; das
    entscheidet die Plattform (SyncScheduler).
 5. Ohne Konto schlägt `connect` mit `not_registered` fehl.

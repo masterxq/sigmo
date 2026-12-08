@@ -8,6 +8,8 @@
 #include <QDBusServiceWatcher>
 #include <QLoggingCategory>
 
+#include <utility>
+
 #include "log/LogCategories.h"
 
 using namespace Qt::StringLiterals;
@@ -18,6 +20,8 @@ const QString Login1Service = u"org.freedesktop.login1"_s;
 const QString Login1Path = u"/org/freedesktop/login1"_s;
 const QString Login1Manager = u"org.freedesktop.login1.Manager"_s;
 const QString InhibitWho = u"Sigmo"_s;
+// Signals queued while the process was frozen are all delivered within this time after it thaws.
+constexpr int SettleMs = 50;
 
 class NoSleepBlocker : public SleepBlocker
 {
@@ -61,6 +65,9 @@ SleepMonitor::SleepMonitor(const QDBusConnection &bus, QObject *parent)
         qCDebug(lcSleep) << "releasing delay inhibitor after failsafe timeout";
         releaseSleepDelay();
     });
+    m_settle.setSingleShot(true);
+    m_settle.setInterval(SettleMs);
+    connect(&m_settle, &QTimer::timeout, this, &SleepMonitor::reportSettled);
     connect(m_watcher, &QDBusServiceWatcher::serviceRegistered, this, &SleepMonitor::connectToLogind);
     connect(m_watcher, &QDBusServiceWatcher::serviceUnregistered, this, &SleepMonitor::disconnectFromLogind);
 
@@ -119,7 +126,9 @@ void SleepMonitor::disconnectFromLogind()
     ++m_delayRequest;
     m_delayFd = QDBusUnixFileDescriptor();
     m_failsafe.stop();
+    m_settle.stop();
     m_sleeping = false;
+    m_wokeMeanwhile = false;
     setAvailable(false);
 }
 
@@ -148,18 +157,36 @@ void SleepMonitor::takeDelayInhibitor()
 
 void SleepMonitor::onPrepareForSleep(bool start)
 {
+    // The inhibitors follow logind at once; the report waits for signals queued behind this one.
     if (start) {
         qCDebug(lcSleep) << "PrepareForSleep(true)";
         m_sleeping = true;
         if (m_delayFd.isValid()) {
             m_failsafe.start();
         }
-        Q_EMIT aboutToSleep();
     } else {
         qCDebug(lcSleep) << "PrepareForSleep(false)";
         m_sleeping = false;
+        m_wokeMeanwhile = true;
         m_failsafe.stop();
         takeDelayInhibitor();
+    }
+    m_settle.start();
+}
+
+void SleepMonitor::reportSettled()
+{
+    const bool woke = std::exchange(m_wokeMeanwhile, false);
+    if (m_sleeping) {
+        if (!m_reportedSleeping) {
+            m_reportedSleeping = true;
+            Q_EMIT aboutToSleep();
+        } else {
+            // Woke and went back to sleep before anyone heard of it: there is nothing to prepare.
+            releaseSleepDelay();
+        }
+    } else if (m_reportedSleeping || woke) {
+        m_reportedSleeping = false;
         Q_EMIT resumed();
     }
 }

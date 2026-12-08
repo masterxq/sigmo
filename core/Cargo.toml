@@ -103,8 +103,8 @@ cubeb-sys = { path = "third_party/cubeb-sys" }
 
 # presage at the rev above (AGPL-3.0-only, https://github.com/whisperfish/presage), vendored with changes marked
 # "Sigmo:": link previews can be switched off (src/model/previews.rs); a data message with `expire_timer_version`
-# keeps its timer fields; `receive_messages_until` acknowledges an envelope only after it was processed and stops
-# between items (src/manager/pipe.rs); profile keys of incoming messages are stored at once instead of a
+# keeps its timer fields; `receive_messages_until` acknowledges an envelope only after it was processed, stops
+# between items (src/manager/pipe.rs) and receives on a fresh websocket; `close_websockets` lets go of the cached ones; profile keys of incoming messages are stored at once instead of a
 # background profile fetch that replaced contacts; no copy of messages in the store; `FetchLatest` and the
 # storage service (reading and writing) are left to the client; contact syncs are handed out
 # (`Received::Contacts.contacts`); debug logs without message content; `groups_manager` is public and

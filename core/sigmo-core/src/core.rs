@@ -415,7 +415,7 @@ async fn run(core: Rc<Core>, mut rx: mpsc::UnboundedReceiver<Msg>) {
         }
     }
     crate::calls::shutdown(&core).await;
-    crate::receive::stop_and_wait(&core, Duration::from_secs(1)).await;
+    crate::receive::end_receiving(&core).await;
     core.store.close().await;
 }
 
@@ -430,7 +430,7 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "devices" => account::devices(core).await,
         "link_device" => account::link_device(core, cmd).await,
         "unlink_device" => account::unlink_device(core, cmd).await,
-        "connect" => receive::connect(core, cmd),
+        "connect" => receive::connect(core, cmd).await,
         "disconnect" => receive::disconnect(core).await,
         "send" => send::send(core, cmd).await,
         "react" => send::react(core, cmd).await,
@@ -528,10 +528,10 @@ pub struct Core {
     pub linking: RefCell<Option<tokio::task::AbortHandle>>,
     /// Counts `link_secondary` attempts; only the latest one may change the account state.
     pub linking_attempt: Cell<u64>,
-    /// Running receive loop.
+    /// Receive loop of the current connection.
     pub receiving: RefCell<Option<crate::receive::ReceiveTask>>,
-    /// Signalled whenever a receive loop has ended.
-    pub receive_ended: Notify,
+    /// Connect, disconnect and the end of receiving take turns, in the order they were asked.
+    pub receive_turn: tokio::sync::Mutex<()>,
     /// Incremented when the account goes away (logout); background tasks of the old account check it before
     /// writing.
     pub epoch: Cell<u64>,
@@ -553,7 +553,7 @@ pub struct Core {
     pub metered: Cell<bool>,
     /// Mode of the connection: drain closes it after `queue_empty`.
     pub receive_drain: Cell<bool>,
-    /// Incremented on every connect/stop, so a finishing loop knows whether it is still current.
+    /// Incremented whenever a connection ends, so its loop knows whether it is still current.
     pub receive_generation: Cell<u64>,
     /// True once the receive loop reported the first `queue_empty` of a connection.
     pub online: Cell<bool>,
@@ -588,7 +588,7 @@ impl Core {
             linking: RefCell::new(None),
             linking_attempt: Cell::new(0),
             receiving: RefCell::new(None),
-            receive_ended: Notify::new(),
+            receive_turn: tokio::sync::Mutex::new(()),
             epoch: Cell::new(0),
             storage_running: Cell::new(false),
             storage_again: Cell::new(false),

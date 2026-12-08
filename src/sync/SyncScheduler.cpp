@@ -593,8 +593,6 @@ void SyncScheduler::onConnection(const QJsonObject &payload)
 {
     m_coreState = payload.value("state"_L1).toString();
     if (m_coreState == "connecting"_L1) {
-        // A new connection: whatever disconnect came before has been overtaken.
-        m_expectedOffline = 0;
         setAwaitingQueue(true);
         return;
     }
@@ -602,14 +600,17 @@ void SyncScheduler::onConnection(const QJsonObject &payload)
         updateState();
         return;
     }
-    const bool expected = m_expectedOffline > 0;
-    m_expectedOffline = std::max(0, m_expectedOffline - 1);
+    // The core answers every disconnect with one offline, in the order of the commands and never with an error.
+    const bool expected = !payload.contains("error"_L1) && m_expectedOffline > 0;
+    if (expected) {
+        --m_expectedOffline;
+    }
     setAwaitingQueue(false);
     if (m_suspending) {
         finishSuspend();
         return;
     }
-    if (m_commanded == Link::None || (expected && !payload.contains("error"_L1))) {
+    if (m_commanded == Link::None || expected) {
         // Our own disconnect; a connection asked for meanwhile announces itself with "connecting".
         updateState();
         return;
