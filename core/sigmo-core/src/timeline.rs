@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Value};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Prefix of a contact key that is a PNI (`ids::contact_key`).
 pub(crate) const PNI_PREFIX: &str = "PNI:";
@@ -258,7 +258,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch(
             "ALTER TABLE threads ADD COLUMN last_id INTEGER NOT NULL DEFAULT 0;
              UPDATE threads SET last_id = COALESCE((SELECT m.id FROM messages m WHERE m.thread = threads.id
-                 AND m.deleted = 0 AND m.kind NOT IN ('system', 'story', 'call') ORDER BY m.ts DESC, m.id DESC LIMIT 1), 0);",
+                 AND m.deleted = 0 AND m.kind NOT IN ('system', 'story') ORDER BY m.ts DESC, m.id DESC LIMIT 1), 0);",
         )?;
     }
     if !has_column("threads", "group_call")? {
@@ -426,12 +426,25 @@ impl Timeline {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "cache_size", -1024)?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         let self_aci = kv_get(&conn, "aci")?.unwrap_or_default();
         let attachments_dir = path.parent().unwrap_or(Path::new(".")).join("attachments");
-        Ok(Self { conn, self_aci, attachments_dir })
+        let timeline = Self { conn, self_aci, attachments_dir };
+        if (1..4).contains(&version) {
+            // Calls move a chat up since version 4.
+            let threads: Vec<String> = timeline
+                .conn
+                .prepare("SELECT DISTINCT thread FROM messages WHERE kind = 'call'")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for t in &threads {
+                timeline.refresh_thread(t)?;
+            }
+        }
+        timeline.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(timeline)
     }
 
     fn remove_attachment_files(&self, attachments: &str) {
@@ -583,11 +596,11 @@ impl Timeline {
         Ok(list.iter().filter_map(|m| m["aci"].as_str().map(str::to_owned)).collect())
     }
 
-    /// Recomputes last activity, snippet and unread counter of a thread. System messages and calls count as
-    /// activity but do not provide the snippet (their body is empty or a machine-readable code).
+    /// Recomputes last activity, snippet and unread counter of a thread.
     pub fn refresh_thread(&self, id: &str) -> Result<()> {
         // Time and snippet come from the same message: system entries (safety number changed, group updates) and
         // stories do not move a chat up, unless the chat has nothing else (a group just joined, only a story).
+        // A call does: the chat list shows it as the last entry (`thread.last_call`), without snippet or author.
         type Newest = (i64, String, String, String, String, String, String, i64);
         let newest = |filter: &str| -> Result<Option<Newest>> {
             Ok(self
@@ -602,11 +615,14 @@ impl Timeline {
                 )
                 .optional()?)
         };
-        let last = match newest("AND kind NOT IN ('system', 'story', 'call')")? {
+        let last = match newest("AND kind NOT IN ('system', 'story')")? {
             Some(m) => Some(m),
             None => newest("AND kind = 'story'")?,
         };
         let (ts, snippet, author, ranges, kind, last_id) = match last {
+            Some((ts, _, _, _, kind, _, _, last_id)) if kind == "call" => {
+                (ts, String::new(), String::new(), "[]".to_owned(), "call", last_id)
+            }
             Some((ts, body, author, atts, kind, ranges, extra, last_id)) => {
                 let extra: Value = serde_json::from_str(&extra).unwrap_or(Value::Null);
                 let snippet = snippet_of(&body, &atts, &extra);
@@ -1792,8 +1808,10 @@ fn pick_name(name: String, profile: String, number: String, username: String) ->
 
 const THREAD_COLS: &str = "id, kind, title, avatar, last_ts, last_snippet, last_author, unread, muted_until, archived,
     draft, blocked, left_group, member_count, expire_timer, join_requested, last_ranges, last_kind,
-    COALESCE((SELECT CASE WHEN m.outgoing THEN m.status ELSE '' END FROM messages m WHERE m.id = threads.last_id), ''),
-    group_call";
+    COALESCE((SELECT CASE WHEN m.outgoing AND m.kind <> 'call' THEN m.status ELSE '' END FROM messages m
+              WHERE m.id = threads.last_id), ''),
+    group_call,
+    (SELECT json_extract(m.extra, '$.call') FROM messages m WHERE m.id = threads.last_id AND m.kind = 'call')";
 
 fn thread_from_row(r: &Row) -> rusqlite::Result<Value> {
     Ok(json!({
@@ -1818,6 +1836,10 @@ fn thread_from_row(r: &Row) -> rusqlite::Result<Value> {
         "last_kind": r.get::<_, String>(17)?,
         "last_status": r.get::<_, String>(18)?,
         "group_call": serde_json::from_str::<Value>(&r.get::<_, String>(19)?).unwrap_or(Value::Null),
+        "last_call": r
+            .get::<_, Option<String>>(20)?
+            .and_then(|c| serde_json::from_str::<Value>(&c).ok())
+            .map_or(Value::Null, public_attachment),
     }))
 }
 
@@ -2584,7 +2606,7 @@ mod tests {
         let v = t.thread_json(&th).unwrap().unwrap();
         for k in [
             "id", "kind", "title", "avatar", "last_ts", "last_snippet", "last_author", "last_author_aci", "unread",
-            "muted_until", "archived", "draft", "typing", "blocked", "left", "member_count", "expire_timer",
+            "muted_until", "archived", "draft", "typing", "blocked", "left", "member_count", "expire_timer", "last_call",
         ] {
             assert!(v.get(k).is_some(), "thread.{k} missing");
         }
@@ -2612,6 +2634,50 @@ mod tests {
         assert_eq!(v["last_ts"], 2000);
         assert_eq!(v["last_snippet"], "yo");
         assert_eq!(v["unread"], 1);
+        assert!(v["last_call"].is_null());
+
+        // A call moves the chat up and is its last entry: no snippet, author or ticks, the call object instead.
+        let call = t
+            .insert_message(&NewMessage {
+                thread: th.clone(),
+                author: ME.into(),
+                outgoing: true,
+                ts: 3500,
+                status: "sent".into(),
+                kind: "call".into(),
+                read: true,
+                extra: json!({"call": {"call_id": "7", "direction": "outgoing", "video": true, "outcome": "started", "_offer": 1}}),
+                ..Default::default()
+            })
+            .unwrap()
+            .unwrap();
+        let v = t.thread_json(&th).unwrap().unwrap();
+        assert_eq!(v["last_ts"], 3500);
+        assert_eq!(v["last_kind"], "call");
+        assert_eq!(v["last_snippet"], "");
+        assert_eq!(v["last_author_aci"], "");
+        assert_eq!(v["last_status"], "", "a call shows no delivery ticks");
+        assert_eq!(v["last_call"], json!({"call_id": "7", "direction": "outgoing", "video": true, "outcome": "started"}));
+        assert_eq!(v["unread"], 1);
+        t.set_call(call, &json!({"call_id": "7", "direction": "outgoing", "video": true, "outcome": "missed"})).unwrap();
+        assert_eq!(t.thread_showing(call).unwrap().as_deref(), Some(th.as_str()));
+        assert_eq!(t.thread_json(&th).unwrap().unwrap()["last_call"]["outcome"], "missed");
+
+        // The next message takes over again.
+        t.insert_message(&NewMessage {
+            thread: th.clone(),
+            author: BOB.into(),
+            ts: 3600,
+            status: "received".into(),
+            body: "ok".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+        let v = t.thread_json(&th).unwrap().unwrap();
+        assert_eq!(v["last_ts"], 3600);
+        assert_eq!(v["last_snippet"], "ok");
+        assert!(v["last_call"].is_null());
 
         // A chat with nothing but system messages (a group just joined) takes their time.
         let g = "g:00";

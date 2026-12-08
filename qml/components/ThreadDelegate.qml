@@ -26,6 +26,8 @@ QQC2.ItemDelegate {
     required property bool hasLeft
     // Delivery state of our own last message (empty for others' messages).
     required property string lastStatus
+    // The call when the last entry is one (message.call), else null.
+    required property var lastCall
 
     property bool current: false
     // Search text to mark in the snippet (a message hit in the search).
@@ -130,6 +132,11 @@ QQC2.ItemDelegate {
                         if (root.draft.length > 0)
                             return "<font color=\"" + Kirigami.Theme.negativeTextColor + "\">" + i18nc("chat list, unsent text", "Draft:") + "</font> "
                                    + Style.linkify(root.draft).replace(/<[^>]*>/g, " ");
+                        if (root.lastCall) {
+                            const text = Style.callText(root.lastCall).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                            const missed = root.lastCall.direction === "incoming" && (root.lastCall.outcome === "missed" || root.lastCall.outcome === "busy");
+                            return missed ? "<font color=\"" + Kirigami.Theme.negativeTextColor + "\">" + text + "</font>" : text;
+                        }
                         const failed = root.lastStatus === "failed"
                             ? "<font color=\"" + Kirigami.Theme.negativeTextColor + "\">" + i18nc("chat list, the last message", "Not sent:") + "</font> " : "";
                         const body = failed + (root.highlight.length > 0 ? Style.highlight(root.lastSnippet.replace(/\n/g, " "), root.highlight, Kirigami.Theme.textColor)

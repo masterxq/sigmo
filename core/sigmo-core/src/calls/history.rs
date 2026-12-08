@@ -216,7 +216,7 @@ fn store(core: &Core, call_id: u64, thread: &str, row: Option<CallRow>, value: V
             }
             db.set_call(r.id, &value)?;
             drop(db);
-            core.emit_message(r.id, false);
+            core.emit_status(r.id);
         }
         None => {
             db.ensure_thread_of(thread)?;

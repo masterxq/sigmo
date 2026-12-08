@@ -651,9 +651,10 @@ thread = {
   "last_ts": 0, "last_snippet": "…", "last_author": "…", "last_author_aci": "<aci>|''", "unread": 0,
   "muted_until": 0, "archived": false, "draft": "", "typing": [], "blocked": false,
   "left": false, "member_count": 0, "expire_timer": 0, "requested": false,
-  "last_mentions": [{"start": 0, "length": 1, "aci": "<aci>"}], "last_kind": "|sticker|view_once|poll|story|story_reply|contact",
+  "last_mentions": [{"start": 0, "length": 1, "aci": "<aci>"}], "last_kind": "|sticker|view_once|poll|story|story_reply|contact|call",
   "last_status": "|pending|sent|delivered|read|failed",
-  "group_call": {"call_id": "…", "count": 0, "acis": ["<aci>"], "creator": "<aci>|''", "full": false, "joined": false} | null
+  "group_call": {"call_id": "…", "count": 0, "acis": ["<aci>"], "creator": "<aci>|''", "full": false, "joined": false} | null,
+  "last_call": {wie message.call} | null
 }
 message = {
   "id": 1, "thread": "c:…", "author": "<aci>", "author_name": "…", "outgoing": true,
@@ -681,13 +682,16 @@ message = {
 ```
 
 - `thread.last_ts`: Zeit der neuesten nicht gelöschten Nachricht, von der auch `last_snippet` stammt;
-  Systemnachrichten (Sicherheitsnummer, Gruppenänderung) zählen nur, wenn der Chat sonst nichts hat. 0 ohne Nachrichten.
+  Systemnachrichten (Sicherheitsnummer, Gruppenänderung) zählen nur, wenn der Chat sonst nichts hat; Anrufe zählen.
+  0 ohne Nachrichten.
 - `thread.last_snippet`: Text der neuesten nicht gelöschten Nachricht, die weder Systemnachricht noch Story ist
-  (höchstens 200 Zeichen; gibt es nur Storys, die neueste Story); ohne Text der Name einer Kontaktkarte, bei
+  (höchstens 200 Zeichen; gibt es nur Storys, die neueste Story). Ist sie ein Anruf, sind `last_snippet` und
+  `last_author` leer, `last_kind` ist `call` und `last_call` das Anrufobjekt (ändert sich sein Ausgang, kommt
+  `thread_updated`); sonst ist `last_call` null. Ohne Text der Name einer Kontaktkarte, bei
   Einmal-Ansicht der MIME-Typ, sonst der Dateiname des ersten Anhangs oder sein MIME-Typ. Erwähnungen stehen wie im
   Text als U+FFFC, `last_mentions` sind ihre Bereiche im Ausschnitt; `last_kind` sagt, was die Nachricht außer Text
   ist (leer für Text und Dateien). Die Oberfläche setzt Namen ein und beschreibt Sticker, Umfragen usw.
-- `thread.last_status`: Zustellstatus dieser Nachricht, wenn sie eine eigene ist (sonst leer); ändert er sich
+- `thread.last_status`: Zustellstatus dieser Nachricht, wenn sie eine eigene ist und kein Anruf (sonst leer); ändert er sich
   (gesendet, zugestellt, gelesen, fehlgeschlagen), kommt `thread_updated`.
 - `thread.last_author`: Anzeigename des Autors dieser Nachricht, leer bei eigenen Nachrichten; `last_author_aci` ist
   die ACI (bei eigenen Nachrichten die eigene).

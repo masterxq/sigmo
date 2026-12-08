@@ -34,6 +34,7 @@ public:
         BlockedRole,
         LeftRole,
         LastStatusRole,
+        LastCallRole,
     };
     Q_ENUM(Roles)
 

@@ -275,7 +275,9 @@ void CameraCapture::launch()
         description = u"pipewiresrc fd=%1 always-copy=true"_s.arg(m_fd);
         if (!device.target.isEmpty())
             description += u" target-object=%1"_s.arg(device.target);
-        description += u" ! decodebin ! "_s;
+        // Raw video only: PipeWire classes the stream by the formats it accepts, and with any format (decodebin) it is
+        // no video stream, so the session manager links no camera to it.
+        description += u" ! video/x-raw ! "_s;
     }
     description += QString::fromLatin1(Convert);
     GError *error = nullptr;

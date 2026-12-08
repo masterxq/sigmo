@@ -670,7 +670,8 @@ impl Core {
         }
     }
 
-    /// The status of our message `id` changed: the message, and the chat list entry when it shows that message.
+    /// The message `id` changed (the status of ours, a call's outcome): the message, and the chat list entry when it
+    /// shows that message.
     pub fn emit_status(&self, id: i64) {
         self.emit_message(id, false);
         let thread = self.db.borrow().thread_showing(id).ok().flatten();

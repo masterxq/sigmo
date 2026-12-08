@@ -46,6 +46,8 @@ public:
         LastFromSelfRole,
         // Delivery state of the last message when it is our own (pending, sent, delivered, read, failed), else empty.
         LastStatusRole,
+        // The call when the last entry is one (message.call), else null.
+        LastCallRole,
     };
     Q_ENUM(Roles)
 
