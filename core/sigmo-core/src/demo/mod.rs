@@ -303,6 +303,14 @@ impl Server {
         }
     }
 
+    /// The server answers while a receive connection is open.
+    pub fn keepalive(&self) -> Result<()> {
+        if self.removed.get() || self.inbox.borrow().as_ref().is_none_or(|tx| tx.is_closed()) {
+            bail!("no websocket");
+        }
+        Ok(())
+    }
+
     pub fn receive(self: &Rc<Self>, stop: LocalBoxFuture<'static, ()>) -> Result<LocalBoxStream<'static, Received>> {
         if self.removed.get() {
             bail!("websocket upgrade failed");

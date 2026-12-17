@@ -22,6 +22,7 @@ class TestSyncScheduler : public QObject
     std::unique_ptr<FakeCore> core;
     std::unique_ptr<FakeSleep> sleep;
     std::unique_ptr<FakeWakeup> wakeup;
+    std::unique_ptr<FakeRuns> runs;
     std::unique_ptr<SyncScheduler> sched;
 
     // Random share fixed at 0.5: backoff delays are exactly nominal.
@@ -39,6 +40,16 @@ class TestSyncScheduler : public QObject
                                                 Backoff(Backoff::Params{}, [] {
                                                     return 0.5;
                                                 }));
+    }
+
+    // A scheduler with a run service that grants the interval; persistent mode, settled online.
+    void settleManaged(qint64 grantedMs)
+    {
+        make();
+        runs = std::make_unique<FakeRuns>(&log);
+        runs->granted = grantedMs;
+        sched->setRunControl(runs.get());
+        settlePersistent();
     }
 
     // Started, registered, network online, given mode, window hidden; log cleared afterwards.
@@ -77,6 +88,15 @@ class TestSyncScheduler : public QObject
         if (sched->state() == State::Suspending) {
             core->connection(u"offline"_s);
         }
+        QCOMPARE(sched->state(), State::Asleep);
+        log.clear();
+    }
+
+    // Sleep with the connection kept (a run service with a short interval).
+    void goToSleepKept()
+    {
+        sched->prepareForSleep();
+        core->result(true);
         QCOMPARE(sched->state(), State::Asleep);
         log.clear();
     }
@@ -811,6 +831,195 @@ private Q_SLOTS:
         sched->setNetwork(Sync::Network::Offline);
         QCOMPARE(spy.size(), 1);
         QCOMPARE(spy.at(0).at(0).value<State>(), State::Offline);
+    }
+
+    // ---- runs handed out by a service (lull) ----
+
+    void managedAsksForKeepaliveIntervalAndPlansNoWakeups()
+    {
+        make();
+        runs = std::make_unique<FakeRuns>(&log);
+        sched->setRunControl(runs.get());
+        startBackground(Sync::Mode::Persistent);
+        QVERIFY(log.contains(u"request:85"_s));
+        QVERIFY(log.filter(u"wake+"_s).isEmpty());
+        QVERIFY(!wakeup->scheduled.isValid());
+        // In sparse mode the fetch interval is asked for.
+        sched->setMode(Sync::Mode::Sparse);
+        sched->setWakeIntervalMinutes(30);
+        QCOMPARE(runs->requested, 30 * Minute);
+    }
+
+    void shortRunsKeepTheConnectionThroughSleep()
+    {
+        settleManaged(60'000);
+        sched->prepareForSleep();
+        // No disconnect: the core only comes to rest, then the suspend goes on.
+        QCOMPARE(log, (QStringList{u"keepalive"_s}));
+        QCOMPARE(core->commands.last().value(u"ping"_s).toBool(), false);
+        QCOMPARE(sched->state(), State::Suspending);
+        core->result(true);
+        QCOMPARE(sched->state(), State::Asleep);
+        QCOMPARE(sleep->delayReleases, 1);
+        log.clear();
+
+        // A run: one keepalive to the server, done when it answered. Nothing is fetched or opened.
+        clock->sleepFor(60'000);
+        runs->fire();
+        QCOMPARE(log, (QStringList{u"keepalive"_s}));
+        QCOMPARE(core->commands.last().value(u"ping"_s).toBool(), true);
+        core->result(true);
+        QCOMPARE(log, (QStringList{u"keepalive"_s, u"done:1"_s}));
+        QCOMPARE(sched->state(), State::Connected);
+        QCOMPARE(sleep->activeBlockers, 0);
+        log.clear();
+
+        // The notice of the resume that follows the run does not start anything again.
+        sched->resumed();
+        QVERIFY(log.isEmpty());
+    }
+
+    void runForDataEndsWhenTheCoreIsDone()
+    {
+        settleManaged(60'000);
+        goToSleepKept();
+        runs->fire(SyncRun::Reason::Data, 15'000);
+        QCOMPARE(log, (QStringList{u"keepalive"_s}));
+        clock->advance(800);
+        QVERIFY(!log.contains(u"done:1"_s));
+        core->result(true);
+        QVERIFY(log.contains(u"done:1"_s));
+    }
+
+    void deadConnectionIsOpenedAnewInTheRun()
+    {
+        settleManaged(60'000);
+        goToSleepKept();
+        runs->extension = 10'000;
+        runs->fire();
+        core->result(false);
+        QCOMPARE(log, (QStringList{u"keepalive"_s, u"disconnect"_s, u"connect:persistent"_s}));
+        log.clear();
+        core->connection(u"offline"_s);
+        core->connection(u"connecting"_s);
+        // The time of the run runs out while connecting: more is asked for once.
+        clock->advance(2'700);
+        QCOMPARE(log, (QStringList{u"extend:1"_s}));
+        log.clear();
+        core->connection(u"online"_s);
+        core->emitEvent(u"queue_empty"_s);
+        // The core comes to rest before the run is answered.
+        QCOMPARE(log, (QStringList{u"keepalive"_s}));
+        QCOMPARE(core->commands.last().value(u"ping"_s).toBool(), false);
+        core->result(true);
+        QCOMPARE(log, (QStringList{u"keepalive"_s, u"done:1"_s}));
+        QCOMPARE(sched->state(), State::Connected);
+    }
+
+    void runIsAnsweredWhenItsTimeIsOver()
+    {
+        settleManaged(60'000);
+        goToSleepKept();
+        runs->fire();
+        core->result(false);
+        log.clear();
+        clock->advance(2'700);
+        // No more time granted: the run is answered, the connection attempt goes on in the next run.
+        QCOMPARE(log, (QStringList{u"extend:1"_s, u"done:1"_s}));
+    }
+
+    void longRunsDisconnectForSleepAndFetch()
+    {
+        settleManaged(15 * Minute);
+        sched->prepareForSleep();
+        QCOMPARE(log, (QStringList{u"disconnect"_s}));
+        core->connection(u"offline"_s);
+        QCOMPARE(sched->state(), State::Asleep);
+        log.clear();
+
+        clock->sleepFor(15 * Minute);
+        runs->fire(SyncRun::Reason::Window, 15'000);
+        QVERIFY(log.contains(u"connect:persistent"_s));
+        QCOMPARE(sched->state(), State::Fetching);
+        core->connection(u"connecting"_s);
+        core->connection(u"online"_s);
+        log.clear();
+        core->emitEvent(u"queue_empty"_s);
+        QVERIFY(log.contains(u"done:1"_s));
+        QVERIFY(log.filter(u"wake+"_s).isEmpty());
+    }
+
+    void fetchInARunEndsWithItsTime()
+    {
+        settleManaged(15 * Minute);
+        sched->prepareForSleep();
+        core->connection(u"offline"_s);
+        runs->fire(SyncRun::Reason::Window, 15'000);
+        core->connection(u"connecting"_s);
+        log.clear();
+        QSignalSpy finished(sched.get(), &SyncScheduler::fetchFinished);
+        clock->advance(14'700);
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(finished.at(0).at(0).toBool(), false);
+        QVERIFY(log.contains(u"extend:1"_s));
+        QVERIFY(log.contains(u"done:1"_s));
+    }
+
+    void networkChangeBeforeSleepMovesAKeptConnection()
+    {
+        settleManaged(60'000);
+        goToSleepKept();
+        runs->fire(SyncRun::Reason::NetworkChange, 4'000);
+        QCOMPARE(log, (QStringList{u"disconnect"_s, u"connect:persistent"_s}));
+        log.clear();
+        core->connection(u"offline"_s);
+        core->connection(u"connecting"_s);
+        core->connection(u"online"_s);
+        core->emitEvent(u"queue_empty"_s);
+        core->result(true);
+        QCOMPARE(log, (QStringList{u"keepalive"_s, u"done:1"_s}));
+        QCOMPARE(sched->state(), State::Asleep);
+    }
+
+    void networkChangeWithoutKeptConnectionIsAnsweredAtOnce()
+    {
+        settleManaged(15 * Minute);
+        sched->prepareForSleep();
+        core->connection(u"offline"_s);
+        log.clear();
+        runs->fire(SyncRun::Reason::NetworkChange, 4'000);
+        QCOMPARE(log, (QStringList{u"done:1"_s}));
+    }
+
+    void scheduledMessageGoesToTheRunService()
+    {
+        settleManaged(60'000);
+        sched->setDeadline(clock->now().addSecs(600));
+        QVERIFY(log.contains(u"time"_s));
+        QVERIFY(log.filter(u"wake+"_s).isEmpty());
+        sched->setDeadline({});
+        QVERIFY(log.contains(u"no-time"_s));
+    }
+
+    void withoutTheServiceOwnWakeupsAreBack()
+    {
+        settleManaged(60'000);
+        runs->set(false, 0);
+        QVERIFY(!log.filter(u"wake+"_s).isEmpty());
+        // And nothing is kept for the sleep.
+        log.clear();
+        sched->prepareForSleep();
+        QCOMPARE(log.filter(u"disconnect"_s).size(), 1);
+        log.clear();
+        core->connection(u"offline"_s);
+        // The service comes back: its runs replace the wakeup.
+        sched->resumed();
+        core->connection(u"connecting"_s);
+        core->connection(u"online"_s);
+        core->emitEvent(u"queue_empty"_s);
+        log.clear();
+        runs->set(true, 60'000);
+        QVERIFY(log.contains(u"clear-wake"_s));
     }
 };
 

@@ -169,6 +169,15 @@ impl Net {
         }
     }
 
+    /// Asks the server for a keepalive on the open websockets and waits for the answers; an error if the receive
+    /// connection is gone.
+    pub async fn keepalive(&self) -> Result<()> {
+        match self {
+            Net::Signal(m) => m.keepalive().await.map_err(|e| anyhow!("{e}")),
+            Net::Demo(d) => d.keepalive(),
+        }
+    }
+
     /// Lets go of the account's websockets, so they close (one still in use when its user is done); the next
     /// request or `receive` opens new ones.
     pub async fn close(&self) {

@@ -7,6 +7,7 @@
 #include <QLoggingCategory>
 
 #include <algorithm>
+#include <utility>
 
 #include "log/LogCategories.h"
 
@@ -35,7 +36,9 @@ SyncScheduler::SyncScheduler(CoreBackend *core,
     , m_tickTimer(m_clock->createTimer(this))
     , m_suspendTimer(m_clock->createTimer(this))
     , m_hideTimer(m_clock->createTimer(this))
+    , m_runTimer(m_clock->createTimer(this))
 {
+    connect(m_runTimer, &SyncTimer::timeout, this, &SyncScheduler::onRunTimeout);
     connect(m_fetchTimer, &SyncTimer::timeout, this, &SyncScheduler::onFetchTimeout);
     connect(m_retryTimer, &SyncTimer::timeout, this, [this] {
         qCDebug(lcSync) << "retrying connection";
@@ -69,6 +72,25 @@ SyncScheduler::SyncScheduler(CoreBackend *core,
 }
 
 SyncScheduler::~SyncScheduler() = default;
+
+void SyncScheduler::setRunControl(RunControl *runs)
+{
+    if (m_runs) {
+        m_runs->disconnect(this);
+    }
+    m_runs = runs;
+    if (!runs) {
+        return;
+    }
+    connect(runs, &RunControl::run, this, &SyncScheduler::onRun);
+    connect(runs, &RunControl::changed, this, [this] {
+        qCInfo(lcSync) << "background runs:" << (runManaged() ? "managed, interval" : "not managed") << m_runs->intervalMs();
+        if (m_started && !m_asleep && !m_suspending) {
+            planNext(true);
+            reconcile();
+        }
+    });
+}
 
 void SyncScheduler::setTiming(const Timing &timing)
 {
@@ -266,12 +288,22 @@ void SyncScheduler::prepareForSleep()
         Q_EMIT fetchFinished(false);
     }
     m_retryTimer->stop();
+    // A run that is still open ends with the sleep.
+    finishRun();
     if (m_started) {
         ensureWakeupPlanned();
     }
 
     const bool linked = m_commanded != Link::None || m_coreState != "offline"_L1;
-    if (linked) {
+    m_kept = linked && keepLink() && m_commanded == Link::Persistent && coreOnline();
+    if (m_kept) {
+        // The connection stays: runs keep it alive, data on it wakes the system. The core finishes what it is
+        // doing before we may be frozen.
+        qCInfo(lcSync) << "keeping the connection through sleep";
+        sendKeepalive(false);
+        m_suspendTimer->start(m_timing.suspendGraceMs);
+        updateState();
+    } else if (linked) {
         // The core flushes pending sends before it reports offline.
         sendDisconnect();
         m_commanded = Link::None;
@@ -294,12 +326,20 @@ void SyncScheduler::resumed()
     m_suspendTimer->stop();
     m_suspending = false;
     m_asleep = false;
+    const bool kept = m_kept;
+    m_kept = false;
     if (!m_started) {
         updateState();
         return;
     }
     m_backoff.reset();
     m_retryTimer->stop();
+    if (kept && m_commanded == Link::Persistent) {
+        // The connection was left open: see whether it still answers instead of fetching anew.
+        checkLink();
+        updateState();
+        return;
+    }
     if (!wasSleeping && m_commanded != Link::None) {
         // Sleep was not announced, so the old connection is most likely dead.
         sendDisconnect();
@@ -332,6 +372,10 @@ void SyncScheduler::handleCoreEvent(const QString &type, const QJsonObject &payl
 {
     if (type == "connection"_L1) {
         onConnection(payload);
+    } else if (type == "result"_L1) {
+        if (m_keepaliveId && payload.value("id"_L1).toInteger() == m_keepaliveId) {
+            onKeepaliveResult(payload.value("ok"_L1).toBool());
+        }
     } else if (type == "queue_empty"_L1) {
         qCDebug(lcSync) << "queue empty";
         setAwaitingQueue(false);
@@ -341,6 +385,10 @@ void SyncScheduler::handleCoreEvent(const QString &type, const QJsonObject &payl
             m_backoff.reset();
             markSynced();
             planNext();
+            if (m_run) {
+                // Opened anew in a run: let the core finish before the run is answered.
+                sendKeepalive(false);
+            }
         }
     } else if (type == "account_state"_L1) {
         setAccountReady(payload.value("state"_L1).toString() == "registered"_L1);
@@ -460,8 +508,11 @@ bool SyncScheduler::coreOnline() const
 
 SyncScheduler::Link SyncScheduler::desiredLink() const
 {
-    if (!m_started || !m_accountReady || m_asleep || m_suspending || !networkUsable()) {
+    if (!m_started || !m_accountReady || !networkUsable()) {
         return Link::None;
+    }
+    if (m_asleep || m_suspending) {
+        return m_kept ? Link::Persistent : Link::None;
     }
     if (wantPersistent()) {
         return Link::Persistent;
@@ -698,6 +749,7 @@ void SyncScheduler::endFetch(bool complete)
     reconcile();
     qCInfo(lcSync) << "fetch finished, complete:" << complete;
     Q_EMIT fetchFinished(complete);
+    finishRun();
 }
 
 void SyncScheduler::markSynced()
@@ -709,6 +761,30 @@ void SyncScheduler::markSynced()
 void SyncScheduler::planNext(bool keepBase)
 {
     if (!m_started) {
+        return;
+    }
+    updateRunRequest();
+    if (runManaged()) {
+        // The service runs us; wakeups of our own would only add to its.
+        if (m_ownWakeup) {
+            m_ownWakeup = false;
+            if (m_wakeup) {
+                m_wakeup->clearWakeup();
+            }
+            m_tickTimer->stop();
+        }
+        m_plannedAt = {};
+        const QDateTime deadline = m_accountReady ? m_deadline : QDateTime();
+        m_runs->setTime(deadline);
+        const qint64 interval = m_accountReady ? m_runs->intervalMs() : 0;
+        QDateTime next = interval > 0 ? m_clock->now().addMSecs(interval) : QDateTime();
+        if (deadline.isValid() && (!next.isValid() || deadline < next)) {
+            next = deadline;
+        }
+        if (next != m_nextSync) {
+            m_nextSync = next;
+            Q_EMIT nextSyncChanged(m_nextSync);
+        }
         return;
     }
     // Without a registered account (not set up, or the core did not start) there is nothing to fetch; neither
@@ -727,6 +803,7 @@ void SyncScheduler::planNext(bool keepBase)
             m_wakeup->clearWakeup();
         }
         m_tickTimer->stop();
+        m_ownWakeup = false;
         Q_EMIT nextSyncChanged(m_nextSync);
         return;
     }
@@ -749,6 +826,7 @@ void SyncScheduler::planNext(bool keepBase)
     }
     // Own timer: the only source without scheduled wakeups, a safety net otherwise.
     m_tickTimer->start(ms + (rtc ? m_timing.fallbackSlackMs : 0));
+    m_ownWakeup = true;
     qCDebug(lcSync) << "next sync" << m_nextSync << (rtc ? "(scheduled wakeup)" : "(own timer only)");
     Q_EMIT nextSyncChanged(m_nextSync);
 }
@@ -772,4 +850,158 @@ void SyncScheduler::finishSuspend()
     if (m_sleep) {
         m_sleep->releaseSleepDelay();
     }
+}
+
+// ---- background runs ----
+
+bool SyncScheduler::runManaged() const
+{
+    return m_runs && m_runs->managed();
+}
+
+bool SyncScheduler::keepLink() const
+{
+    if (!runManaged() || !wantPersistent()) {
+        return false;
+    }
+    const qint64 interval = m_runs->intervalMs();
+    return interval > 0 && interval <= m_timing.keepLimitMs;
+}
+
+void SyncScheduler::updateRunRequest()
+{
+    if (!m_runs) {
+        return;
+    }
+    qint64 want = 0;
+    if (m_accountReady) {
+        const bool lowPower = m_power == Sync::Power::Low || m_power == Sync::Power::Critical;
+        const bool persistent = m_mode == Sync::Mode::Persistent && !(m_lowBatteryStretch && lowPower);
+        // Often enough to keep the connection open if the service grants it, else the fetch interval.
+        want = persistent ? m_timing.keepaliveMs : effectiveIntervalMs();
+    }
+    m_runs->request(want, want > 0);
+}
+
+void SyncScheduler::onRun(const SyncRun &run)
+{
+    if (m_run) {
+        m_runs->done(m_run);
+    }
+    m_run = run.id;
+    m_runExtended = false;
+    if (!m_started || !m_accountReady) {
+        finishRun();
+        return;
+    }
+    if (run.budgetMs > 0) {
+        m_runTimer->start(std::max<qint64>(run.budgetMs - m_timing.runMarginMs, 100));
+    }
+    if (run.reason == SyncRun::Reason::NetworkChange) {
+        // Comes after the announcement of the sleep. A connection we closed for it needs nothing; a kept one runs
+        // over the network that goes away.
+        if (m_kept && m_commanded == Link::Persistent && !m_suspending) {
+            qCInfo(lcSync) << "network changes for the sleep, connecting anew";
+            sendDisconnect();
+            sendConnect(Link::Persistent);
+        } else {
+            finishRun();
+        }
+        return;
+    }
+    if (m_suspending) {
+        finishRun();
+        return;
+    }
+    if (m_asleep) {
+        // The run can arrive before the notice of the resume.
+        resumed();
+    } else if (m_commanded == Link::Persistent) {
+        checkLink();
+    } else {
+        startFetch();
+    }
+    if (!m_keepaliveId && !m_fetching && !m_awaitingQueue) {
+        finishRun();
+    }
+}
+
+void SyncScheduler::onRunTimeout()
+{
+    if (!m_run) {
+        return;
+    }
+    if (!m_runExtended) {
+        m_runExtended = true;
+        const qint64 granted = m_runs ? m_runs->extend(m_run, m_timing.runExtendMs) : 0;
+        if (granted > 0) {
+            qCDebug(lcSync) << "run extended by" << granted << "ms";
+            m_runTimer->start(granted);
+            return;
+        }
+    }
+    qCInfo(lcSync) << "time of the run is over";
+    if (m_fetching) {
+        endFetch(false);
+    } else {
+        finishRun();
+    }
+}
+
+void SyncScheduler::finishRun()
+{
+    if (!m_run) {
+        return;
+    }
+    m_runTimer->stop();
+    const quint64 run = std::exchange(m_run, 0);
+    if (m_runs) {
+        m_runs->done(run);
+    }
+}
+
+void SyncScheduler::checkLink()
+{
+    if (!m_keepaliveId && coreOnline()) {
+        sendKeepalive(true);
+    }
+}
+
+// The core asks the server for a keepalive (ping) and answers when everything that came before the server's answer
+// is processed and pending sends are out.
+void SyncScheduler::sendKeepalive(bool ping)
+{
+    if (!m_core || m_keepaliveId) {
+        return;
+    }
+    m_keepaliveId = m_core->command(QJsonObject{{u"cmd"_s, u"keepalive"_s}, {u"ping"_s, ping}});
+}
+
+void SyncScheduler::onKeepaliveResult(bool ok)
+{
+    m_keepaliveId = 0;
+    if (m_suspending) {
+        if (ok) {
+            finishSuspend();
+        } else {
+            // Not in a state to be kept: close it as without a run service; its "offline" ends the suspend.
+            m_kept = false;
+            sendDisconnect();
+            m_commanded = Link::None;
+        }
+        return;
+    }
+    if (ok) {
+        m_backoff.reset();
+        markSynced();
+        finishRun();
+        return;
+    }
+    if (m_commanded == Link::Persistent && desiredLink() == Link::Persistent) {
+        qCInfo(lcSync) << "connection does not answer, connecting anew";
+        sendDisconnect();
+        sendConnect(Link::Persistent);
+        return;
+    }
+    finishRun();
 }

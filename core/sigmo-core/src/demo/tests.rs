@@ -144,6 +144,23 @@ fn sample_account_is_complete_at_start() {
 }
 
 #[test]
+fn keepalive_answers_on_a_live_connection_only() {
+    let d = Demo::start(json!({}));
+    // Without a connection there is nothing to keep alive: the caller has to connect.
+    let r = d.cmd(json!({"cmd": "keepalive"}));
+    assert_eq!(r["ok"], false);
+    assert_eq!(r["error"], "not_connected");
+    d.connect();
+    let r = d.cmd(json!({"cmd": "keepalive"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["data"]["rtt_ms"].is_number());
+    // Without a ping the core only comes to rest.
+    assert_eq!(d.cmd(json!({"cmd": "keepalive", "ping": false}))["ok"], true);
+    assert_eq!(d.cmd(json!({"cmd": "disconnect"}))["ok"], true);
+    assert_eq!(d.cmd(json!({"cmd": "keepalive"}))["error"], "not_connected");
+}
+
+#[test]
 fn a_foreign_directory_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("sigmo.db"), b"real data").unwrap();

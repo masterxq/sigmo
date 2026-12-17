@@ -28,6 +28,17 @@ class SyncTimer;
 //   connection failure                 backoff 5 s .. 15 min with random share; immediate retry on network change
 //   no platform signals                own monotonic timer at the interval; resume detection from outside
 //
+// With a service that hands out background runs (RunControl, lull) the rows around sleep change:
+//
+//   runs at most ~80 s apart           the persistent connection stays open through sleep; every run asks the
+//                                      server for a keepalive (the server drops a connection idle for ~85 s) and
+//                                      ends when the answer and everything before it is processed; a connection
+//                                      that does not answer is opened anew. Incoming data wakes the system and
+//                                      gives a run.
+//   runs further apart                 disconnect before sleep as above; every run fetches until queue_empty
+//   run "network change"               a kept connection is opened anew over the network that is left
+//   scheduled wakeups, own timer       not used; the service runs us, also for a scheduled message
+//
 // Every input is optional: without SleepControl no inhibitors are taken, without WakeupControl only the own timer
 // runs, without network information connecting is simply attempted (failures back off).
 class SyncScheduler : public QObject
@@ -59,6 +70,10 @@ public:
         qint64 resumeDedupMs = 5'000; // resume notifications closer than this are one resume
         qint64 fallbackSlackMs = 60'000; // own timer fires this much after a scheduled wakeup that did not arrive
         qint64 maxIntervalMs = 4 * 3600'000; // cap for the stretched wakeup interval
+        qint64 keepaliveMs = 85'000; // interval asked of a run service to keep the connection open through sleep
+        qint64 keepLimitMs = 80'000; // granted intervals up to this keep it open
+        qint64 runMarginMs = 300; // a run is answered this long before its time is over
+        qint64 runExtendMs = 10'000; // more time asked for once when a run needs to connect anew
         int nightFactor = 4;
         int lowBatteryFactor = 2;
         int criticalBatteryFactor = 4;
@@ -73,6 +88,9 @@ public:
                   Backoff backoff = Backoff(),
                   QObject *parent = nullptr);
     ~SyncScheduler() override;
+
+    // Background runs from a service (may be null, not owned). Set before start().
+    void setRunControl(RunControl *runs);
 
     void setTiming(const Timing &timing);
     const Timing &timing() const;
@@ -161,6 +179,16 @@ private:
     void onConnection(const QJsonObject &payload);
     void setAwaitingQueue(bool awaiting);
 
+    bool runManaged() const;
+    bool keepLink() const;
+    void updateRunRequest();
+    void onRun(const SyncRun &run);
+    void onRunTimeout();
+    void finishRun();
+    void checkLink();
+    void sendKeepalive(bool ping);
+    void onKeepaliveResult(bool ok);
+
     QPointer<CoreBackend> m_core;
     SleepControl *m_sleep;
     QPointer<WakeupControl> m_wakeup;
@@ -173,6 +201,18 @@ private:
     SyncTimer *m_tickTimer;
     SyncTimer *m_suspendTimer;
     SyncTimer *m_hideTimer;
+    SyncTimer *m_runTimer;
+
+    QPointer<RunControl> m_runs;
+    // Run in progress (0 = none) and whether more time was asked for it already.
+    quint64 m_run = 0;
+    bool m_runExtended = false;
+    // The persistent connection was left open for the sleep.
+    bool m_kept = false;
+    // Command id of the keepalive in flight, 0 = none.
+    qint64 m_keepaliveId = 0;
+    // A wakeup of our own (scheduled wakeup, own timer) is planned.
+    bool m_ownWakeup = false;
 
     bool m_started = false;
     bool m_visible = false;

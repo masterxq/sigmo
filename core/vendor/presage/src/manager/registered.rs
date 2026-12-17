@@ -333,6 +333,40 @@ impl<S: Store> Manager<S, Registered> {
         self.state.unidentified_websocket.lock().await.take();
     }
 
+    /// Sigmo: asks the server for a keepalive on the websockets that are open and waits for the answers. The
+    /// websockets send keepalives from a timer of their own, but that timer stands still while the process is
+    /// frozen or the system sleeps; an application that runs only for moments keeps its connections alive with
+    /// this. Never opens a websocket; fails if there is no identified one or a request fails.
+    pub async fn keepalive(&self) -> Result<(), Error<S::Error>> {
+        use libsignal_service::proto::WebSocketRequestMessage;
+        fn request() -> WebSocketRequestMessage {
+            WebSocketRequestMessage {
+                verb: Some("GET".into()),
+                path: Some("/v1/keepalive".into()),
+                ..Default::default()
+            }
+        }
+        let identified = self.state.identified_websocket.lock().await.as_ref().filter(|ws| !ws.is_closed()).cloned();
+        let unidentified = self.state.unidentified_websocket.lock().await.as_ref().filter(|ws| !ws.is_closed()).cloned();
+        let Some(mut identified) = identified else {
+            return Err(libsignal_service::prelude::ServiceError::WsClosing { reason: "no websocket" }.into());
+        };
+        let other = async {
+            match unidentified {
+                Some(mut ws) => ws.request(request()).await.map(|_| ()),
+                None => Ok(()),
+            }
+        };
+        let (first, second) = future::join(identified.request(request()), other).await;
+        first?;
+        // A dead unidentified websocket is replaced by the next request that needs one.
+        if let Err(e) = second {
+            debug!(error = %e, "keepalive on the unidentified websocket failed");
+            self.state.unidentified_websocket.lock().await.take();
+        }
+        Ok(())
+    }
+
     /// Returns the current unidentified websocket, or creates a new one
     ///
     /// A new one is created if the current websocket is closed, or if there is none yet.

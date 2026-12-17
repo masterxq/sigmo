@@ -15,6 +15,7 @@ Build-Depends:
  kirigami-addons-dev (>= 1.4),
  libabsl-dev,
  libclang-dev,
+ lull-dev (>= 0.2),
  libgstreamer-plugins-base1.0-dev,
  libgstreamer1.0-dev,
  libjsoncpp-dev,

@@ -432,6 +432,7 @@ async fn dispatch(core: &Rc<Core>, id: u64, name: &str, cmd: &Value) -> Result<V
         "unlink_device" => account::unlink_device(core, cmd).await,
         "connect" => receive::connect(core, cmd).await,
         "disconnect" => receive::disconnect(core).await,
+        "keepalive" => receive::keepalive(core, cmd).await,
         "send" => send::send(core, cmd).await,
         "react" => send::react(core, cmd).await,
         "edit" => send::edit(core, cmd).await,
@@ -557,6 +558,9 @@ pub struct Core {
     pub receive_generation: Cell<u64>,
     /// True once the receive loop reported the first `queue_empty` of a connection.
     pub online: Cell<bool>,
+    /// The receive loop is processing an item; else the time (ms since the epoch) since which it waits for one.
+    pub receive_busy: Cell<bool>,
+    pub receive_idle_since: Cell<i64>,
     pub outbox_wake: Notify,
     /// Wakes the disappearing-messages worker (a message with a timer was read or sent).
     pub expiry_wake: Notify,
@@ -603,6 +607,8 @@ impl Core {
             receive_drain: Cell::new(false),
             receive_generation: Cell::new(0),
             online: Cell::new(false),
+            receive_busy: Cell::new(false),
+            receive_idle_since: Cell::new(0),
             outbox_wake: Notify::new(),
             expiry_wake: Notify::new(),
             scheduled_wake: Notify::new(),

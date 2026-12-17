@@ -15,6 +15,9 @@
 #include "platform/Notifier.h"
 #include "platform/PowerState.h"
 #include "platform/Settings.h"
+#ifdef TUXLING
+#include "platform/LullRuns.h"
+#endif
 #include "platform/SleepMonitor.h"
 #include "platform/TrayIndicator.h"
 #include "platform/WakeupScheduler.h"
@@ -60,6 +63,9 @@ Services::Services(CoreBackend *core, Application *app, Settings *settings, QObj
     , m_callInhibitor(new CallInhibitor(m_sleep, this))
 {
     // Scheduler inputs.
+#ifdef TUXLING
+    m_scheduler->setRunControl(new LullRuns(this));
+#endif
     connect(m_network, &NetworkMonitor::networkChanged, m_scheduler, &SyncScheduler::setNetwork);
     connect(m_network, &NetworkMonitor::changed, m_scheduler, &SyncScheduler::networkChanged);
     connect(m_network, &NetworkMonitor::mediumChanged, m_scheduler, &SyncScheduler::mediumChanged);

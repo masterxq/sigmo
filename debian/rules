@@ -35,6 +35,7 @@ override_dh_auto_configure:
 	dh_auto_configure -- \
 		-DCMAKE_BUILD_TYPE=Release \
 		-DBUILD_TESTING=OFF \
+		-DTUXLING=ON \
 		$(WEBRTC_JOBS)
 
 execute_after_dh_auto_install:

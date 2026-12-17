@@ -57,6 +57,14 @@ if(SIGMO_CALLS)
     list(APPEND CMAKE_INSTALL_RPATH "${KDE_INSTALL_FULL_LIBDIR}/sigmo")
 endif()
 
+# Extensions for the tuxling system: background runs from lull instead of wakeups of our own. Off: none of that is
+# in the code and the program has no dependency on packages of tuxling.
+option(TUXLING "Extensions for the tuxling system (lull)" OFF)
+add_feature_info(Tuxling TUXLING "Background runs from lull")
+if(TUXLING)
+    find_package(LullClient REQUIRED)
+endif()
+
 find_package(Corrosion REQUIRED)
 add_subdirectory(core)
 

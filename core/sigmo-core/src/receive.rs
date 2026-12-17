@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use base64::Engine;
 use futures::channel::oneshot;
 use futures::future::{self, Either, LocalBoxFuture, Shared};
@@ -125,6 +125,50 @@ pub async fn disconnect(core: &Rc<Core>) -> Result<Value> {
     Ok(json!({}))
 }
 
+/// Longest wait for the server's answer to a keepalive.
+const KEEPALIVE_LIMIT: Duration = Duration::from_secs(5);
+/// After the answer, the receive loop counts as done with what came before once it waited for the next item this
+/// long, and it gets at most `SETTLE_LIMIT` for that.
+const SETTLE_QUIET_MS: i64 = 150;
+const SETTLE_LIMIT: Duration = Duration::from_secs(10);
+
+/// Proves that the connection is alive and brings the core to rest: asks the server for a keepalive (`ping`,
+/// default true) and waits for the answer, then until everything that arrived before the answer is processed and
+/// what is queued for sending is out. For an application that runs only for moments (a background run, before the
+/// system sleeps): when this returns, it can be frozen without leaving work behind. An error means the connection
+/// is gone and has to be opened again.
+pub async fn keepalive(core: &Rc<Core>, cmd: &Value) -> Result<Value> {
+    core.require_registered()?;
+    if !core.online.get() || !core.receiving.borrow().as_ref().is_some_and(|t| t.alive.get()) {
+        bail!("not_connected");
+    }
+    let generation = core.receive_generation.get();
+    let started = now_ms();
+    if cmd["ping"].as_bool().unwrap_or(true) {
+        let limit = cmd["timeout_ms"].as_u64().map(Duration::from_millis).unwrap_or(KEEPALIVE_LIMIT);
+        let net = core.net()?;
+        match tokio::time::timeout(limit, net.keepalive()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => bail!("not_connected: {e}"),
+            Err(_) => bail!("timeout"),
+        }
+    }
+    let rtt = now_ms() - started;
+    // The answer came after everything the server sent before it; the receive loop takes these items one by one.
+    let _ = tokio::time::timeout(SETTLE_LIMIT, async {
+        while core.receive_busy.get() || now_ms() - core.receive_idle_since.get() < SETTLE_QUIET_MS {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    crate::send::finish_pending(core, Duration::from_secs(2)).await;
+    if core.receive_generation.get() != generation {
+        bail!("not_connected");
+    }
+    debug!(rtt_ms = rtt, ms = now_ms() - started, "keepalive");
+    Ok(json!({"rtt_ms": rtt}))
+}
+
 /// Ends receiving for good (logout, shutdown): closes the connection after the commands before, without events.
 pub async fn end_receiving(core: &Core) {
     let _turn = core.receive_turn.lock().await;
@@ -160,6 +204,20 @@ async fn end(core: &Core) {
     if let Ok(net) = core.net() {
         net.close().await;
     }
+}
+
+/// Marks the receive loop as waiting for the next item again when the item it holds is done.
+struct IdleGuard<'a>(&'a Core);
+
+impl Drop for IdleGuard<'_> {
+    fn drop(&mut self) {
+        self.0.receive_busy.set(false);
+        self.0.receive_idle_since.set(now_ms());
+    }
+}
+
+fn busy_guard(core: &Core) -> IdleGuard<'_> {
+    IdleGuard(core)
 }
 
 fn current(core: &Core, generation: u64) -> bool {
@@ -213,11 +271,14 @@ async fn receive_items(
     core.emit.emit("connection", json!({"state": state}));
     let started = now_ms();
     let (mut count, mut reported, mut queue_done) = (0usize, 0i64, false);
+    core.receive_idle_since.set(now_ms());
     while let Some(item) = stream.next().await {
         // Stopped: an item not yet processed stays unacknowledged.
         if !current(core, generation) {
             break;
         }
+        core.receive_busy.set(true);
+        let _idle = busy_guard(core);
         if !queue_done && !matches!(item, Received::QueueEmpty) {
             count += 1;
             let now = now_ms();

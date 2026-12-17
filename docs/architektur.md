@@ -339,6 +339,18 @@ Signale greift ein eigener, seltener Takt.
 | Fehler beim Verbinden | Backoff mit Zufallsanteil 5 s bis 15 min; bei Netzänderung sofort neu |
 | keine Plattformsignale | Netz: Prüfung alle 10 min (steigend bis 30 min); Schlaf: Sprung der Uhr erkennen (Monotonic gegen Boottime) |
 
+Mit lull (Bauschalter `TUXLING`, Dienst `io.github.masterxq.Lull1` des tuxling-Systems) plant Sigmo kein Wecken
+selbst. lull friert Sigmo im Schlaf ein und gibt ihm Läufe; Sigmo fragt nach 85 s (der Server schließt eine stille
+Verbindung nach etwa 85 s) und richtet sich nach dem, was lull gewährt:
+
+| Gewährt | Verhalten |
+|---|---|
+| Läufe höchstens 80 s auseinander (üblich 60 s) | Die dauerhafte Verbindung bleibt über den Schlaf offen. Vor dem Schlaf bringt der Befehl `keepalive` (ohne Ping) den Kern zur Ruhe. In jedem Lauf fragt `keepalive` den Server und beantwortet den Lauf, sobald die Antwort und alles davor verarbeitet ist; antwortet die Verbindung nicht, wird sie im selben Lauf neu aufgebaut (dafür einmal mehr Zeit angefragt). Eingehende Daten wecken das Telefon und geben einen Lauf (Grund `packet`), eine Nachricht kommt so sofort an. Das eigene 30-s-Keepalive der Websockets zählt nicht: sein Zeitgeber steht, solange Sigmo eingefroren ist oder das System schläft. |
+| Läufe weiter auseinander (ohne Recht auf kurze Abstände: 15 min) | wie ohne lull: vor dem Schlaf trennen, in jedem Lauf abrufen bis `QueueEmpty`; der Lauf endet mit dem Abruf oder mit seiner Zeit |
+| Lauf "Netzwechsel" (WLAN fällt für den Schlaf weg) | eine offen gehaltene Verbindung wird über das verbleibende Netz neu aufgebaut |
+| geplante Nachricht | Lauf zur Zeit der Nachricht (lull `ScheduleExact`, sonst der nächste Lauf) |
+| lull nicht da | alles wie in der Tabelle oben (eigenes Wecken über PowerDevil) |
+
 Quellen der Signale:
 - Netz: `QNetworkInformation` (Backend NetworkManager), Reachability und Transportmedium (WLAN/Mobilfunk, getaktet).
 - Schlaf: logind `PrepareForSleep`, Inhibitoren über `org.freedesktop.login1.Manager.Inhibit`. Signale, die sich

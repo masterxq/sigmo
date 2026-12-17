@@ -138,6 +138,15 @@ public:
         emitEvent(QStringLiteral("connection"), p);
     }
 
+    // Answers the newest command.
+    void result(bool ok)
+    {
+        emitEvent(QStringLiteral("result"),
+                  QJsonObject{{QLatin1String("id"), qint64(commands.size())},
+                              {QLatin1String("ok"), ok},
+                              {QLatin1String("cmd"), commands.last().value(QLatin1String("cmd"))}});
+    }
+
     QList<QJsonObject> commands;
     QList<QJsonObject> queries;
     QJsonValue queryReply;
@@ -254,5 +263,67 @@ public:
 
 private:
     SyncClock *m_clock;
+    QStringList *m_log;
+};
+
+// Logs "request:<seconds>", "done:<run>", "extend:<run>", "time" (a time was set) and "no-time".
+class FakeRuns : public RunControl
+{
+    Q_OBJECT
+public:
+    explicit FakeRuns(QStringList *log)
+        : m_log(log)
+    {
+    }
+    bool managed() const override
+    {
+        return isManaged;
+    }
+    qint64 intervalMs() const override
+    {
+        return isManaged ? granted : 0;
+    }
+    void request(qint64 intervalMs, bool) override
+    {
+        if (intervalMs != requested) {
+            requested = intervalMs;
+            m_log->append(QStringLiteral("request:%1").arg(intervalMs / 1000));
+        }
+    }
+    void done(quint64 run) override
+    {
+        m_log->append(QStringLiteral("done:%1").arg(run));
+    }
+    qint64 extend(quint64 run, qint64) override
+    {
+        m_log->append(QStringLiteral("extend:%1").arg(run));
+        return extension;
+    }
+    void setTime(const QDateTime &at) override
+    {
+        if (at != time) {
+            time = at;
+            m_log->append(at.isValid() ? QStringLiteral("time") : QStringLiteral("no-time"));
+        }
+    }
+    void set(bool managed, qint64 intervalMs)
+    {
+        isManaged = managed;
+        granted = intervalMs;
+        Q_EMIT changed();
+    }
+    void fire(SyncRun::Reason reason = SyncRun::Reason::Window, qint64 budgetMs = 3000)
+    {
+        Q_EMIT run(SyncRun{++lastRun, reason, budgetMs});
+    }
+
+    bool isManaged = true;
+    qint64 granted = 60'000;
+    qint64 requested = -1;
+    qint64 extension = 0;
+    quint64 lastRun = 0;
+    QDateTime time;
+
+private:
     QStringList *m_log;
 };
