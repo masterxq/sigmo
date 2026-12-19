@@ -24,6 +24,14 @@ export CARGO_BUILD_JOBS = $(JOBS)
 WEBRTC_JOBS = -DSIGMO_WEBRTC_JOBS=$(JOBS)
 endif
 
+# The chats on a car display (LINAUTO): liblinauto-car-dev comes from the tuxling registry, which has arm64 only.
+DEB_HOST_ARCH ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
+ifeq ($(DEB_HOST_ARCH),arm64)
+LINAUTO = ON
+else
+LINAUTO = OFF
+endif
+
 %:
 	dh $@ --buildsystem=cmake+ninja
 
@@ -36,6 +44,7 @@ override_dh_auto_configure:
 		-DCMAKE_BUILD_TYPE=Release \
 		-DBUILD_TESTING=OFF \
 		-DTUXLING=ON \
+		-DLINAUTO=$(LINAUTO) \
 		$(WEBRTC_JOBS)
 
 execute_after_dh_auto_install:
