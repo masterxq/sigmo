@@ -9,6 +9,9 @@
 #include "models/SigmoApi.h"
 #include "platform/AddressBook.h"
 #include "platform/CallInhibitor.h"
+#ifdef LINAUTO
+#include "platform/CarDisplay.h"
+#endif
 #include "platform/ClockJumpDetector.h"
 #include "platform/ContactDirectory.h"
 #include "platform/NetworkMonitor.h"
@@ -96,6 +99,12 @@ Services::Services(CoreBackend *core, Application *app, Settings *settings, QObj
 
     // Notifications and tray open the window.
     m_notifier->setContacts(m_contacts);
+#ifdef LINAUTO
+    // The chats for a car display; the car user interface calls only while a car is connected.
+    if (!(new CarDisplay(core, m_contacts, this))->start()) {
+        qCWarning(lcApp) << "car display: the bus name is taken";
+    }
+#endif
     connect(m_notifier, &Notifier::openThread, this, [this](const QString &thread, const QString &token) {
         useToken(token);
         m_app->openThread(thread);

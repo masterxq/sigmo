@@ -435,3 +435,23 @@ Vorschläge unten sind nur Ausgangspunkte.
 
 AGPL-3.0-or-later, weil libsignal, libsignal-service-rs und presage unter AGPL-3.0 stehen. "Signal" ist eine Marke
 von Signal Messenger LLC; Sigmo verwendet den Namen nur beschreibend ("für Signal").
+
+## Auto (linauto)
+
+Mit dem Bauschalter `LINAUTO` (Vorgabe an, braucht `liblinauto-car-dev`, LGPL-2.1-or-later, statisch gelinkt)
+zeigt Sigmo seine Chats auf dem Autodisplay: `src/platform/CarDisplay` beantwortet `org.linauto.CarApp1` unter dem
+Busnamen `org.sigmo.Sigmo.Car`, die Auto-Oberfläche von linauto zeichnet die Seiten und wendet die
+Sichtbarkeitseinstellungen des Telefons an (Sigmo erfährt sie nicht). Aus: nichts davon ist im Code, der
+Desktop-Eintrag nennt das Auto nicht.
+
+- Seiten: `/` Chatliste (nicht archivierte, nicht blockierte Chats mit Ausschnitt, Zeit, Zahl ungelesener
+  Nachrichten, Bild), `/chat/<thread>` die neuesten 30 Nachrichten mit "Antworten" (Befehl `send`, danach
+  `mark_read`) und "Als gelesen markieren". Systemnachrichten und Storys fehlen, Anhänge und Umfragen stehen als
+  Hinweis an der Nachricht.
+- Kernereignisse (`message_*`, `thread_*`, `contacts_changed`) melden dem Auto geänderte Seiten, nur solange eine
+  Auto-Oberfläche verbunden ist.
+- Der Desktop-Eintrag bekommt die Schlüssel `X-Linauto-*` beim Bau (`data/CMakeLists.txt`), Kategorie `messaging`:
+  bei "Nicht stören" bietet das Auto Sigmo nicht an. `org.sigmo.Sigmo.Car.service` startet Sigmo ohne Fenster,
+  falls es nicht läuft.
+- Die Benachrichtigung eines Chats nennt ihn (`x-kde-conversation-id`), so führt sie im Auto in den Chat; bei
+  verborgener Vorschau nicht.

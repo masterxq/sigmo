@@ -278,6 +278,10 @@ void Notifier::present(const QString &key, Note &note, bool alert)
     if (fresh) {
         n = createResident(u"message"_s, this);
         n->setHint(u"category"_s, u"im.received"_s);
+        if (key != HiddenKey) {
+            // For displays that lead from the notification into the chat (a car).
+            n->setHint(u"x-kde-conversation-id"_s, key);
+        }
         note.notification = n;
 
         KNotificationAction *open = n->addDefaultAction(i18nc("@action open the chat", "Open"));

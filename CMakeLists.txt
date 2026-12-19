@@ -65,6 +65,14 @@ if(TUXLING)
     find_package(LullClient REQUIRED)
 endif()
 
+# The chats on a car display: Sigmo answers org.linauto.CarApp1, the car user interface of linauto draws the screens.
+# Off: none of that is in the code and the desktop entry does not announce it.
+option(LINAUTO "Chats on a car display through linauto (needs liblinauto-car)" ON)
+add_feature_info(Linauto LINAUTO "Chats on a car display through linauto")
+if(LINAUTO)
+    find_package(LinautoCar 1 REQUIRED)
+endif()
+
 find_package(Corrosion REQUIRED)
 add_subdirectory(core)
 

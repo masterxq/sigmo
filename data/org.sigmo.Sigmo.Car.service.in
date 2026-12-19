@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The car user interface of linauto calls this name for the chats: starts Sigmo without a window if it does not run.
+[D-BUS Service]
+Name=org.sigmo.Sigmo.Car
+Exec=@KDE_INSTALL_FULL_BINDIR@/sigmo --background
