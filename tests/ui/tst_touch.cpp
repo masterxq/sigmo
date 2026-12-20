@@ -10,6 +10,7 @@
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
 
+#include <QImage>
 #include <QJSValue>
 #include <QJsonArray>
 #include <QPointer>
@@ -1031,6 +1032,57 @@ private Q_SLOTS:
         QMetaObject::invokeMethod(dialog, "close");
         QTest::qWait(300);
         field->setProperty("text", QString());
+    }
+
+    // Files chosen to send: pictures as small previews (a tap shows one large), other files by name; the X takes a file
+    // out again.
+    void chosenPicturesArePreviewed()
+    {
+        openChat("Mia");
+        auto *chat = chatPage();
+        QObject *composer = composerOf(chat);
+        QVERIFY(composer);
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+        QImage image(800, 600, QImage::Format_RGB32);
+        image.fill(Qt::darkCyan);
+        const QString picture = dir + QStringLiteral("/tst-touch-photo.png");
+        QVERIFY(image.save(picture));
+        const QString doc = dir + QStringLiteral("/tst-touch-notes.txt");
+        QFile f(doc);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("notes");
+        f.close();
+        const QVariant chosen = QStringList{picture, doc};
+        QMetaObject::invokeMethod(composer, "previewAttachments", Q_ARG(QVariant, chosen));
+        QList<QQuickItem *> tiles;
+        QTRY_VERIFY((tiles.clear(), itemsNamed(window->contentItem(), QStringLiteral("attachmentTile"), tiles), tiles.size() == 2));
+        std::sort(tiles.begin(), tiles.end(), [](QQuickItem *a, QQuickItem *b) { return a->property("index").toInt() < b->property("index").toInt(); });
+        QVERIFY(tiles[0]->property("picture").toBool());
+        QVERIFY(!tiles[1]->property("picture").toBool());
+        // The picture's preview has loaded.
+        QList<QQuickItem *> thumbs;
+        QTRY_VERIFY((thumbs.clear(), itemsWhere(tiles[0], [](QQuickItem *it) { return it->inherits("QQuickImage") && it->property("status").toInt() == 1; }, thumbs), !thumbs.isEmpty()));
+
+        tap(tiles[0]);
+        QQuickItem *viewer = topLayer();
+        QVERIFY2(viewer && viewer->property("source").toString() == picture, "a tap on the preview shows the picture large");
+        auto *pageStack = window->property("pageStack").value<QObject *>();
+        QMetaObject::invokeMethod(pageStack->property("layers").value<QObject *>(), "clear");
+        QTest::qWait(500);
+        QVERIFY(!topLayer());
+        QCOMPARE(composer->property("attachments").toStringList(), (QStringList{picture, doc}));
+
+        // A tap on the document does nothing; its X takes it out.
+        tap(tiles[1]);
+        QVERIFY(!topLayer());
+        QList<QQuickItem *> removes;
+        itemsNamed(tiles[1], QStringLiteral("removeAttachment"), removes);
+        QCOMPARE(removes.size(), 1);
+        tap(removes.first());
+        QCOMPARE(composer->property("attachments").toStringList(), QStringList{picture});
+        QMetaObject::invokeMethod(composer, "previewAttachments", Q_ARG(QVariant, QStringList()));
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
     }
 
     // The system back of the shell (Kirigami.BackNavigation where Kirigami has it; without it SystemBack only does

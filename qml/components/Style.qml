@@ -92,6 +92,11 @@ QtObject {
     }
     // Escapes text for StyledText and marks every occurrence of query (case-insensitive) in bold with the
     // given color; no links (search results).
+    // Whether a file to send is a picture (by its name; one that cannot be decoded is shown as a file).
+    function isPicture(path) {
+        return /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(path);
+    }
+
     function highlight(text, query, color) {
         const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         if (!query)

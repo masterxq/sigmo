@@ -73,6 +73,11 @@ QQC2.Control {
         field.forceActiveFocus();
     }
     // Preview tool: text typed with the cursor at its end; sticker picker and poll dialog.
+    // Preview tool and tests: files chosen to send.
+    function previewAttachments(paths) {
+        attachments = paths;
+    }
+
     function previewType(text) {
         field.text = text;
         field.cursorPosition = field.length;
@@ -321,25 +326,102 @@ QQC2.Control {
             }
         }
 
-        // chosen attachments
-        Flow {
+        // chosen attachments: pictures as they will be sent (a tap shows one large), other files by name; each with
+        // a button to take it out again
+        ListView {
+            id: attachmentStrip
+            objectName: "attachmentStrip"
             visible: root.attachments.length > 0
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.smallSpacing
+            Layout.rightMargin: Kirigami.Units.smallSpacing
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            readonly property real tile: Math.round(Kirigami.Units.gridUnit * 4.5)
+            implicitHeight: tile
+            orientation: ListView.Horizontal
             spacing: Kirigami.Units.smallSpacing
-            Repeater {
-                model: root.attachments
-                delegate: Kirigami.Chip {
-                    required property string modelData
-                    required property int index
-                    text: modelData.split("/").pop()
-                    icon.name: "mail-attachment"
-                    closable: true
-                    checkable: false
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: root.attachments
+            delegate: QQC2.AbstractButton {
+                id: attachmentTile
+                objectName: "attachmentTile"
+                required property string modelData
+                required property int index
+                readonly property bool picture: Style.isPicture(modelData)
+                readonly property string name: modelData.split("/").pop()
+                width: picture && thumb.status !== Image.Error ? attachmentStrip.tile : Math.round(attachmentStrip.tile * 1.8)
+                height: attachmentStrip.tile
+                focusPolicy: Qt.NoFocus
+                Accessible.name: name
+                onClicked: if (picture && thumb.status === Image.Ready) applicationWindow().openLayer("pages/ImageViewerPage.qml", { source: modelData })
+                background: Rectangle {
+                    radius: Kirigami.Units.smallSpacing * 2
+                    color: Style.incomingBubble(Kirigami.Theme)
+                }
+                contentItem: Item {
+                    Image {
+                        id: thumb
+                        anchors.fill: parent
+                        visible: attachmentTile.picture && status === Image.Ready
+                        source: attachmentTile.picture ? Sigmo.fileUrl(attachmentTile.modelData) : ""
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        autoTransform: true
+                        sourceSize.width: attachmentStrip.tile * 2
+                        sourceSize.height: attachmentStrip.tile * 2
+                        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
+                        layer.effect: Kirigami.ShadowedTexture {
+                            radius: Kirigami.Units.smallSpacing * 2
+                        }
+                    }
+                    QQC2.BusyIndicator {
+                        anchors.centerIn: parent
+                        running: thumb.status === Image.Loading
+                        visible: running
+                    }
+                    // Not a picture (or one that cannot be shown): icon and name.
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: Kirigami.Units.smallSpacing
+                        visible: !attachmentTile.picture || thumb.status === Image.Error
+                        spacing: 0
+                        Kirigami.Icon {
+                            Layout.alignment: Qt.AlignHCenter
+                            implicitWidth: Kirigami.Units.iconSizes.medium
+                            implicitHeight: implicitWidth
+                            source: "mail-attachment"
+                        }
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            text: attachmentTile.name
+                            elide: Text.ElideMiddle
+                            font.pointSize: Style.smallPt
+                        }
+                    }
+                }
+                QQC2.ToolButton {
+                    objectName: "removeAttachment"
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    implicitWidth: Math.round(Kirigami.Units.gridUnit * 1.8)
+                    implicitHeight: implicitWidth
+                    icon.name: "window-close"
+                    icon.color: "white"
+                    display: QQC2.AbstractButton.IconOnly
+                    text: i18nc("@action:button take a chosen file out of the message", "Remove %1", attachmentTile.name)
                     focusPolicy: Qt.NoFocus
-                    onRemoved: {
+                    background: Rectangle {
+                        anchors.centerIn: parent
+                        width: Math.round(parent.width * 0.75)
+                        height: width
+                        radius: width / 2
+                        color: Qt.rgba(0, 0, 0, 0.6)
+                    }
+                    onClicked: {
                         let list = root.attachments.slice();
-                        list.splice(index, 1);
+                        list.splice(attachmentTile.index, 1);
                         root.attachments = list;
                     }
                 }

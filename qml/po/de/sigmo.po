@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: sigmo\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-20 19:28+0100\n"
+"POT-Creation-Date: 2026-12-20 22:01+0100\n"
 "PO-Revision-Date: 2026-11-26 12:00+0100\n"
 "Last-Translator: Sigmo contributors\n"
 "Language-Team: German\n"
@@ -143,85 +143,91 @@ msgctxt "participant of a call, %1 is a name"
 msgid "%1, muted"
 msgstr "%1, stummgeschaltet"
 
-#: components/Composer.qml:233
+#: components/Composer.qml:238
 #, kde-format
 msgctxt "@action:inmenu"
 msgid "File…"
 msgstr "Datei…"
 
-#: components/Composer.qml:238
+#: components/Composer.qml:243
 #, kde-format
 msgctxt "@action:inmenu"
 msgid "Poll…"
 msgstr "Umfrage…"
 
-#: components/Composer.qml:245
+#: components/Composer.qml:250
 #, kde-format
 msgctxt "@title:window"
 msgid "Attach files"
 msgstr "Dateien anhängen"
 
-#: components/Composer.qml:299
+#: components/Composer.qml:304
 #, kde-format
 msgctxt "@info"
 msgid "Edit message"
 msgstr "Nachricht bearbeiten"
 
-#: components/Composer.qml:301
+#: components/Composer.qml:306
 #, kde-format
 msgctxt "reply to yourself"
 msgid "yourself"
 msgstr "dich selbst"
 
-#: components/Composer.qml:300
+#: components/Composer.qml:305
 #, kde-format
 msgctxt "@info %1 is a name"
 msgid "Reply to %1"
 msgstr "Antwort an %1"
 
-#: components/Composer.qml:310 components/MessageDelegate.qml:489
+#: components/Composer.qml:315 components/MessageDelegate.qml:489
 #, kde-format
 msgid "Attachment"
 msgstr "Anhang"
 
-#: components/Composer.qml:319
+#: components/Composer.qml:324
 #, kde-format
 msgctxt "@action:button"
 msgid "Cancel"
 msgstr "Abbrechen"
 
-#: components/Composer.qml:399
+#: components/Composer.qml:413
+#, kde-format
+msgctxt "@action:button take a chosen file out of the message"
+msgid "Remove %1"
+msgstr "%1 entfernen"
+
+#: components/Composer.qml:481
 #, kde-format
 msgctxt "@action:button"
 msgid "Attach"
 msgstr "Anhängen"
 
-#: components/Composer.qml:416
+#: components/Composer.qml:498
 #, kde-format
 msgctxt "@info:placeholder"
 msgid "Message"
 msgstr "Nachricht"
 
-#: components/Composer.qml:468
+#: components/Composer.qml:550
 #, kde-format
 msgctxt "@action:button"
 msgid "Stickers"
 msgstr "Sticker"
 
-#: components/Composer.qml:483 components/ScheduledBar.qml:171
+#: components/Composer.qml:565 components/ScheduledBar.qml:171
 #: pages/ProfilePage.qml:35 pages/ProfilePage.qml:87
 #, kde-format
 msgctxt "@action:button"
 msgid "Save"
 msgstr "Speichern"
 
-#: components/Composer.qml:483 Main.qml:250
+#: components/Composer.qml:565 Main.qml:250
 #, kde-format
 msgctxt "@action:button"
 msgid "Send"
 msgstr "Senden"
 
-#: components/Composer.qml:485
+#: components/Composer.qml:567
 #, kde-format
 msgctxt "@info:tooltip"
 msgid "Press and hold to send later"

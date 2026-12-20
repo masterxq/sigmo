@@ -50,6 +50,8 @@ Kirigami.Page {
             source: page.localFile ? Sigmo.fileUrl(page.source) : page.source
             fillMode: Image.PreserveAspectFit
             asynchronous: true
+            // Photos of a phone camera are stored sideways with the turn in their EXIF data.
+            autoTransform: true
             transformOrigin: Item.TopLeft
             PinchHandler {
                 target: image

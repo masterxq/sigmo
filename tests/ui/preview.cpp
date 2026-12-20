@@ -31,6 +31,9 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QImage>
+#include <QLinearGradient>
+#include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQmlExtensionPlugin>
 #include <QProcess>
@@ -47,6 +50,37 @@ namespace
 {
 QStringList g_warnings;
 QtMessageHandler g_previous = nullptr;
+
+// Two pictures (across and upright) and a document in the temporary folder, for the "attach" state.
+QStringList sampleAttachments()
+{
+    const QString dir = QDir::tempPath() + QStringLiteral("/sigmo-preview-attach");
+    QDir().mkpath(dir);
+    QStringList out;
+    const QList<QPair<QSize, QColor>> pictures{{{1600, 1000}, QColor(0x3b, 0x7d, 0xd8)}, {{900, 1400}, QColor(0xd8, 0x8a, 0x3b)}};
+    int n = 0;
+    for (const auto &[size, color] : pictures) {
+        QImage image(size, QImage::Format_RGB32);
+        QPainter p(&image);
+        QLinearGradient g(0, 0, size.width(), size.height());
+        g.setColorAt(0, color.lighter(140));
+        g.setColorAt(1, color.darker(160));
+        p.fillRect(image.rect(), g);
+        p.setBrush(QColor(255, 255, 255, 200));
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(QPoint(size.width() / 2, size.height() / 2), size.width() / 6, size.width() / 6);
+        p.end();
+        const QString file = dir + QStringLiteral("/photo-%1.jpg").arg(++n);
+        image.save(file);
+        out << file;
+    }
+    const QString doc = dir + QStringLiteral("/Wanderroute Brocken.pdf");
+    QFile f(doc);
+    if (f.open(QIODevice::WriteOnly))
+        f.write("%PDF-1.4\n");
+    out << doc;
+    return out;
+}
 
 void messageHandler(QtMsgType type, const QMessageLogContext &ctx, const QString &msg)
 {
@@ -309,6 +343,20 @@ int main(int argc, char **argv)
             if (name == QLatin1String("typing")) {
                 session.typing(arg);
                 QMetaObject::invokeMethod(window, "preview", Q_ARG(QVariant, QStringLiteral("chat")), Q_ARG(QVariant, arg));
+            } else if (name == QLatin1String("attach")) {
+                // Files chosen to send in the chat arg: a picture across, one upright, a document.
+                QMetaObject::invokeMethod(window, "preview", Q_ARG(QVariant, QStringLiteral("chat")), Q_ARG(QVariant, arg));
+                wait(500);
+                const QStringList files = sampleAttachments();
+                QObject *composer = nullptr;
+                for (auto *o : window->findChildren<QObject *>()) {
+                    if (QByteArray(o->metaObject()->className()).startsWith("Composer_QMLTYPE") && o->property("visible").toBool())
+                        composer = o;
+                }
+                if (!composer || !QMetaObject::invokeMethod(composer, "previewAttachments", Q_ARG(QVariant, files))) {
+                    qWarning("preview state %s failed", qPrintable(state));
+                    ++failures;
+                }
             } else {
                 QVariant ok;
                 QMetaObject::invokeMethod(window, "preview", Q_RETURN_ARG(QVariant, ok), Q_ARG(QVariant, hookName), Q_ARG(QVariant, arg));
