@@ -7,7 +7,8 @@ import org.sigmo.models
 import org.sigmo.ui
 
 // One message in the chat: optional day separator, then a system line, a call line or a bubble with quote,
-// attachments, text, time/status and reactions. Long press opens the menu, swiping left replies.
+// attachments, text, time/status and reactions. A tap opens the message's menu, a long press starts the selection,
+// swiping left replies. While selecting, a tap anywhere on the row selects or deselects it.
 Item {
     id: root
 
@@ -45,6 +46,27 @@ Item {
     property bool isGroup: false
     property real maxBubbleWidth: Kirigami.Units.gridUnit * 20
     property bool selected: false
+    // The chat selects messages: taps select, swiping is off; checked marks this one.
+    property bool selecting: false
+    property bool checked: false
+    // Bubble and reactions, as the menu shows them above the dimmed chat: focusRect() is their part of bubbleItem.
+    readonly property Item bubbleItem: bubbleColumn
+    function focusRect() {
+        let x0 = bubbleArea.x, x1 = bubbleArea.x + bubbleArea.width;
+        if (reactionRow.visible) {
+            x0 = Math.min(x0, reactionRow.x);
+            x1 = Math.max(x1, reactionRow.x + reactionRow.width);
+        }
+        return Qt.rect(x0, 0, x1 - x0, bubbleColumn.height);
+    }
+    // Whether a point of the row is on the bubble or its reactions (not on the empty space beside them).
+    function onBubble(point) {
+        const p = bubbleColumn.mapFromItem(root, point.x, point.y);
+        const r = focusRect();
+        return p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height;
+    }
+    // Messages that can be selected and have a menu: not system or call lines.
+    readonly property bool actionable: !system && !isCall
     // The chat can call: a call line offers to call back, or to join the group call that still runs.
     property bool canCall: false
     // call_id of the group's running call (thread.group_call) while this device is not in it, "" otherwise.
@@ -52,14 +74,16 @@ Item {
     // Search text to mark in the body ("" for none).
     property string highlightText: ""
 
-    signal openMenu(var item)
+    // A tap on the message (not on a link, a picture or a button in it), or a right click.
+    signal tapped()
+    signal held()
     signal reply()
     // The author's picture or name in a group was tapped.
     signal authorClicked()
     signal quoteClicked(string author, var ts)
     signal imageClicked(string path)
     signal attachmentClicked(int index)
-    signal reactionClicked(string emoji, bool mine)
+    signal reactionsTapped()
     signal mentionClicked(string aci)
     // View-once media of someone else, not seen yet, was tapped.
     signal viewOnceClicked()
@@ -171,6 +195,12 @@ Item {
         return c.outcome === "accepted" && c.duration_ms > 0 ? i18nc("kind of call · duration", "%1 · %2", text, Style.formatDuration(c.duration_ms)) : text;
     }
 
+    // A part with an action of its own (picture, name) took the tap; the message itself does not react to it.
+    property bool tapClaimed: false
+    function claimTap() {
+        tapClaimed = true;
+    }
+
     function flash() {
         flashAnim.restart();
     }
@@ -179,7 +209,7 @@ Item {
         id: flashRect
         anchors.fill: parent
         color: Style.accent
-        opacity: root.selected ? 0.15 : 0
+        opacity: root.selected || root.checked ? 0.15 : 0
         SequentialAnimation {
             id: flashAnim
             NumberAnimation { target: flashRect; property: "opacity"; to: 0.25; duration: 150 }
@@ -306,7 +336,7 @@ Item {
             id: messageRow
             visible: !root.system && !root.isCall
             Layout.fillWidth: true
-            Layout.leftMargin: root.sidePadding
+            Layout.leftMargin: root.sidePadding + (root.selecting ? checkMark.width + Kirigami.Units.largeSpacing : 0)
             Layout.rightMargin: root.sidePadding
             spacing: Kirigami.Units.smallSpacing
             layoutDirection: root.outgoing ? Qt.RightToLeft : Qt.LeftToRight
@@ -385,7 +415,10 @@ Item {
                                 Layout.fillWidth: true
                                 TapHandler {
                                     margin: Kirigami.Units.smallSpacing
-                                    onTapped: root.authorClicked()
+                                    onTapped: {
+                                        root.claimTap();
+                                        root.authorClicked();
+                                    }
                                 }
                             }
 
@@ -557,13 +590,14 @@ Item {
                                         }
                                     }
                                     TapHandler {
+                                        enabled: !root.selecting
                                         onTapped: {
+                                            root.claimTap();
                                             if (imageItem.ready)
                                                 root.imageClicked(imageItem.modelData.file);
                                             else if (imageItem.state !== "loading")
                                                 root.attachmentClicked(imageItem.modelData.index);
                                         }
-                                        onLongPressed: root.openMenu(root)
                                     }
                                 }
                             }
@@ -609,8 +643,11 @@ Item {
                                         }
                                     }
                                     TapHandler {
-                                        onTapped: if (stickerItem.modelData.state !== "ready") root.attachmentClicked(stickerItem.modelData.index)
-                                        onLongPressed: root.openMenu(root)
+                                        enabled: !root.selecting && stickerItem.modelData.state !== "ready"
+                                        onTapped: {
+                                            root.claimTap();
+                                            root.attachmentClicked(stickerItem.modelData.index);
+                                        }
                                     }
                                 }
                             }
@@ -637,7 +674,7 @@ Item {
                                     implicitWidth: fileRow.implicitWidth
                                     implicitHeight: fileRow.implicitHeight + Kirigami.Units.smallSpacing
                                     onClicked: root.attachmentClicked(modelData.index)
-                                    onPressAndHold: root.openMenu(root)
+                                    onPressAndHold: root.held()
                                     contentItem: RowLayout {
                                         id: fileRow
                                         spacing: Kirigami.Units.largeSpacing
@@ -694,7 +731,7 @@ Item {
                                     implicitHeight: Math.max(Style.touchTarget, viewOnceRow.implicitHeight)
                                     enabled: !viewed && !root.outgoing
                                     onClicked: root.viewOnceClicked()
-                                    onPressAndHold: root.openMenu(root)
+                                    onPressAndHold: root.held()
                                     contentItem: RowLayout {
                                         id: viewOnceRow
                                         spacing: Kirigami.Units.largeSpacing
@@ -909,39 +946,49 @@ Item {
                         model: root.deleted ? [] : root.reactions
                         delegate: QQC2.AbstractButton {
                             id: pill
+                            objectName: "reactionPill"
                             required property var modelData
                             implicitHeight: Style.touchTarget
                             implicitWidth: Math.max(Style.touchTarget, pillRow.implicitWidth + Kirigami.Units.largeSpacing)
-                            onClicked: root.reactionClicked(modelData.emoji, modelData.mine)
-                            QQC2.ToolTip.text: (modelData.authors || []).join(", ")
+                            enabled: !root.selecting
+                            // Who reacted is shown by the menu; a tap here never changes a reaction.
+                            onClicked: root.reactionsTapped()
+                            onPressAndHold: root.held()
+                            QQC2.ToolTip.text: (modelData.authors || []).map(a => Sigmo.displayName(a)).join(", ")
                             QQC2.ToolTip.visible: hovered && QQC2.ToolTip.text.length > 0
+                            // The touch area is wider than the pill: both the pill and its content are centred
+                            // in it, so they stay on top of each other.
+                            padding: 0
                             background: Item {
                                 Rectangle {
-                                anchors.centerIn: parent
-                                width: pillRow.implicitWidth + Kirigami.Units.largeSpacing
-                                height: reactionRow.pillHeight
-                                radius: height / 2
-                                color: pill.modelData.mine ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Style.accent, 0.25)
-                                                           : Style.incomingBubble(Kirigami.Theme)
-                                border.width: 2
-                                border.color: Kirigami.Theme.backgroundColor
+                                    anchors.centerIn: parent
+                                    width: pillRow.implicitWidth + Kirigami.Units.largeSpacing
+                                    height: reactionRow.pillHeight
+                                    radius: height / 2
+                                    color: pill.modelData.mine ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Style.accent, 0.25)
+                                                               : Style.incomingBubble(Kirigami.Theme)
+                                    border.width: 2
+                                    border.color: Kirigami.Theme.backgroundColor
                                 }
                             }
-                            contentItem: Row {
-                                id: pillRow
-                                spacing: 2
-                                leftPadding: Kirigami.Units.smallSpacing
-                                rightPadding: Kirigami.Units.smallSpacing
-                                QQC2.Label {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: pill.modelData.emoji
-                                }
-                                QQC2.Label {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    visible: pill.modelData.count > 1
-                                    text: pill.modelData.count
-                                    font.pointSize: Style.smallPt
-                                    color: Style.subtle(Kirigami.Theme)
+                            contentItem: Item {
+                                Row {
+                                    id: pillRow
+                                    anchors.centerIn: parent
+                                    spacing: 2
+                                    leftPadding: Kirigami.Units.smallSpacing
+                                    rightPadding: Kirigami.Units.smallSpacing
+                                    QQC2.Label {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: pill.modelData.emoji
+                                    }
+                                    QQC2.Label {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: pill.modelData.count > 1
+                                        text: pill.modelData.count
+                                        font.pointSize: Style.smallPt
+                                        color: Style.subtle(Kirigami.Theme)
+                                    }
                                 }
                             }
                         }
@@ -971,24 +1018,75 @@ Item {
         }
     }
 
+    // ---- selection: a check mark in front, and taps anywhere on the row select (links and pictures do nothing)
+    Rectangle {
+        id: checkMark
+        visible: root.selecting && root.actionable
+        x: root.sidePadding
+        y: messageRow.y + (messageRow.height - height) / 2
+        width: Math.round(Kirigami.Units.gridUnit * 1.3)
+        height: width
+        radius: width / 2
+        color: root.checked ? Style.accent : "transparent"
+        border.width: root.checked ? 0 : 2
+        border.color: Style.subtle(Kirigami.Theme)
+        Kirigami.Icon {
+            anchors.centerIn: parent
+            visible: root.checked
+            implicitWidth: Math.round(parent.width * 0.75)
+            implicitHeight: implicitWidth
+            source: "checkmark"
+            color: "white"
+            isMask: true
+        }
+    }
+    MouseArea {
+        anchors.fill: parent
+        enabled: root.selecting && root.actionable
+        visible: enabled
+        z: 10
+        onClicked: root.tapped()
+    }
+
     // ---- input
     TapHandler {
-        enabled: !root.system && !root.isCall
+        id: tap
+        enabled: root.actionable && !root.selecting
         acceptedButtons: Qt.LeftButton
-        onLongPressed: root.openMenu(root)
+        // A tap that stops a scrolling list only stops it.
+        property bool stopsScrolling: false
+        onPressedChanged: {
+            if (pressed) {
+                root.tapClaimed = false;
+                stopsScrolling = !!root.ListView.view && root.ListView.view.moving;
+            }
+        }
+        // A picture or name in the bubble reacts to the same tap first; their handlers run before the end of this event.
+        onTapped: eventPoint => {
+            if (stopsScrolling || !root.onBubble(eventPoint.position))
+                return;
+            Qt.callLater(() => {
+                if (!root.tapClaimed)
+                    root.tapped();
+            });
+        }
+        onLongPressed: root.held()
     }
-    // Right click; touch points ignore acceptedButtons, so fingers are excluded (they use the long press above).
+    // Right click; touch points ignore acceptedButtons, so fingers are excluded (they use the tap above).
     TapHandler {
-        enabled: !root.system && !root.isCall
+        enabled: root.actionable
         acceptedButtons: Qt.RightButton
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onTapped: root.openMenu(root)
+        onTapped: eventPoint => {
+            if (root.onBubble(eventPoint.position))
+                root.tapped();
+        }
     }
     DragHandler {
         id: swipe
         property real offset: 0
         readonly property real threshold: Kirigami.Units.gridUnit * 3
-        enabled: !root.system && !root.isCall && !root.deleted && !root.isStory
+        enabled: root.actionable && !root.selecting && !root.deleted && !root.isStory
         target: null
         xAxis.enabled: true
         yAxis.enabled: false

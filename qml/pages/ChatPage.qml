@@ -24,6 +24,9 @@ Kirigami.Page {
     readonly property var groupCall: isGroup && thread.group_call ? thread.group_call : null
     // Message the menu is open for (model row data).
     property var menuMessage: null
+    // Selected messages (model row data, in the order they were selected); selecting while there is one.
+    property var selection: []
+    readonly property bool selecting: selection.length > 0
     // View-once media opened in another application: seen once the chat is left.
     property var viewOnceOpened: []
     // Search in the chat: hits [{id, author, ts}] newest first, current hit index.
@@ -98,16 +101,46 @@ Kirigami.Page {
         showHit();
     }
 
-    // The system back closes the search, then drops a reply or an edit being written, before it leaves the chat.
+    // The system back ends the selection, closes the search, then drops a reply or an edit being written, before it
+    // leaves the chat.
     SystemBack {
         objectName: "chatSystemBack"
-        active: page.isCurrentPage && (page.searching || composer.editing !== null || composer.replyTo !== null)
+        active: page.isCurrentPage && (page.selecting || page.searching || composer.editing !== null || composer.replyTo !== null)
         onTriggered: {
-            if (page.searching)
+            if (page.selecting)
+                page.clearSelection();
+            else if (page.searching)
                 page.closeSearch();
             else
                 composer.cancel();
         }
+    }
+    Shortcut {
+        sequences: [StandardKey.Cancel]
+        enabled: page.visible && page.selecting
+        onActivated: page.clearSelection()
+    }
+
+    // ---- selection
+    function toggleSelected(row) {
+        const m = messages.get(row);
+        if (!m || !m.id)
+            return;
+        selection = selection.some(s => s.id === m.id) ? selection.filter(s => s.id !== m.id) : selection.concat([m]);
+    }
+    function clearSelection() {
+        selection = [];
+    }
+    function copySelection() {
+        const texts = selection.slice().sort((a, b) => a.ts - b.ts).filter(m => !m.deleted && (m.body || "").length > 0).map(m => m.body);
+        Sigmo.copyToClipboard(texts.join("\n"));
+        win.showConfirmation(i18n("Copied"));
+        clearSelection();
+    }
+    // Asks how to delete messages (model row data): for me always, for everyone where all of them allow it.
+    function askDelete(list) {
+        deleteDialog.load().targets = list;
+        deleteDialog.open();
     }
 
     Shortcut {
@@ -212,6 +245,7 @@ Kirigami.Page {
         if (composer.threadId === threadId)
             return;
         closeSearch();
+        clearSelection();
         finishViewOnce();
         composer.storeDraft();
         reloadThread();
@@ -233,6 +267,7 @@ Kirigami.Page {
     // The window keeps this page, hidden, after the chat was left (leave) and shows the next chat in it (enter).
     function leave() {
         closeSearch();
+        clearSelection();
         closePopups();
         composer.storeDraft();
         // Ends typing, a reply or edit and a running voice recording; the draft stays.
@@ -315,10 +350,56 @@ Kirigami.Page {
         Layout.fillWidth: true
         spacing: Kirigami.Units.smallSpacing
 
+        // ---- while selecting: end the selection, how many, copy, delete
+        QQC2.ToolButton {
+            objectName: "endSelectionButton"
+            visible: page.selecting
+            implicitWidth: Style.touchTarget
+            implicitHeight: Style.touchTarget
+            icon.name: "dialog-close"
+            display: QQC2.AbstractButton.IconOnly
+            text: i18nc("@action:button", "End selection")
+            QQC2.ToolTip.text: text
+            QQC2.ToolTip.visible: hovered
+            onClicked: page.clearSelection()
+        }
+        QQC2.Label {
+            objectName: "selectionCount"
+            visible: page.selecting
+            Layout.fillWidth: true
+            text: i18ncp("messages selected", "%1 selected", "%1 selected", page.selection.length)
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+        }
+        QQC2.ToolButton {
+            visible: page.selecting && page.selection.some(m => !m.deleted && (m.body || "").length > 0)
+            implicitWidth: Style.touchTarget
+            implicitHeight: Style.touchTarget
+            icon.name: "edit-copy"
+            display: QQC2.AbstractButton.IconOnly
+            text: i18nc("@action:button", "Copy text")
+            QQC2.ToolTip.text: text
+            QQC2.ToolTip.visible: hovered
+            onClicked: page.copySelection()
+        }
+        QQC2.ToolButton {
+            objectName: "deleteSelectionButton"
+            visible: page.selecting
+            implicitWidth: Style.touchTarget
+            implicitHeight: Style.touchTarget
+            icon.name: "edit-delete"
+            display: QQC2.AbstractButton.IconOnly
+            text: i18nc("@action:button", "Delete")
+            QQC2.ToolTip.text: text
+            QQC2.ToolTip.visible: hovered
+            onClicked: page.askDelete(page.selection)
+        }
+
+        // ---- otherwise: chat list, title, calls, search
         QQC2.ToolButton {
             implicitWidth: Style.touchTarget
             implicitHeight: Style.touchTarget
-            visible: page.win.twoColumns
+            visible: !page.selecting && page.win.twoColumns
             icon.name: page.win.listMode === "full" ? "sidebar-collapse-left" : "sidebar-expand-left"
             display: QQC2.AbstractButton.IconOnly
             text: page.win.listMode === "full" ? i18nc("@action:button", "Hide chat list") : i18nc("@action:button", "Show chat list")
@@ -328,6 +409,7 @@ Kirigami.Page {
         }
 
         QQC2.AbstractButton {
+            visible: !page.selecting
             Layout.fillWidth: true
             Layout.fillHeight: true
             onClicked: page.win.openDetails(page.threadId)
@@ -381,7 +463,7 @@ Kirigami.Page {
         // Calls with the person of a one-to-one chat, or in the group (joining its running call); during a call they
         // lead back to it.
         Repeater {
-            model: page.canCall ? [false, true] : []
+            model: page.canCall && !page.selecting ? [false, true] : []
             delegate: QQC2.ToolButton {
                 required property bool modelData
                 objectName: modelData ? "videoCallButton" : "callButton"
@@ -399,6 +481,7 @@ Kirigami.Page {
         }
 
         QQC2.ToolButton {
+            visible: !page.selecting
             implicitWidth: Style.touchTarget
             implicitHeight: Style.touchTarget
             icon.name: "search"
@@ -490,10 +573,13 @@ Kirigami.Page {
             canCall: page.canCall
             runningCallId: page.groupCall && !page.groupCall.joined ? page.groupCall.call_id : ""
             maxBubbleWidth: list.bubbleMax
-            selected: (page.menuMessage !== null && page.menuMessage.id === messageId && messageMenu.opened)
-                      || (page.searchIndex >= 0 && page.searchIndex < page.searchHits.length && page.searchHits[page.searchIndex].id === messageId)
+            selected: page.searchIndex >= 0 && page.searchIndex < page.searchHits.length && page.searchHits[page.searchIndex].id === messageId
+            selecting: page.selecting
+            checked: page.selecting && page.selection.some(m => m.id === messageId)
             highlightText: page.searchQuery
-            onOpenMenu: item => page.openMenu(index)
+            onTapped: page.selecting ? page.toggleSelected(index) : page.openMenu(index)
+            onHeld: page.toggleSelected(index)
+            onReactionsTapped: page.openMenu(index, true)
             onReply: if (page.canWrite) composer.startReply(messages.get(index))
             onAuthorClicked: page.win.openPerson(author, page.threadId)
             onQuoteClicked: (author, ts) => page.jumpTo(author, ts)
@@ -505,10 +591,6 @@ Kirigami.Page {
                     Qt.openUrlExternally(Sigmo.fileUrl(a.file));
                 else if (a.state !== "loading")
                     Sigmo.downloadAttachment(m.id, i);
-            }
-            onReactionClicked: (emoji, mine) => {
-                const m = messages.get(index);
-                Sigmo.react(page.threadId, m.author, m.ts, emoji, mine);
             }
             onMentionClicked: aci => page.win.openPerson(aci, page.isGroup ? page.threadId : "")
             onViewOnceClicked: page.openViewOnce(index)
@@ -654,9 +736,13 @@ Kirigami.Page {
     }
 
     // ---- message menu
-    function openMenu(row) {
+    // Over the message; onReactions: opened on its reactions, showing who reacted.
+    function openMenu(row, onReactions) {
+        const item = list.itemAtIndex(row);
+        if (!item)
+            return;
         menuMessage = messages.get(row);
-        messageMenu.open();
+        messageMenu.load().openFor(item, menuMessage, !!onReactions);
     }
 
     function jumpTo(author, ts, silent) {
@@ -683,95 +769,105 @@ Kirigami.Page {
     }
 
     function closePopups() {
+        previewTimer.stop();
         messageMenu.close();
         emojiPicker.close();
         infoDialog.close();
+        deleteDialog.close();
     }
 
-    function previewMenu(withPicker) {
-        // Open the menu on the newest message with text that is not outgoing.
+    // Preview tool: the menu on the newest message with text that is not outgoing; withPicker: the emoji picker
+    // instead. which: "newest", "oldest" (the topmost on screen) or "middle" of the messages on screen with a menu.
+    function previewMenu(withPicker, which) {
+        return previewLater(() => showPreviewMenu(withPicker, which));
+    }
+    // The preview states come right after the chat opened, before the list has its rows.
+    function previewLater(fn) {
+        previewTimer.fn = fn;
+        previewTimer.restart();
+        return messages.count > 0;
+    }
+    Timer {
+        id: previewTimer
+        property var fn: null
+        interval: 400
+        onTriggered: if (fn) fn()
+    }
+    function showPreviewMenu(withPicker, which) {
+        const rows = [];
         for (let i = 0; i < messages.count; ++i) {
-            const m = messages.get(i);
-            if (!m.outgoing && m.body && m.kind === "text" && !m.deleted) {
-                openMenu(i);
-                if (withPicker) {
-                    messageMenu.close();
-                    emojiPicker.open();
-                }
-                return true;
+            const item = list.itemAtIndex(i);
+            if (!item || !item.actionable)
+                continue;
+            const y = item.mapToItem(list, 0, 0).y;
+            if (y + item.height > 0 && y < list.height)
+                rows.push(i);
+        }
+        if (rows.length === 0)
+            return false;
+        let row = rows[0];
+        if (which === "oldest")
+            row = rows[rows.length - 1];
+        else if (which === "middle")
+            row = rows[Math.floor(rows.length / 2)];
+        else if (!which) {
+            const textRow = rows.find(i => {
+                const m = messages.get(i);
+                return !m.outgoing && m.body && m.kind === "text" && !m.deleted;
+            });
+            row = textRow !== undefined ? textRow : row;
+        }
+        openMenu(row);
+        if (withPicker) {
+            messageMenu.close();
+            emojiPicker.open();
+        }
+        return true;
+    }
+
+    // Preview tool: who reacted to the newest message on screen with reactions.
+    function previewReactions() {
+        return previewLater(showPreviewReactions);
+    }
+    function showPreviewReactions() {
+        for (let i = 0; i < messages.count; ++i) {
+            if ((messages.get(i).reactions || []).length > 0) {
+                settleTimer.stop();
+                list.followNewest = false;
+                list.positionViewAtIndex(i, ListView.Center);
+                previewLater(() => openMenu(i, true));
+                return;
             }
         }
-        return false;
+    }
+    // Preview tool: the two newest messages with a menu selected.
+    function previewSelect() {
+        return previewLater(showPreviewSelect);
+    }
+    function showPreviewSelect() {
+        clearSelection();
+        for (let i = 0; i < messages.count && selection.length < 2; ++i) {
+            const item = list.itemAtIndex(i);
+            if (item && item.actionable)
+                toggleSelected(i);
+        }
+        return selection.length > 0;
     }
 
     LazyPopup {
         id: messageMenu
         objectName: "messageMenu"
         readonly property var m: page.menuMessage || ({})
-        sourceComponent: ActionSheet {
-            // Reactions, only where we can write (an ActionSheet header counts hidden items, so this one has no height).
-            header: [
-                ColumnLayout {
-                    visible: page.canWrite
-                    width: parent ? parent.width : 0
-                    height: page.canWrite ? implicitHeight : 0
-                    spacing: 0
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 0
-                        Repeater {
-                            model: Style.quickReactions
-                            delegate: QQC2.AbstractButton {
-                                id: quick
-                                required property string modelData
-                                readonly property bool mine: (messageMenu.m.reactions || []).some(r => r.mine && r.emoji === modelData)
-                                Layout.fillWidth: true
-                                implicitHeight: Math.round(Kirigami.Units.gridUnit * 3.2)
-                                onClicked: {
-                                    messageMenu.close();
-                                    page.reactWith(modelData);
-                                }
-                                background: Rectangle {
-                                    anchors.centerIn: parent
-                                    width: Math.min(parent.width, parent.height) - Kirigami.Units.smallSpacing
-                                    height: width
-                                    radius: width / 2
-                                    color: quick.mine ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Style.accent, 0.25)
-                                         : quick.pressed ? Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.1)
-                                         : "transparent"
-                                }
-                                contentItem: QQC2.Label {
-                                    text: quick.modelData
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.7
-                                }
-                            }
-                        }
-                        QQC2.ToolButton {
-                            implicitWidth: Math.round(Kirigami.Units.gridUnit * 3)
-                            implicitHeight: implicitWidth
-                            icon.name: "list-add"
-                            display: QQC2.AbstractButton.IconOnly
-                            text: i18nc("@action:button", "More reactions")
-                            onClicked: {
-                                messageMenu.close();
-                                emojiPicker.open();
-                            }
-                        }
-                    }
-                    Kirigami.Separator {
-                        Layout.fillWidth: true
-                        Layout.topMargin: Math.round(Kirigami.Units.gridUnit * 0.2)
-                    }
-                }
-            ]
-
+        sourceComponent: MessageFocus {
+            canReact: page.canWrite && messageMenu.m.kind !== "story" && !messageMenu.m.deleted
+            onReact: emoji => page.reactWith(emoji)
+            onMoreReactions: emojiPicker.open()
+            onPersonClicked: aci => page.win.openPerson(aci, page.isGroup ? page.threadId : "")
             actions: [
                 Kirigami.Action {
                     icon.name: "mail-reply-sender"
                     text: i18nc("@action", "Reply")
-                    visible: page.canWrite && messageMenu.m.kind !== "story"
+                    visible: page.canWrite && messageMenu.m.kind !== "story" && !messageMenu.m.deleted
                     onTriggered: composer.startReply(page.menuMessage)
                 },
                 Kirigami.Action {
@@ -803,21 +899,15 @@ Kirigami.Page {
                     }
                 },
                 Kirigami.Action {
-                    icon.name: "edit-delete"
-                    text: i18nc("@action", "Delete for me")
-                    onTriggered: Sigmo.deleteMessage(page.threadId, page.menuMessage.author, page.menuMessage.ts, false)
+                    icon.name: "documentinfo"
+                    text: i18nc("@action", "Info")
+                    onTriggered: infoDialog.open()
                 },
                 Kirigami.Action {
                     icon.name: "edit-delete"
                     icon.color: Kirigami.Theme.negativeTextColor
-                    text: i18nc("@action", "Delete for everyone")
-                    visible: Sigmo.registered && !!messageMenu.m.outgoing && !messageMenu.m.deleted && Sigmo.now() - (messageMenu.m.ts || 0) < Style.changeWindowMs
-                    onTriggered: deleteEveryoneDialog.open()
-                },
-                Kirigami.Action {
-                    icon.name: "documentinfo"
-                    text: i18nc("@action", "Info")
-                    onTriggered: infoDialog.open()
+                    text: i18nc("@action", "Delete")
+                    onTriggered: page.askDelete([page.menuMessage])
                 }
             ]
         }
@@ -837,20 +927,37 @@ Kirigami.Page {
         }
     }
 
+    // Deleting one or more messages: for me always; for everyone only where all are our own and recent enough.
     LazyPopup {
-        id: deleteEveryoneDialog
+        id: deleteDialog
+        objectName: "deleteDialog"
         sourceComponent: Kirigami.PromptDialog {
-            title: i18nc("@title:dialog", "Delete for everyone?")
-            subtitle: i18n("The message will be deleted for all recipients who use an up-to-date Signal app.")
+            property var targets: []
+            readonly property bool forEveryone: Sigmo.registered && targets.length > 0
+                && targets.every(m => m.outgoing && !m.deleted && Sigmo.now() - (m.ts || 0) < Style.changeWindowMs)
+            title: i18ncp("@title:dialog", "Delete message?", "Delete %1 messages?", targets.length)
+            subtitle: forEveryone ? i18n("Deleting for everyone removes it for all recipients who use an up-to-date Signal app.")
+                                  : i18n("Only your own messages of the last 24 hours can be deleted for everyone.")
             standardButtons: Kirigami.Dialog.Cancel
+            function remove(everyone) {
+                for (const m of targets)
+                    Sigmo.deleteMessage(page.threadId, m.author, m.ts, everyone);
+                page.clearSelection();
+                close();
+            }
             customFooterActions: [
                 Kirigami.Action {
-                    text: i18nc("@action:button", "Delete")
+                    objectName: "deleteForEveryone"
+                    text: i18nc("@action", "Delete for everyone")
                     icon.name: "edit-delete"
-                    onTriggered: {
-                        Sigmo.deleteMessage(page.threadId, page.menuMessage.author, page.menuMessage.ts, true);
-                        deleteEveryoneDialog.close();
-                    }
+                    visible: deleteDialog.item ? deleteDialog.item.forEveryone : false
+                    onTriggered: deleteDialog.item.remove(true)
+                },
+                Kirigami.Action {
+                    objectName: "deleteForMe"
+                    text: i18nc("@action", "Delete for me")
+                    icon.name: "edit-delete"
+                    onTriggered: deleteDialog.item.remove(false)
                 }
             ]
         }

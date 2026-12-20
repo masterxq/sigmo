@@ -50,7 +50,7 @@ target_link_libraries(tst_touch PRIVATE
     sigmo_demo sigmo_models sigmo_platform sigmo_qmlplugin
     Qt6::Quick Qt6::QuickControls2 Qt6::Test KF6::I18n KF6::I18nQml)
 add_test(NAME ui-touch COMMAND tst_touch)
-set_tests_properties(ui-touch PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_MOBILE=1" TIMEOUT 120)
+set_tests_properties(ui-touch PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_MOBILE=1" TIMEOUT 240)
 
 # Voice messages by touch: hold, slide to cancel, tap. A generated tone stands in for the microphone; the audio
 # servers of the session are out of reach.

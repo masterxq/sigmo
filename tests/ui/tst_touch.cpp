@@ -10,6 +10,7 @@
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
 
+#include <QJSValue>
 #include <QJsonArray>
 #include <QPointer>
 #include <QPointingDevice>
@@ -96,6 +97,126 @@ class TestTouch : public QObject
             out << item;
         for (QQuickItem *child : item->childItems())
             itemsNamed(child, name, out);
+    }
+
+    // A list property of a QML item (a JS array arrives as QJSValue).
+    static QVariantList listOf(QObject *o, const char *name)
+    {
+        const QVariant v = o->property(name);
+        if (v.metaType() == QMetaType::fromType<QJSValue>())
+            return v.value<QJSValue>().toVariant().toList();
+        return v.toList();
+    }
+
+    // Visible items below item that match, through the item tree.
+    static void itemsWhere(QQuickItem *item, const std::function<bool(QQuickItem *)> &match, QList<QQuickItem *> &out)
+    {
+        if (!item || !item->isVisible())
+            return;
+        if (match(item))
+            out << item;
+        for (QQuickItem *child : item->childItems())
+            itemsWhere(child, match, out);
+    }
+
+    QObject *chatPage() const
+    {
+        return window->property("chatPage").value<QObject *>();
+    }
+
+    void openChat(const char *title)
+    {
+        // From the newest message, as if the chat had just been opened.
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+        QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, session->threadByTitle(QString::fromLatin1(title))));
+        QTest::qWait(800);
+        QTRY_VERIFY(rowOf("messageList", 0));
+        // The chat stays at its newest message for a moment after it opened.
+        QTest::qWait(800);
+    }
+
+    // The first message row on screen (from the newest) that matches.
+    QQuickItem *messageRow(const std::function<bool(QQuickItem *)> &match) const
+    {
+        auto *list = chatPage() ? chatPage()->findChild<QQuickItem *>(QStringLiteral("messageList")) : nullptr;
+        for (int i = 0; list && i < 60; ++i) {
+            QQuickItem *row = rowOf("messageList", i);
+            if (!row || !match(row))
+                continue;
+            QQuickItem *bubble = bubbleOf(row);
+            const QPointF top = bubble->mapToItem(list, QPointF(0, 0));
+            if (top.y() >= 0 && top.y() + bubble->height() <= list->height())
+                return row;
+        }
+        return nullptr;
+    }
+
+    static QQuickItem *bubbleOf(QQuickItem *row)
+    {
+        return row ? row->property("bubbleItem").value<QQuickItem *>() : nullptr;
+    }
+
+    QObject *composerOf(QObject *chat) const
+    {
+        for (auto *o : chat->findChildren<QObject *>()) {
+            if (QByteArray(o->metaObject()->className()).startsWith("Composer_QMLTYPE"))
+                return o;
+        }
+        return nullptr;
+    }
+
+    // Brings a row of the open chat to the middle of the list.
+    void scrollTo(int row)
+    {
+        auto *list = chatPage()->findChild<QQuickItem *>(QStringLiteral("messageList"));
+        list->setProperty("followNewest", false);
+        QMetaObject::invokeMethod(list, "positionViewAtIndex", Q_ARG(int, row), Q_ARG(int, 1 /* ListView.Center */));
+        QTest::qWait(300);
+    }
+
+    void tapAt(const QPoint &pt)
+    {
+        QTest::touchEvent(window, touch).press(0, pt, window);
+        QTest::qWait(80);
+        QTest::touchEvent(window, touch).release(0, pt, window);
+        QTest::qWait(300);
+    }
+
+    QQuickItem *focusPart(const char *name) const
+    {
+        QList<QQuickItem *> out;
+        itemsNamed(window->contentItem(), QString::fromLatin1(name), out);
+        return out.value(0);
+    }
+
+    // The open message menu: bubble, reactions and card inside the window, none over another.
+    void checkMenuPlacement(const QString &what)
+    {
+        const QRectF win(0, 0, window->width(), window->height());
+        QList<QPair<QString, QRectF>> parts;
+        for (const char *name : {"focusBubble", "focusReactions", "focusCard"}) {
+            QQuickItem *part = focusPart(name);
+            if (!part)
+                continue;
+            const QRectF r = part->mapRectToScene(QRectF(0, 0, part->width(), part->height()));
+            QVERIFY2(r.width() > 0 && r.height() > 0, qPrintable(what + QLatin1Char(' ') + QString::fromLatin1(name) + QStringLiteral(" is empty")));
+            QVERIFY2(win.adjusted(-0.5, -0.5, 0.5, 0.5).contains(r),
+                     qPrintable(QStringLiteral("%1: %2 (%3,%4 %5x%6) leaves the window").arg(what, QString::fromLatin1(name))
+                                    .arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height())));
+            parts.append({QString::fromLatin1(name), r});
+        }
+        QVERIFY2(parts.size() >= 2, qPrintable(what + QStringLiteral(": bubble and card")));
+        for (int i = 0; i < parts.size(); ++i) {
+            for (int j = i + 1; j < parts.size(); ++j) {
+                const QRectF overlap = parts[i].second.intersected(parts[j].second);
+                QVERIFY2(overlap.width() < 1 || overlap.height() < 1,
+                         qPrintable(QStringLiteral("%1: %2 covers %3").arg(what, parts[i].first, parts[j].first)));
+            }
+        }
+        // The card shows at least a few rows (or all of it).
+        QQuickItem *card = focusPart("focusCard");
+        QVERIFY2(card->height() >= std::min<qreal>(card->implicitHeight(), 100) - 1, qPrintable(what + QStringLiteral(": card too small")));
     }
 
     bool opened(const char *popup) const
@@ -217,22 +338,287 @@ private Q_SLOTS:
         QVERIFY(chat->property("visible").toBool());
     }
 
-    void tapOnMessageOpensNoMenu()
+    // A tap on a message opens its menu over the dimmed chat; Escape closes it. A tap beside the bubble does nothing.
+    void tapOnMessageOpensMenu()
     {
-        QTRY_VERIFY(rowOf("messageList", 0));
-        // Newest plain text message (system and call lines have no menu at all).
-        QQuickItem *bubble = nullptr;
-        for (int i = 0; i < 10 && !bubble; ++i) {
-            QQuickItem *row = rowOf("messageList", i);
-            if (row && row->property("kind").toString() == QLatin1String("text") && row->property("attachments").toList().isEmpty()
-                && !row->property("body").toString().contains(QLatin1String("://")))
-                bubble = row;
+        openChat("Mia");
+        QQuickItem *row = messageRow([](QQuickItem *r) {
+            return r->property("kind").toString() == QLatin1String("text") && listOf(r, "attachments").isEmpty()
+                && !r->property("body").toString().contains(QLatin1String("://")) && !r->property("outgoing").toBool();
+        });
+        QVERIFY(row);
+        tap(bubbleOf(row));
+        QVERIFY2(opened("messageMenu"), "a tap on the message opens its menu");
+        QVERIFY(focusPart("focusBubble"));
+        QVERIFY(focusPart("focusCard"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::qWait(300);
+        QVERIFY(!opened("messageMenu"));
+        QVERIFY(focusPart("focusBubble") == nullptr);
+
+        // Beside an incoming bubble, near the right edge of the row.
+        auto *bubble = bubbleOf(row);
+        const QPointF right = bubble->mapToScene(QPointF(bubble->width(), bubble->height() / 2));
+        QVERIFY(right.x() < window->width() - 40);
+        tapAt(QPoint(window->width() - 20, int(right.y())));
+        QVERIFY2(!opened("messageMenu"), "a tap beside the bubble does nothing");
+    }
+
+    // Swiping a message to the left still replies, without the menu.
+    void swipeRepliesWithoutMenu()
+    {
+        QQuickItem *row = messageRow([](QQuickItem *r) {
+            return r->property("kind").toString() == QLatin1String("text") && listOf(r, "attachments").isEmpty();
+        });
+        QVERIFY(row);
+        auto *chat = chatPage();
+        QObject *composer = composerOf(chat);
+        QVERIFY(composer);
+        QVERIFY(composer->property("replyTo").isNull() || !composer->property("replyTo").value<QVariantMap>().size());
+        QPoint pt = centerOf(bubbleOf(row));
+        QTest::touchEvent(window, touch).press(0, pt, window);
+        for (int i = 0; i < 12; ++i) {
+            QTest::qWait(16);
+            pt.rx() -= 9;
+            QTest::touchEvent(window, touch).move(0, pt, window);
         }
-        QVERIFY(bubble);
-        tap(bubble);
-        QVERIFY2(!opened("messageMenu"), "a tap must not open the message menu");
+        QTest::qWait(16);
+        QTest::touchEvent(window, touch).release(0, pt, window);
+        QTest::qWait(400);
+        QVERIFY2(!opened("messageMenu"), "a swipe does not open the menu");
+        QVERIFY2(composer->property("replyTo").value<QVariantMap>().size() > 0, "a swipe to the left replies");
+        QMetaObject::invokeMethod(composer, "cancel");
+        QTest::qWait(100);
+    }
+
+    // A tap that stops the scrolling list only stops it.
+    void tapStopsScrollingOnly()
+    {
+        openChat("Wander");
+        auto *list = chatPage()->findChild<QQuickItem *>(QStringLiteral("messageList"));
+        QVERIFY(list);
+        QPoint pt(window->width() / 2, int(window->height() * 0.3));
+        QTest::touchEvent(window, touch).press(0, pt, window);
+        for (int i = 0; i < 8; ++i) {
+            QTest::qWait(10);
+            pt.ry() += 45;
+            QTest::touchEvent(window, touch).move(0, pt, window);
+        }
+        QTest::touchEvent(window, touch).release(0, pt, window);
+        QTest::qWait(30);
+        QVERIFY2(list->property("moving").toBool(), "the list scrolls on after the flick");
+        QQuickItem *row = messageRow([](QQuickItem *r) { return r->property("actionable").toBool(); });
+        QVERIFY(row);
+        const QPoint at = centerOf(bubbleOf(row));
+        QTest::touchEvent(window, touch).press(0, at, window);
+        QTest::qWait(60);
+        QTest::touchEvent(window, touch).release(0, at, window);
+        QTest::qWait(400);
+        QVERIFY2(!opened("messageMenu"), "the tap only stopped the list");
+    }
+
+    // A picture and a link in a message keep their own tap: the viewer, the person; no menu.
+    void picturesAndLinksKeepTheirTap()
+    {
+        openChat("Wander");
+        QQuickItem *photo = nullptr;
+        for (int i = 0; i < 40 && !photo; ++i) {
+            QQuickItem *row = rowOf("messageList", i);
+            if (!row || listOf(row, "images").isEmpty())
+                continue;
+            scrollTo(i);
+            row = rowOf("messageList", i);
+            QList<QQuickItem *> images;
+            itemsWhere(row, [](QQuickItem *it) { return it->inherits("QQuickImage") && it->width() > 100; }, images);
+            photo = images.value(0);
+        }
+        QVERIFY(photo);
+        tap(photo);
+        QQuickItem *viewer = topLayer();
+        QVERIFY2(viewer && QByteArray(viewer->metaObject()->className()).startsWith("ImageViewerPage"), "a tap on a picture opens the viewer");
+        QVERIFY2(!opened("messageMenu"), "a tap on a picture does not open the menu");
+        auto *pageStack = window->property("pageStack").value<QObject *>();
+        QMetaObject::invokeMethod(pageStack->property("layers").value<QObject *>(), "clear");
+        QTest::qWait(500);
+        QVERIFY(!topLayer());
+
+        // A mention of someone else ("@Ben Schulz") is a link: it shows the person.
+        QPoint link;
+        for (int i = 0; i < 40 && link.isNull(); ++i) {
+            QQuickItem *row = rowOf("messageList", i);
+            if (!row || listOf(row, "mentions").isEmpty())
+                continue;
+            scrollTo(i);
+            row = rowOf("messageList", i);
+            QList<QQuickItem *> labels;
+            itemsWhere(row, [](QQuickItem *it) { return it->inherits("QQuickText"); }, labels);
+            for (auto *label : std::as_const(labels)) {
+                for (int y = 2; y < label->height() && link.isNull(); y += 4) {
+                    for (int x = 2; x < label->width() && link.isNull(); x += 4) {
+                        QString href;
+                        QMetaObject::invokeMethod(label, "linkAt", Q_RETURN_ARG(QString, href), Q_ARG(qreal, x), Q_ARG(qreal, y));
+                        if (href.startsWith(QLatin1String("mention:")) && href.mid(8) != SigmoModels::api()->property("aci").toString())
+                            link = label->mapToScene(QPointF(x + 2, y)).toPoint();
+                    }
+                }
+            }
+        }
+        QVERIFY(!link.isNull());
+        tapAt(link);
+        QQuickItem *person = topLayer();
+        QVERIFY2(person && person->property("threadId").toString().startsWith(QLatin1String("c:")), "a tap on a mention shows the person");
+        QVERIFY2(!opened("messageMenu"), "a tap on a link does not open the menu");
         QMetaObject::invokeMethod(window, "closeThread");
         QTest::qWait(300);
+    }
+
+    // A tap on the reactions shows who reacted; it changes no reaction.
+    void reactionsShowWhoReacted()
+    {
+        openChat("Wander");
+        // The newest message with reactions, from the model (its row may not be built yet).
+        auto *list = chatPage()->findChild<QQuickItem *>(QStringLiteral("messageList"));
+        auto *model = list->property("model").value<QObject *>();
+        int index = -1;
+        for (int i = 0; i < 60 && index < 0; ++i) {
+            QVariantMap m;
+            QMetaObject::invokeMethod(model, "get", Q_RETURN_ARG(QVariantMap, m), Q_ARG(int, i));
+            if (!m.value(QStringLiteral("reactions")).toList().isEmpty())
+                index = i;
+        }
+        QVERIFY(index >= 0);
+        scrollTo(index);
+        QQuickItem *row = rowOf("messageList", index);
+        QVERIFY(row);
+        const QVariantList before = listOf(row, "reactions");
+        int people = 0;
+        for (const auto &r : before)
+            people += r.toMap().value(QStringLiteral("authors")).toList().size();
+        QList<QQuickItem *> pills;
+        itemsNamed(row, QStringLiteral("reactionPill"), pills);
+        QVERIFY(!pills.isEmpty());
+        tap(pills.first());
+        QVERIFY(opened("messageMenu"));
+        auto *menu = find("messageMenu")->property("item").value<QObject *>();
+        QVERIFY(menu && menu->property("showingReactions").toBool());
+        auto *reactors = qobject_cast<QQuickItem *>(focusPart("reactorList"));
+        QVERIFY(reactors);
+        QCOMPARE(reactors->property("count").toInt(), people);
+        QTRY_VERIFY(reactors->height() >= reactors->property("implicitHeight").toReal() - 1 || reactors->height() > 100);
+        // A tab per emoji besides "all".
+        QList<QQuickItem *> tabs;
+        itemsNamed(window->contentItem(), QStringLiteral("reactionTab"), tabs);
+        QCOMPARE(tabs.size(), before.size() + 1);
+        tap(tabs.last());
+        QCOMPARE(reactors->property("count").toInt(), before.last().toMap().value(QStringLiteral("authors")).toList().size());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::qWait(300);
+        QCOMPARE(listOf(rowOf("messageList", index), "reactions"), before);
+    }
+
+    // A long press selects; taps then select and deselect; back and the X end the selection. Delete offers "for
+    // everyone" only while every selected message is our own and recent.
+    void longPressSelects()
+    {
+        openChat("Mia");
+        auto *chat = chatPage();
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        QQuickItem *own = messageRow([now](QQuickItem *r) {
+            return r->property("actionable").toBool() && r->property("outgoing").toBool() && !r->property("deleted").toBool()
+                && now - r->property("timestamp").toLongLong() < 23 * 3600 * 1000;
+        });
+        QQuickItem *theirs = messageRow([](QQuickItem *r) {
+            return r->property("actionable").toBool() && !r->property("outgoing").toBool() && listOf(r, "attachments").isEmpty();
+        });
+        QVERIFY(own && theirs);
+        longPress(bubbleOf(own));
+        QVERIFY2(!opened("messageMenu"), "a long press does not open the menu");
+        QCOMPARE(chat->property("selection").toList().size(), 1);
+        QVERIFY(own->property("checked").toBool());
+        auto *count = chat->findChild<QQuickItem *>(QStringLiteral("selectionCount"));
+        auto *end = chat->findChild<QQuickItem *>(QStringLiteral("endSelectionButton"));
+        QVERIFY(end && end->isVisible() && count && count->isVisible());
+
+        // Own and recent only: for everyone and for me.
+        auto *deleteButton = chat->findChild<QQuickItem *>(QStringLiteral("deleteSelectionButton"));
+        QVERIFY(deleteButton && deleteButton->isVisible());
+        tap(deleteButton);
+        QVERIFY(opened("deleteDialog"));
+        auto *dialog = find("deleteDialog")->property("item").value<QObject *>();
+        QVERIFY(dialog->property("forEveryone").toBool());
+        QVERIFY(buttonOf(find("deleteForEveryone")));
+        QVERIFY(buttonOf(find("deleteForMe")));
+        closePopup("deleteDialog");
+
+        // With someone else's message: for me only.
+        tap(bubbleOf(theirs));
+        QCOMPARE(chat->property("selection").toList().size(), 2);
+        QVERIFY(!opened("messageMenu"));
+        tap(deleteButton);
+        QVERIFY(opened("deleteDialog"));
+        QVERIFY(!dialog->property("forEveryone").toBool());
+        QVERIFY(!buttonOf(find("deleteForEveryone")));
+        QVERIFY(buttonOf(find("deleteForMe")));
+        closePopup("deleteDialog");
+        QCOMPARE(chat->property("selection").toList().size(), 2);
+
+        // A tap deselects; swiping is off while selecting.
+        tap(bubbleOf(theirs));
+        QCOMPARE(chat->property("selection").toList().size(), 1);
+        QVERIFY(!theirs->property("checked").toBool());
+
+        // The system back ends the selection first.
+        auto *chatBack = chat->findChild<QObject *>(QStringLiteral("chatSystemBack"));
+        QVERIFY(chatBack->property("active").toBool());
+        QMetaObject::invokeMethod(chatBack, "triggered");
+        QCOMPARE(chat->property("selection").toList().size(), 0);
+        QVERIFY(!end->isVisible());
+        QVERIFY(!chatBack->property("active").toBool());
+
+        // The X ends it too.
+        longPress(bubbleOf(theirs));
+        QCOMPARE(chat->property("selection").toList().size(), 1);
+        QVERIFY(end->isVisible());
+        tap(end);
+        QCOMPARE(chat->property("selection").toList().size(), 0);
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
+    // The menu stays inside the window and its parts do not cover each other: on the newest, a middle and the
+    // topmost message on screen, on who reacted, upright, lying and small, and after turning the phone.
+    void menuFitsWindow()
+    {
+        const QList<QSize> sizes{{415, 920}, {920, 415}, {360, 560}};
+        for (const QSize &size : sizes) {
+            window->resize(size);
+            QTest::qWait(400);
+            for (const char *title : {"Mia", "Wander"}) {
+                openChat(title);
+                auto *chat = chatPage();
+                for (const char *which : {"newest", "middle", "oldest"}) {
+                    QMetaObject::invokeMethod(chat, "previewMenu", Q_ARG(QVariant, false), Q_ARG(QVariant, QString::fromLatin1(which)));
+                    QTRY_VERIFY(opened("messageMenu"));
+                    QTest::qWait(300);
+                    checkMenuPlacement(QStringLiteral("%1 %2x%3 %4").arg(QString::fromLatin1(title)).arg(size.width()).arg(size.height()).arg(QString::fromLatin1(which)));
+                    closePopup("messageMenu");
+                }
+            }
+            QMetaObject::invokeMethod(chatPage(), "previewReactions");
+            QTRY_VERIFY(opened("messageMenu"));
+            QTest::qWait(300);
+            checkMenuPlacement(QStringLiteral("reactions %1x%2").arg(size.width()).arg(size.height()));
+            // Turned while open.
+            window->resize(size.transposed());
+            QTest::qWait(600);
+            if (opened("messageMenu"))
+                checkMenuPlacement(QStringLiteral("reactions turned to %1x%2").arg(size.height()).arg(size.width()));
+            closePopup("messageMenu");
+            QMetaObject::invokeMethod(window, "closeThread");
+            QTest::qWait(300);
+        }
+        window->resize(415, 920);
+        QTest::qWait(400);
     }
 
     void tapOnAuthorShowsPerson()

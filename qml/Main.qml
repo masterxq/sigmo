@@ -596,8 +596,10 @@ Kirigami.ApplicationWindow {
     function preview(state, arg) {
         if (!previewHooks)
             return false;
-        if (chatPage)
+        if (chatPage) {
             chatPage.closePopups();
+            chatPage.clearSelection();
+        }
         captchaDialog.close();
         confirmation.close();
         // Hints of an earlier state (an incoming call, say) would show in the next ones.
@@ -611,7 +613,7 @@ Kirigami.ApplicationWindow {
                 chatListPage.showArchive = state === "archive";
                 chatListPage.previewSearch(state === "listsearch" ? arg : "");
             }
-            if (pageStack.depth > 1 && state !== "chat" && state !== "back" && state !== "menu" && state !== "details" && state !== "person" && state !== "reactions" && state !== "search" && state !== "call" && state !== "copied")
+            if (pageStack.depth > 1 && state !== "chat" && state !== "back" && !state.startsWith("menu") && state !== "whoreacted" && state !== "select" && state !== "details" && state !== "person" && state !== "reactions" && state !== "search" && state !== "call" && state !== "copied")
                 closeThread();
         }
         switch (state) {
@@ -643,6 +645,20 @@ Kirigami.ApplicationWindow {
         case "menu":
             openThread(arg);
             return chatPage ? chatPage.previewMenu(false) : false;
+        case "menu-newest":
+        case "menu-middle":
+        case "menu-oldest":
+            // The menu on the newest, middle or topmost message on screen.
+            openThread(arg);
+            return chatPage ? chatPage.previewMenu(false, state.substring(5)) : false;
+        case "whoreacted":
+            // Who reacted to the newest message on screen with reactions.
+            openThread(arg);
+            return chatPage ? chatPage.previewReactions() : false;
+        case "select":
+            // Selecting: the two newest messages with a menu.
+            openThread(arg);
+            return chatPage ? chatPage.previewSelect() : false;
         case "reactions":
             openThread(arg);
             return chatPage ? chatPage.previewMenu(true) : false;

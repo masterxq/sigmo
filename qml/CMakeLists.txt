@@ -28,6 +28,7 @@ qt_add_qml_module(sigmo_qml
         components/GroupCallBar.qml
         components/LazyPopup.qml
         components/MessageDelegate.qml
+        components/MessageFocus.qml
         components/MuteSheet.qml
         components/PendingCommand.qml
         components/PollDialog.qml
