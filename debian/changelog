@@ -7,5 +7,12 @@ sigmo (0.1.0) UNRELEASED; urgency=medium
     press selects messages to copy or delete.
   * Composer: chosen pictures are shown as previews before sending; a tap
     shows one large.
+  * Notifications stay when Sigmo quits, go when signing out, stay silent when
+    only their count changes, and show no names on the lock screen.
+  * Phone book: thousands of entries no longer block the window; pictures are
+    loaded for rows on screen only.
+  * Dark and light colors: more contrast for symbols and text in the accent.
+  * Chats: the newest message keeps its gap to the input field.
+  * New chat: the list opens at its beginning.
 
  -- masterxq <masterxq@users.noreply.github.com>  Thu, 26 Nov 2026 21:40:00 +0100

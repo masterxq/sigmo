@@ -38,6 +38,7 @@ qt_add_qml_module(sigmo_qml
         components/SettingComboBox.qml
         components/SettingSwitch.qml
         components/StatusTicks.qml
+        components/StayAtTop.qml
         components/StickerPicker.qml
         components/Style.qml
         components/SyncText.qml

@@ -536,7 +536,6 @@ Kirigami.Page {
         clip: true
         cacheBuffer: Kirigami.Units.gridUnit * 30
         boundsBehavior: Flickable.StopAtBounds
-        bottomMargin: Kirigami.Units.smallSpacing
         topMargin: Kirigami.Units.largeSpacing
         QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
         // True while the newest message is (nearly) on screen.
@@ -605,13 +604,15 @@ Kirigami.Page {
         // Typing bubble sits below the newest message.
         header: Item {
             width: ListView.view.width
-            height: messages.typingNames.length > 0 ? typingBubble.height + Kirigami.Units.largeSpacing : 0
-            visible: height > 0
+            // The gap below the newest message is part of the list: positionViewAtBeginning() leaves margins out.
+            height: Kirigami.Units.smallSpacing + (messages.typingNames.length > 0 ? typingBubble.height + Kirigami.Units.smallSpacing : 0)
             Rectangle {
                 id: typingBubble
+                visible: messages.typingNames.length > 0
                 anchors.left: parent.left
                 anchors.leftMargin: Kirigami.Units.largeSpacing
                 anchors.bottom: parent.bottom
+                anchors.bottomMargin: Kirigami.Units.smallSpacing
                 width: dots.width + Kirigami.Units.largeSpacing * 3
                 height: Math.round(Kirigami.Units.gridUnit * 2)
                 radius: Style.bubbleRadius

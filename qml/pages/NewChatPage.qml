@@ -84,6 +84,10 @@ Kirigami.ScrollablePage {
 
     ListView {
         id: list
+        objectName: "newChatList"
+        StayAtTop {
+            view: list
+        }
         model: ContactModel {
             id: contacts
             filterText: page.query

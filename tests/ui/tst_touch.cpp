@@ -1296,6 +1296,68 @@ private Q_SLOTS:
         QTest::qWait(300);
     }
 
+    // A chat page that is built with its messages already there shows them, the newest one with a gap to the input field.
+    void newPageShowsNewestMessage()
+    {
+        QSet<QString> chats;
+        for (const auto &t : session->core()->query({{QStringLiteral("q"), QStringLiteral("threads")}}).toArray())
+            chats << t.toObject().value(QLatin1String("id")).toString();
+        QVERIFY(chats.size() > 5);
+        QStringList wrong;
+        for (const QString &chat : std::as_const(chats)) {
+            QMetaObject::invokeMethod(window, "closeThread");
+            QTest::qWait(50);
+            QMetaObject::invokeMethod(window, "openThread", Q_ARG(QVariant, chat));
+            QTest::qWait(1300);
+            auto *list = chatPage()->findChild<QQuickItem *>(QStringLiteral("messageList"));
+            if (list->property("count").toInt() == 0)
+                continue;
+            QQuickItem *row = rowOf("messageList", 0);
+            const qreal gap = row ? list->height() - row->mapToItem(list, QPointF(0, row->height())).y() : -1000;
+            if (gap < 2 || gap > 20)
+                wrong << QStringLiteral("%1: %2").arg(SigmoModels::api()->thread(chat).value(QStringLiteral("title")).toString()).arg(gap);
+        }
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(QStringLiteral(", "))));
+        QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
+    // Lists at their beginning stay there when something arrives above the first row.
+    void listsStayAtBeginning()
+    {
+        auto *chats = qobject_cast<QQuickItem *>(find("threadList"));
+        QVERIFY(chats);
+        // Short enough to scroll.
+        window->resize(415, 520);
+        QMetaObject::invokeMethod(chats, "positionViewAtBeginning");
+        QTest::qWait(300);
+        QVERIFY(chats->property("atYBeginning").toBool());
+        for (const char *title : {"Lena", "Mia"}) {
+            SigmoModels::api()->sendMessage(session->threadByTitle(QString::fromLatin1(title)), QStringLiteral("Bis gleich"));
+            QTest::qWait(900);
+            QVERIFY2(chats->property("atYBeginning").toBool(), title);
+        }
+
+        QMetaObject::invokeMethod(window, "openLayer", Q_ARG(QVariant, QStringLiteral("pages/NewChatPage.qml")), Q_ARG(QVariant, QVariant()));
+        QTest::qWait(800);
+        QQuickItem *page = topLayer();
+        QVERIFY(page);
+        auto *people = page->findChild<QQuickItem *>(QStringLiteral("newChatList"));
+        QVERIFY(people);
+        QVERIFY(people->property("atYBeginning").toBool());
+        session->settings()->setAddressBookEnabled(true);
+        QTest::qWait(900);
+        QVERIFY2(people->property("atYBeginning").toBool(), "the phone book arrived");
+        // The heading of the list grows.
+        page->setProperty("notFound", true);
+        QTest::qWait(500);
+        QVERIFY2(people->property("atYBeginning").toBool(), "the note above the list");
+        session->settings()->setAddressBookEnabled(false);
+        QMetaObject::invokeMethod(window->property("pageStack").value<QObject *>()->property("layers").value<QObject *>(), "clear");
+        window->resize(415, 920);
+        QTest::qWait(500);
+    }
+
     // Text and symbols in the accent are readable on the background, a bubble and an area tinted with the accent.
     void accentIsReadable()
     {
