@@ -4,13 +4,18 @@
 #include "SigmoApi.h"
 #include "SigmoModels.h"
 #include "demo/DemoSession.h"
+#include "platform/Settings.h"
 
+#include <cmath>
 #include <functional>
 
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
 
+#include <QFile>
 #include <QImage>
+#include <QPalette>
+#include <QSet>
 #include <QJSValue>
 #include <QJsonArray>
 #include <QPointer>
@@ -24,6 +29,7 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QStyleHints>
+#include <QTemporaryDir>
 #include <QDateTime>
 #include <QTest>
 
@@ -1287,6 +1293,46 @@ private Q_SLOTS:
         QVERIFY2(bottom <= field->mapToScene(QPointF(0, 0)).y(), "the confirmation is above the message field");
         QTRY_VERIFY_WITH_TIMEOUT(!tip->property("visible").toBool(), 3000);
         QMetaObject::invokeMethod(window, "closeThread");
+        QTest::qWait(300);
+    }
+
+    // Text and symbols in the accent are readable on the background, a bubble and an area tinted with the accent.
+    void accentIsReadable()
+    {
+        QObject *style = engine->singletonInstance<QObject *>("org.sigmo.ui", "Style");
+        QVERIFY(style);
+        const auto luminance = [](const QColor &c) {
+            const auto linear = [](double v) { return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+            return 0.2126 * linear(c.redF()) + 0.7152 * linear(c.greenF()) + 0.0722 * linear(c.blueF());
+        };
+        const auto mix = [](const QColor &a, const QColor &b, float t) {
+            return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t, a.greenF() + (b.greenF() - a.greenF()) * t, a.blueF() + (b.blueF() - a.blueF()) * t);
+        };
+        QTemporaryDir dir;
+        const QPalette before = QGuiApplication::palette();
+        for (const bool dark : {true, false}) {
+            const QColor back(dark ? QStringLiteral("#202326") : QStringLiteral("#eff0f1"));
+            const QColor front(dark ? QStringLiteral("#fcfcfc") : QStringLiteral("#232629"));
+            // The theme of the style follows the color scheme of the application.
+            const QString scheme = dir.filePath(dark ? QStringLiteral("dark.colors") : QStringLiteral("light.colors"));
+            {
+                QFile file(scheme);
+                QVERIFY(file.open(QIODevice::WriteOnly));
+                for (const char *set : {"Window", "View"})
+                    file.write(QStringLiteral("[Colors:%1]\nBackgroundNormal=%2\nForegroundNormal=%3\n").arg(QLatin1String(set), back.name(), front.name()).toUtf8());
+            }
+            qApp->setProperty("KDE_COLOR_SCHEME_PATH", scheme);
+            QGuiApplication::setPalette(QPalette(back));
+            QTRY_COMPARE(style->property("dark").toBool(), dark);
+            const QColor text = style->property("accentText").value<QColor>();
+            const QColor accent = style->property("accent").value<QColor>();
+            for (const QColor &area : {back, mix(back, front, 0.075f), mix(back, accent, 0.2f)}) {
+                const double a = luminance(text) + 0.05, b = luminance(area) + 0.05;
+                QVERIFY2(std::max(a, b) / std::min(a, b) >= 4.5, qPrintable(area.name()));
+            }
+        }
+        qApp->setProperty("KDE_COLOR_SCHEME_PATH", QVariant());
+        QGuiApplication::setPalette(before);
         QTest::qWait(300);
     }
 

@@ -76,7 +76,7 @@ ColumnLayout {
                     QQC2.Label {
                         visible: !root.poll.ended
                         text: root.poll.multiple ? (option.modelData.mine ? "☑" : "☐") : (option.modelData.mine ? "◉" : "○")
-                        color: option.modelData.mine ? (root.outgoing ? "white" : Style.accent) : root.subtleColor
+                        color: option.modelData.mine ? (root.outgoing ? "white" : Style.accentText) : root.subtleColor
                     }
                     QQC2.Label {
                         Layout.fillWidth: true
@@ -107,7 +107,7 @@ ColumnLayout {
                         width: parent.width * (option.modelData.votes || 0) / root.maxVotes
                         height: parent.height
                         radius: parent.radius
-                        color: root.outgoing ? "white" : Style.accent
+                        color: root.outgoing ? "white" : Style.accentText
                     }
                 }
             }

@@ -439,7 +439,7 @@ Kirigami.Page {
                         elide: Text.ElideRight
                         maximumLineCount: 1
                         font.pointSize: Style.smallPt
-                        color: messages.typingNames.length > 0 ? Style.accent : Kirigami.Theme.disabledTextColor
+                        color: messages.typingNames.length > 0 ? Style.accentText : Kirigami.Theme.disabledTextColor
                         text: {
                             const t = messages.typingNames;
                             if (t.length === 1)

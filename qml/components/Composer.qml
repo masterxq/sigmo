@@ -285,13 +285,13 @@ QQC2.Control {
                 Layout.fillHeight: true
                 implicitWidth: 3
                 radius: 1.5
-                color: root.editing ? Kirigami.Theme.neutralTextColor : Style.accent
+                color: root.editing ? Kirigami.Theme.neutralTextColor : Style.accentText
             }
             Kirigami.Icon {
                 source: root.editing ? "document-edit" : "mail-reply-sender"
                 implicitWidth: Kirigami.Units.iconSizes.small
                 implicitHeight: implicitWidth
-                color: root.editing ? Kirigami.Theme.neutralTextColor : Style.accent
+                color: root.editing ? Kirigami.Theme.neutralTextColor : Style.accentText
             }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -505,7 +505,7 @@ QQC2.Control {
                         radius: Math.min(height / 2, Kirigami.Units.gridUnit * 1.2)
                         color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.07)
                         border.width: field.activeFocus ? 1 : 0
-                        border.color: Style.accent
+                        border.color: Style.accentText
                     }
                     Keys.onPressed: event => {
                         // Enter or Tab takes the first suggestion while "@…" is typed.

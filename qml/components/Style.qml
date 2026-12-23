@@ -7,9 +7,14 @@ import org.sigmo.models
 // Shared colors and sizes. Outgoing bubbles use a fixed blue so chats look the same in every color scheme;
 // everything else follows the Kirigami theme (light and dark).
 QtObject {
+    readonly property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
+    // Areas with white text or symbols on them.
     readonly property color accent: "#3a76f0"
     readonly property color accentPressed: "#2c5fcc"
     readonly property color textOnAccent: "white"
+    // Text and symbols in the accent on the background of the theme, also on a bubble or tinted with the accent:
+    // the accent itself has too little contrast there in either scheme.
+    readonly property color accentText: dark ? "#8db4ff" : "#2653b5"
     readonly property color outgoingBubble: accent
     readonly property color outgoingText: "white"
     readonly property color outgoingSubtle: Qt.rgba(1, 1, 1, 0.78)

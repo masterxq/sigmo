@@ -528,7 +528,7 @@ Kirigami.Page {
                     radius: width / 2
                     color: "transparent"
                     border.width: 2
-                    border.color: Style.accent
+                    border.color: Style.accentText
                     visible: Sigmo.activeThread === railItem.threadId
                 }
                 ThreadAvatar {

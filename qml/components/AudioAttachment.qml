@@ -106,7 +106,7 @@ QQC2.Control {
                         implicitWidth: Kirigami.Units.iconSizes.smallMedium
                         implicitHeight: implicitWidth
                         source: root.playing ? "media-playback-pause" : root.ready ? "media-playback-start" : "download"
-                        color: root.outgoing ? "white" : Style.accent
+                        color: root.outgoing ? "white" : Style.accentText
                         isMask: true
                     }
                     QQC2.BusyIndicator {

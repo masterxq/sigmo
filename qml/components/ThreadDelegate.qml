@@ -92,7 +92,7 @@ QQC2.ItemDelegate {
                 QQC2.Label {
                     text: root.timeText
                     font.pointSize: Style.smallPt
-                    color: root.unread > 0 && !root.muted ? Style.accent : Kirigami.Theme.disabledTextColor
+                    color: root.unread > 0 && !root.muted ? Style.accentText : Kirigami.Theme.disabledTextColor
                     font.weight: root.unread > 0 ? Font.DemiBold : Font.Normal
                 }
             }
@@ -113,7 +113,7 @@ QQC2.ItemDelegate {
                 StatusTicks {
                     visible: parent.showStatus && root.lastStatus.length > 0 && root.lastStatus !== "failed"
                     status: root.lastStatus
-                    color: root.lastStatus === "read" ? Style.accent : Kirigami.Theme.disabledTextColor
+                    color: root.lastStatus === "read" ? Style.accentText : Kirigami.Theme.disabledTextColor
                 }
                 QQC2.Label {
                     id: snippet
@@ -122,7 +122,7 @@ QQC2.ItemDelegate {
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.95
-                    color: root.typing.length > 0 ? Style.accent : Kirigami.Theme.disabledTextColor
+                    color: root.typing.length > 0 ? Style.accentText : Kirigami.Theme.disabledTextColor
                     font.italic: root.typing.length > 0
                     text: {
                         if (root.typing.length > 0)

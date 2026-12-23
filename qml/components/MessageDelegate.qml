@@ -688,7 +688,7 @@ Item {
                                                 implicitWidth: Kirigami.Units.iconSizes.smallMedium
                                                 implicitHeight: implicitWidth
                                                 source: fileItem.modelData.state === "ready" ? "document-open" : "download"
-                                                color: root.outgoing ? "white" : Style.accent
+                                                color: root.outgoing ? "white" : Style.accentText
                                                 isMask: true
                                                 visible: fileItem.modelData.state !== "loading"
                                             }
@@ -739,7 +739,7 @@ Item {
                                             implicitWidth: Kirigami.Units.iconSizes.smallMedium
                                             implicitHeight: implicitWidth
                                             source: viewOnceItem.viewed ? "view-hidden" : viewOnceItem.mime.startsWith("video/") ? "media-playback-start" : "view-preview"
-                                            color: root.outgoing ? "white" : Style.accent
+                                            color: root.outgoing ? "white" : Style.accentText
                                             isMask: true
                                         }
                                         QQC2.Label {
@@ -783,7 +783,7 @@ Item {
                                             implicitWidth: Kirigami.Units.iconSizes.medium
                                             implicitHeight: implicitWidth
                                             source: "user-identity"
-                                            color: root.outgoing ? "white" : Style.accent
+                                            color: root.outgoing ? "white" : Style.accentText
                                             isMask: true
                                         }
                                         ColumnLayout {
@@ -828,7 +828,7 @@ Item {
                                 Layout.maximumWidth: root.maxBubbleWidth - bubble.pad * 2
                                 text: root.deleted ? (root.outgoing ? i18n("You deleted this message.") : i18n("This message was deleted."))
                                     : root.highlightText.length > 0 && root.body.toLowerCase().includes(root.highlightText.toLowerCase())
-                                      ? Style.highlight(root.body, root.highlightText, root.outgoing ? "#ffe680" : Style.accent)
+                                      ? Style.highlight(root.body, root.highlightText, root.outgoing ? "#ffe680" : Style.accentText)
                                       : Style.richText(root.body, root.mentions, root.styles, root.spoilersRevealed)
                                 textFormat: root.deleted ? Text.PlainText : Text.StyledText
                                 wrapMode: Text.Wrap
@@ -1014,7 +1014,7 @@ Item {
             implicitHeight: implicitWidth
             source: "mail-reply-sender"
             opacity: Math.min(1, -swipe.offset / swipe.threshold)
-            color: swipe.offset <= -swipe.threshold ? Style.accent : Kirigami.Theme.disabledTextColor
+            color: swipe.offset <= -swipe.threshold ? Style.accentText : Kirigami.Theme.disabledTextColor
         }
     }
 

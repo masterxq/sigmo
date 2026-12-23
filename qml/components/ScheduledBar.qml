@@ -56,7 +56,7 @@ QQC2.ItemDelegate {
             implicitWidth: Kirigami.Units.iconSizes.small
             implicitHeight: implicitWidth
             source: "chronometer"
-            color: Style.accent
+            color: Style.accentText
         }
         QQC2.Label {
             Layout.fillWidth: true
@@ -99,7 +99,7 @@ QQC2.ItemDelegate {
                             text: Style.formatDayTime(entry.modelData.at)
                             font.weight: Font.DemiBold
                             font.pointSize: Style.smallPt
-                            color: Style.accent
+                            color: Style.accentText
                         }
                         QQC2.Label {
                             Layout.fillWidth: true
