@@ -9,14 +9,43 @@
 #include "SigmoModels.h"
 #include "ThreadListModel.h"
 #include "platform/AddressBook.h"
+#include "demo/DemoPhoneBook.h"
 #include "demo/DemoSession.h"
 #include "platform/ContactDirectory.h"
 #include "platform/Settings.h"
 
+#include <QAbstractListModel>
 #include <QDateTime>
+#include <QImage>
 #include <QJsonArray>
 #include <QSignalSpy>
 #include <QTest>
+
+// A phone book that counts the pictures it is asked for.
+class PicturesModel : public QAbstractListModel
+{
+public:
+    mutable int pictures = 0;
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : 200; }
+    QVariant data(const QModelIndex &index, int role) const override
+    {
+        switch (role) {
+        case Qt::DisplayRole:
+            return QStringLiteral("Person %1").arg(index.row(), 3, 10, QLatin1Char('0'));
+        case Qt::UserRole:
+            return QStringLiteral("test:/%1").arg(index.row());
+        case Qt::UserRole + 4:
+            return QStringList{QStringLiteral("+4930%1").arg(5000000 + index.row())};
+        case Qt::DecorationRole: {
+            ++pictures;
+            QImage image(4, 4, QImage::Format_RGB32);
+            image.fill(Qt::red);
+            return image;
+        }
+        }
+        return {};
+    }
+};
 
 class TestModels : public QObject
 {
@@ -506,6 +535,26 @@ private Q_SLOTS:
         session->settings()->setAddressBookEnabled(false);
         QVERIFY(!api->phoneBookActive());
         QCOMPARE(api->thread(kaiThread).value(QStringLiteral("title")).toString(), QStringLiteral("+49 151 00000114"));
+    }
+
+    // The list of "New chat" asks for the picture of a phone book row when it is shown, not for all of them.
+    void phoneBookPicturesOnDemand()
+    {
+        AddressBook &book = *session->addressBook();
+        PicturesModel people;
+        book.setSourceModel(&people);
+        session->settings()->setAddressBookEnabled(true);
+        ContactModel contacts;
+        contacts.setProperty("includePhoneBook", true);
+        QTRY_COMPARE(contacts.phoneBookCount(), 200);
+        contacts.setFilterText(QStringLiteral("Person"));
+        QCOMPARE(contacts.phoneBookCount(), 200);
+        QCOMPARE(people.pictures, 0);
+        const auto row = contacts.index(contacts.contactCount() + 7);
+        QVERIFY(row.data(ContactModel::AvatarRole).toString().startsWith(QStringLiteral("image://sigmo-phonebook/+49305000007/")));
+        QCOMPARE(people.pictures, 1);
+        session->settings()->setAddressBookEnabled(false);
+        book.setSourceModel(DemoPhoneBook::create(session));
     }
 
     // Last: the phone unlinks this device. As in Signal Desktop its chats, messages and names stay readable.

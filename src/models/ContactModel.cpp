@@ -48,8 +48,14 @@ QVariant ContactModel::data(const QModelIndex &index, int role) const
         return c.value(QStringLiteral("number")).toString();
     case UsernameRole:
         return c.value(QStringLiteral("username")).toString();
-    case AvatarRole:
-        return c.value(QStringLiteral("avatar")).toString();
+    case AvatarRole: {
+        // Asked per row on screen: the first question for a phone book picture loads it.
+        ContactDirectory *dir = SigmoApi::instance() ? SigmoApi::instance()->contacts() : nullptr;
+        if (!dir)
+            return QString();
+        return phoneBook ? dir->phoneBookPhotoUrl(c.value(QStringLiteral("number")).toString())
+                         : dir->avatar(aci, c.value(QStringLiteral("avatar")).toString());
+    }
     case BlockedRole:
         return c.value(QStringLiteral("blocked")).toBool();
     case SelectedRole:
@@ -141,7 +147,7 @@ void ContactModel::reload()
                                       {QStringLiteral("name"), name},
                                       {QStringLiteral("number"), c.number},
                                       {QStringLiteral("username"), c.username},
-                                      {QStringLiteral("avatar"), dir->avatar(c.aci, c.avatar)},
+                                      {QStringLiteral("avatar"), c.avatar},
                                       {QStringLiteral("blocked"), c.blocked}});
         }
         std::sort(m_rows.begin(), m_rows.end(), [](const auto &a, const auto &b) {
@@ -152,7 +158,6 @@ void ContactModel::reload()
     if (m_includePhoneBook && dir && dir->phoneBookActive()) {
         for (auto e : dir->phoneBookEntries(m_filter, true)) {
             e.insert(QStringLiteral("kind"), QStringLiteral("phonebook"));
-            e.insert(QStringLiteral("avatar"), dir->phoneBookPhotoUrl(e.value(QStringLiteral("number")).toString()));
             m_rows.append(e);
             ++m_phoneBookCount;
         }
