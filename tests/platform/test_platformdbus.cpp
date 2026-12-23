@@ -21,6 +21,9 @@
 #include <QSignalSpy>
 #include <QTest>
 
+#include <algorithm>
+#include <memory>
+
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
@@ -544,6 +547,8 @@ private Q_SLOTS:
         QCOMPARE(server.shown[1].replaces, 0u);
         QCOMPARE(server.shown[1].summary, u"Alice (2)"_s);
         QCOMPARE(server.shown[1].body, u"Hi\nHow are you?"_s);
+        QCOMPARE(server.shown[0].hints.value(u"x-kde-public-summary"_s).toString(), u"New message"_s);
+        QCOMPARE(server.shown[1].hints.value(u"x-kde-public-summary"_s).toString(), u"2 new messages"_s);
         alice = server.shown[1].id;
 
         notify(u"g:friends"_s, 3, u"Bob"_s, u"Yo"_s, u"Friends"_s);
@@ -660,6 +665,8 @@ private Q_SLOTS:
         QTRY_COMPARE(server.shown.last().body, u"3 new messages"_s);
         QCOMPARE(server.shown.last().replaces, shared);
         QCOMPARE(server.shown.last().timeout, 0);
+        QCOMPARE(server.shown.last().hints.value(u"x-kde-public-summary"_s).toString(), u"3 new messages"_s);
+        QVERIFY(server.shown.last().hints.value(u"x-kde-silent-update"_s).toBool());
         server.expiryTimer(shared);
         QTest::qWait(50);
         QVERIFY(!server.closed.contains(shared));
@@ -693,6 +700,90 @@ private Q_SLOTS:
         }
         std::sort(asked.begin(), asked.end());
         QCOMPARE(asked, (QList<qint64>{3, 5}));
+        QVERIFY(notifier.activeThreads().isEmpty());
+
+        bus.unregisterService(u"org.freedesktop.Notifications"_s);
+        bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
+    }
+
+    // Quitting withdraws nothing whose reason is still there (unread messages, a missed call, a failure); a tap then
+    // starts Sigmo. What only the running program can keep true goes: a ringing call, a group call to join.
+    void notifierLeavesNotificationsBehind()
+    {
+        FakeNotifications server;
+        QDBusConnection bus = fakeBus();
+        QGuiApplication::setDesktopFileName(u"org.sigmo.Sigmo"_s);
+        QVERIFY(bus.registerObject(u"/org/freedesktop/Notifications"_s, &server, QDBusConnection::ExportScriptableContents));
+        QVERIFY(bus.registerService(u"org.freedesktop.Notifications"_s));
+
+        QStringList log;
+        FakeCore core(&log);
+        core.queryReplies.insert(u"thread"_s, QJsonObject{{u"title"_s, u"Mia"_s}});
+        auto notifier = std::make_unique<Notifier>(&core);
+        const auto idOf = [&server](const QString &summary) {
+            const auto it = std::ranges::find(server.shown, summary, &FakeNotifications::Shown::summary);
+            return it == server.shown.end() ? 0u : it->id;
+        };
+        const auto call = [&core](const QString &id, const QString &state, const QString &reason = {}) {
+            core.emitEvent(u"call_state"_s, QJsonObject{{u"call_id"_s, id}, {u"thread"_s, u"c:mia"_s}, {u"direction"_s, u"incoming"_s},
+                                                        {u"state"_s, state}, {u"reason"_s, reason}, {u"connected_at"_s, 0}});
+        };
+        core.emitEvent(u"notify"_s, QJsonObject{{u"thread"_s, u"c:mia"_s}, {u"message_id"_s, 1}, {u"title"_s, u"Mia"_s}, {u"body"_s, u"Hi"_s}});
+        call(u"1"_s, u"ended"_s, u"missed"_s);
+        notifier->showFailure(u"Message not sent"_s, u"Open Sigmo"_s);
+        notifier->showProblem(u"Sigmo cannot receive messages"_s, u"No longer linked"_s);
+        core.emitEvent(u"notify"_s, QJsonObject{{u"thread"_s, u"g:family"_s}, {u"message_id"_s, 2}, {u"title"_s, u"Family"_s},
+                                                {u"kind"_s, u"group_call"_s}, {u"author"_s, u"mia"_s}, {u"sender_name"_s, u"Mia"_s}});
+        call(u"2"_s, u"incoming"_s);
+        QTRY_COMPARE(server.shown.size(), 6);
+        for (const auto &shown : std::as_const(server.shown)) {
+            QCOMPARE(shown.hints.value(u"desktop-entry"_s).toString(), u"org.sigmo.Sigmo"_s);
+            QVERIFY(shown.actions.contains(u"default"_s));
+            // The lock screen learns neither names nor text.
+            const QString summary = shown.hints.value(u"x-kde-public-summary"_s).toString();
+            QVERIFY2(!summary.isEmpty(), qPrintable(shown.summary));
+            QVERIFY2(!summary.contains(u"Mia"_s) && !summary.contains(u"Hi"_s), qPrintable(summary));
+        }
+        // Let the answers to Notify arrive: without an id nothing could be closed.
+        QTest::qWait(100);
+        notifier.reset();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QTest::qWait(300);
+        const QSet<uint> closed(server.closed.cbegin(), server.closed.cend());
+        QCOMPARE(closed, (QSet<uint>{idOf(u"Incoming call"_s), idOf(u"Mia started a group call"_s)}));
+
+        bus.unregisterService(u"org.freedesktop.Notifications"_s);
+        bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
+    }
+
+    // Signed out: no chat is left that a notification could open. A device that was only unlinked keeps its chats and
+    // with them the notifications. What keeps Sigmo from working is not the notifier's to withdraw.
+    void notifierSignedOut()
+    {
+        FakeNotifications server;
+        QDBusConnection bus = fakeBus();
+        QVERIFY(bus.registerObject(u"/org/freedesktop/Notifications"_s, &server, QDBusConnection::ExportScriptableContents));
+        QVERIFY(bus.registerService(u"org.freedesktop.Notifications"_s));
+
+        QStringList log;
+        FakeCore core(&log);
+        Notifier notifier(&core);
+        core.emitEvent(u"notify"_s, QJsonObject{{u"thread"_s, u"c:mia"_s}, {u"message_id"_s, 1}, {u"title"_s, u"Mia"_s}, {u"body"_s, u"Hi"_s}});
+        core.emitEvent(u"call_state"_s, QJsonObject{{u"call_id"_s, u"1"_s}, {u"thread"_s, u"c:mia"_s}, {u"direction"_s, u"incoming"_s},
+                                                    {u"state"_s, u"ended"_s}, {u"reason"_s, u"missed"_s}, {u"connected_at"_s, 0}});
+        notifier.showFailure(u"Message not sent"_s, u"Open Sigmo"_s, u"c:mia"_s);
+        notifier.showProblem(u"Sigmo cannot receive messages"_s, u"No longer linked"_s);
+        QTRY_COMPARE(server.shown.size(), 4);
+        const auto problem = std::ranges::find(server.shown, u"Sigmo cannot receive messages"_s, &FakeNotifications::Shown::summary)->id;
+        QTest::qWait(100);
+
+        core.emitEvent(u"account_state"_s, QJsonObject{{u"state"_s, u"unlinked"_s}});
+        QTest::qWait(200);
+        QVERIFY(server.closed.isEmpty());
+        core.emitEvent(u"account_state"_s, QJsonObject{{u"state"_s, u"unregistered"_s}});
+        QTRY_COMPARE(QSet<uint>(server.closed.cbegin(), server.closed.cend()).size(), 3);
+        QTest::qWait(100);
+        QVERIFY(!server.closed.contains(problem));
         QVERIFY(notifier.activeThreads().isEmpty());
 
         bus.unregisterService(u"org.freedesktop.Notifications"_s);
@@ -801,6 +892,7 @@ private Q_SLOTS:
         QCOMPARE(server.shown[0].hints.value(u"category"_s).toString(), u"call.incoming"_s);
         QCOMPARE(server.shown[0].hints.value(u"urgency"_s).toInt(), 2);
         QCOMPARE(server.shown[0].timeout, 0);
+        QCOMPARE(server.shown[0].hints.value(u"x-kde-public-summary"_s).toString(), u"Incoming video call"_s);
         server.invoke(ring, server.actionId(ring, u"Accept"_s));
         QTRY_COMPARE(accept.size(), 1);
         QCOMPARE(accept[0][0].toString(), u"1"_s);
@@ -847,6 +939,7 @@ private Q_SLOTS:
         QTRY_COMPARE(server.shown.size(), 7);
         const uint missed = server.shown[6].id;
         QCOMPARE(server.shown[6].summary, u"Missed video call"_s);
+        QCOMPARE(server.shown[6].hints.value(u"x-kde-public-summary"_s).toString(), u"Missed video call"_s);
         server.invoke(missed, server.actionId(missed, u"Call back"_s));
         QTRY_COMPARE(callBack.size(), 1);
         QCOMPARE(callBack[0][0].toString(), u"c:caller"_s);
@@ -884,6 +977,7 @@ private Q_SLOTS:
         QTRY_VERIFY(server.closed.contains(server.shown[10].id));
         const uint started = server.shown[11].id;
         QCOMPARE(server.shown[11].summary, u"Mia started a group call"_s);
+        QCOMPARE(server.shown[11].hints.value(u"x-kde-public-summary"_s).toString(), u"A group call started"_s);
         server.invoke(started, server.actionId(started, u"Join"_s));
         QTRY_COMPARE(callBack.size(), 2);
         QCOMPARE(callBack[1][0].toString(), group);
@@ -1016,15 +1110,24 @@ private Q_SLOTS:
         QTRY_COMPARE(server.shown.size(), 2);
         QCOMPARE(server.shown[1].replaces, id);
 
+        // The click closes the notification; a problem reported at that very moment gets one of its own.
+        connect(&notifier, &Notifier::problemActivated, &notifier, [&notifier] {
+            notifier.showProblem(u"Sigmo cannot start"_s, u"Again"_s);
+        });
         server.invoke(id, u"default"_s);
         QTRY_COMPARE(activated.size(), 1);
         QCOMPARE(activated[0][0].toString(), u"token-%1"_s.arg(id));
-
-        notifier.showProblem(u"Sigmo cannot start"_s, u"Again"_s);
         QTRY_COMPARE(server.shown.size(), 3);
+        QCOMPARE(server.shown[2].replaces, 0u);
         const uint again = server.shown[2].id;
+        // The same when the old problem was solved just before.
+        QTest::qWait(100);
         notifier.clearProblem();
+        notifier.showProblem(u"Sigmo cannot start"_s, u"Another problem"_s);
         QTRY_VERIFY(server.closed.contains(again));
+        QTRY_COMPARE(server.shown.size(), 4);
+        QCOMPARE(server.shown[3].replaces, 0u);
+        QVERIFY(!server.closed.contains(server.shown[3].id));
         QVERIFY(bus.unregisterService(u"org.freedesktop.Notifications"_s));
         bus.unregisterObject(u"/org/freedesktop/Notifications"_s);
     }

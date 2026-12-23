@@ -44,6 +44,8 @@ public:
     struct Content {
         QString title;
         QString text;
+        // For the lock screen: only that there is something new.
+        QString publicSummary;
         bool showAvatar = false;
         bool allowReply = false;
     };
@@ -53,6 +55,7 @@ public:
 
     // core may be null; reply and "mark as read" then only emit signals.
     explicit Notifier(CoreBackend *core, QObject *parent = nullptr);
+    // Leaves messages, missed calls and problems on screen; a ringing call and a group call to join go.
     ~Notifier() override;
 
     void setPreview(Settings::Preview preview);
@@ -75,8 +78,8 @@ public:
     static Content compose(const QString &threadTitle, bool group, const QList<Entry> &entries, int total, Settings::Preview preview);
 
 public Q_SLOTS:
-    // Connected to CoreBackend::event by the constructor: handles "notify", "notify_clear", "call_state" and
-    // results of replies.
+    // Connected to CoreBackend::event by the constructor: handles "notify", "notify_clear", "call_state", signing
+    // out and results of replies.
     void handleCoreEvent(const QString &type, const QJsonObject &payload);
     void show(const QJsonObject &notify);
     // A call_state of the core: rings for state "incoming", stops for any other, notes a missed call.
@@ -127,6 +130,8 @@ private:
     void present(const QString &key, Note &note, bool alert);
     void reply(const QString &key, const QString &text);
     void markRead(const QString &key);
+    // The account and its chats are gone from this device. (An unlinked device keeps its chats and notifications.)
+    void signedOut();
     QString keyFor(const QString &thread) const;
     QString titleFor(const QString &thread, const QString &coreTitle) const;
     QString senderFor(const QString &author, const QString &coreName) const;
@@ -141,7 +146,9 @@ private:
     // Someone else started a call in the group thread (starter: their name).
     void showGroupCall(const QString &thread, const QString &starter);
     // A call notification of the chat (missed, started) with "Open" and an action that calls (callText).
-    void showCallNote(const QString &event, const QString &thread, const QString &title, const QString &callText, bool video);
+    // publicSummary: the title without names, for the lock screen.
+    void showCallNote(const QString &event, const QString &thread, const QString &title, const QString &publicSummary,
+                      const QString &callText, bool video);
 
     QPointer<CoreBackend> m_core;
     QPointer<ContactDirectory> m_contacts;

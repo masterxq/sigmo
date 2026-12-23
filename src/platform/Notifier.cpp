@@ -22,6 +22,17 @@ namespace
 // In hidden preview mode all chats share one notification.
 const QString HiddenKey = u"*"_s;
 const QString ComponentName = u"sigmo"_s;
+// What the lock screen may show.
+const QString PublicSummaryHint = u"x-kde-public-summary"_s;
+// Events of notifications that are only true while Sigmo runs.
+const QString RingEvent = u"call"_s;
+const QString GroupCallEvent = u"groupCall"_s;
+const QString ErrorEvent = u"error"_s;
+
+QString needsAttention()
+{
+    return i18nc("on the lock screen: Sigmo has a problem", "Needs attention");
+}
 
 // Notifications that stay usable after their popup: Plasma Mobile (6.7) expires a notification when its popup
 // closes, which removes its actions in the drawer and closes the KNotification here, so it could neither be tapped
@@ -83,9 +94,15 @@ Notifier::Notifier(CoreBackend *core, QObject *parent)
 
 Notifier::~Notifier()
 {
-    // Notifications stay on screen without us, but their actions would be dead.
-    stopRinging();
-    clearAll();
+    // Quitting is no reason to withdraw what is still unread, missed or broken: the shell keeps the default action and
+    // starts the application of the desktop entry. KNotification closes itself on the server when it is destroyed, so
+    // these objects are left to the end of the process. A call must not go on ringing, nor offer to join it.
+    const auto open = findChildren<KNotification *>(Qt::FindDirectChildrenOnly);
+    for (KNotification *n : open) {
+        if (n->eventId() != RingEvent && n->eventId() != GroupCallEvent) {
+            n->setParent(nullptr);
+        }
+    }
 }
 
 void Notifier::setContacts(ContactDirectory *contacts)
@@ -183,14 +200,16 @@ Notifier::Content Notifier::compose(const QString &threadTitle, bool group, cons
 {
     Content c;
     total = std::max<int>(total, entries.size());
+    // Neither names nor text, whatever the preview shows on the unlocked phone.
+    c.publicSummary = i18np("New message", "%1 new messages", total);
     switch (preview) {
     case Settings::Preview::Hidden:
         c.title = u"Sigmo"_s;
-        c.text = i18np("New message", "%1 new messages", total);
+        c.text = c.publicSummary;
         return c;
     case Settings::Preview::NameOnly:
         c.title = threadTitle;
-        c.text = i18np("New message", "%1 new messages", total);
+        c.text = c.publicSummary;
         c.showAvatar = true;
         c.allowReply = true;
         return c;
@@ -218,6 +237,8 @@ void Notifier::handleCoreEvent(const QString &type, const QJsonObject &payload)
         clearThread(payload.value("thread"_L1).toString());
     } else if (type == "call_state"_L1) {
         showCall(payload);
+    } else if (type == "account_state"_L1 && payload.value("state"_L1).toString() == "unregistered"_L1) {
+        signedOut();
     } else if (type == "result"_L1 && !m_replies.isEmpty()) {
         const QString thread = m_replies.take(payload.value(u"id").toInteger());
         if (!thread.isEmpty() && !payload.value(u"ok").toBool()) {
@@ -325,6 +346,7 @@ void Notifier::present(const QString &key, Note &note, bool alert)
     }
     n->setTitle(c.title);
     n->setText(c.text);
+    n->setHint(PublicSummaryHint, c.publicSummary);
     if (c.showAvatar && !note.avatar.isEmpty() && QFileInfo::exists(note.avatar)) {
         n->setPixmap(QPixmap(note.avatar));
     } else {
@@ -334,9 +356,10 @@ void Notifier::present(const QString &key, Note &note, bool alert)
     if (fresh) {
         n->sendEvent();
     } else {
-        // A silent change (a counted chat was read elsewhere). Plasma expires a replaced notification about three
+        // A silent change (a counted chat was read elsewhere), which the shell must not announce again. Plasma expires a replaced notification about three
         // minutes later unless it has no timeout; its popup has closed by then, so no popup stays on screen.
         n->setFlags(KNotification::Persistent);
+        n->setHint(u"x-kde-silent-update"_s, true);
     }
     // An existing notification updates itself after the setters.
 }
@@ -384,18 +407,22 @@ void Notifier::ring(const QString &callId, const QString &thread, bool video, co
     stopRinging();
     m_ringCallId = callId;
     // No timeout: it rings until the call stops ringing; resident keeps it usable once its popup is gone.
-    auto *n = new KNotification(u"call"_s, KNotification::Persistent | KNotification::LoopSound, this);
+    auto *n = new KNotification(RingEvent, KNotification::Persistent | KNotification::LoopSound, this);
     n->setComponentName(ComponentName);
     n->setHint(u"resident"_s, true);
     n->setHint(u"category"_s, u"call.incoming"_s);
     n->setUrgency(KNotification::CriticalUrgency);
     if (thread.startsWith("g:"_L1)) {
         // The group as caller; who lets it ring, as far as the preview shows names.
+        const QString unnamed = i18nc("@title notification", "Incoming group call");
+        n->setHint(PublicSummaryHint, unnamed);
         n->setTitle(ringer.isEmpty() || m_preview == Settings::Preview::Hidden
-                        ? i18nc("@title notification", "Incoming group call")
+                        ? unnamed
                         : i18nc("@title notification, %1 is a name", "%1 is calling the group", ringer));
     } else {
-        n->setTitle(video ? i18nc("@title notification", "Incoming video call") : i18nc("@title notification", "Incoming call"));
+        const QString title = video ? i18nc("@title notification", "Incoming video call") : i18nc("@title notification", "Incoming call");
+        n->setHint(PublicSummaryHint, title);
+        n->setTitle(title);
     }
     setCaller(n, thread);
     KNotificationAction *open = n->addDefaultAction(i18nc("@action show the call", "Show"));
@@ -432,25 +459,28 @@ void Notifier::showMissedCall(const QString &thread, bool video)
     const QString title = thread.startsWith("g:"_L1) ? i18nc("@title notification", "Missed group call")
         : video                                     ? i18nc("@title notification", "Missed video call")
                                                     : i18nc("@title notification", "Missed call");
-    showCallNote(u"callMissed"_s, thread, title, i18nc("@action call the person back", "Call back"), video);
+    showCallNote(u"callMissed"_s, thread, title, title, i18nc("@action call the person back", "Call back"), video);
     qCInfo(lcNotify) << "missed call notification shown, video:" << video;
 }
 
 void Notifier::showGroupCall(const QString &thread, const QString &starter)
 {
+    const QString unnamed = i18nc("@title notification", "A group call started");
     const QString title = starter.isEmpty() || m_preview == Settings::Preview::Hidden
-        ? i18nc("@title notification", "A group call started")
+        ? unnamed
         : i18nc("@title notification, %1 is a name", "%1 started a group call", starter);
-    showCallNote(u"groupCall"_s, thread, title, i18nc("@action join the group call", "Join"), false);
+    showCallNote(GroupCallEvent, thread, title, unnamed, i18nc("@action join the group call", "Join"), false);
     qCInfo(lcNotify) << "group call notification shown";
 }
 
-void Notifier::showCallNote(const QString &event, const QString &thread, const QString &title, const QString &callText, bool video)
+void Notifier::showCallNote(const QString &event, const QString &thread, const QString &title, const QString &publicSummary,
+                            const QString &callText, bool video)
 {
     if (auto old = m_callNotes.take(thread))
         closeReliably(old);
     auto *n = createResident(event, this);
     n->setTitle(title);
+    n->setHint(PublicSummaryHint, publicSummary);
     setCaller(n, thread);
     KNotificationAction *open = n->addDefaultAction(i18nc("@action open the chat", "Open"));
     connect(open, &KNotificationAction::activated, this, [this, thread, n] {
@@ -475,12 +505,17 @@ void Notifier::showProblem(const QString &title, const QString &text)
     KNotification *n = m_problem;
     const bool fresh = !n;
     if (fresh) {
-        n = new KNotification(u"error"_s, KNotification::Persistent, this);
+        n = new KNotification(ErrorEvent, KNotification::Persistent, this);
         n->setComponentName(ComponentName);
         n->setUrgency(KNotification::HighUrgency);
+        n->setHint(PublicSummaryHint, needsAttention());
         n->setIconName(u"org.sigmo.Sigmo"_s);
         KNotificationAction *open = n->addDefaultAction(i18nc("@action open the app", "Open"));
         connect(open, &KNotificationAction::activated, this, [this, n] {
+            // It closes now: a problem reported from here on needs a new one.
+            if (m_problem == n) {
+                m_problem = nullptr;
+            }
             Q_EMIT problemActivated(n->xdgActivationToken());
             n->close();
         });
@@ -497,7 +532,7 @@ void Notifier::showProblem(const QString &title, const QString &text)
 void Notifier::clearProblem()
 {
     if (m_problem) {
-        closeReliably(m_problem);
+        closeReliably(std::exchange(m_problem, nullptr));
     }
 }
 
@@ -523,7 +558,8 @@ void Notifier::reply(const QString &key, const QString &text)
 
 void Notifier::showFailure(const QString &title, const QString &text, const QString &thread)
 {
-    auto *n = createResident(u"error"_s, this);
+    auto *n = createResident(ErrorEvent, this);
+    n->setHint(PublicSummaryHint, needsAttention());
     n->setIconName(u"org.sigmo.Sigmo"_s);
     n->setTitle(title);
     n->setText(text);
@@ -594,6 +630,19 @@ void Notifier::clearThread(const QString &thread)
     m_notes.erase(it);
     if (n) {
         closeReliably(n);
+    }
+}
+
+void Notifier::signedOut()
+{
+    m_replies.clear();
+    clearAll();
+    // Failures of messages that are gone with their chats.
+    const auto open = findChildren<KNotification *>(Qt::FindDirectChildrenOnly);
+    for (KNotification *n : open) {
+        if (n->eventId() == ErrorEvent && n != m_problem) {
+            closeReliably(n);
+        }
     }
 }
 

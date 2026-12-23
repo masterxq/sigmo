@@ -4721,6 +4721,11 @@ msgid_plural "%1 new messages"
 msgstr[0] "Neue Nachricht"
 msgstr[1] "%1 neue Nachrichten"
 
+#: ../src/platform/Notifier.cpp:33
+msgctxt "on the lock screen: Sigmo has a problem"
+msgid "Needs attention"
+msgstr "Braucht Aufmerksamkeit"
+
 #: ../src/platform/Notifier.cpp:200
 #, kde-format
 msgctxt "chat name and number of new messages"

@@ -282,12 +282,16 @@ void Services::onCoreEvent(const QString &type, const QJsonObject &payload)
     } else if (type == "account_state"_L1) {
         // Comes after every start of the core (also a later one, after a key or start error) and after linking.
         sendNetworkState();
-        const bool unlinked = payload.value(u"state").toString() == "unlinked"_L1;
+        const QString state = payload.value(u"state").toString();
+        const bool unlinked = state == "unlinked"_L1;
         if (unlinked && !m_unlinkedProblem) {
             m_unlinkedProblem = true;
             reportProblem(i18n("This device is no longer linked to your Signal account."));
         } else if (!unlinked && m_unlinkedProblem) {
             m_unlinkedProblem = false;
+            clearProblem();
+        } else if (m_captchaProblem && state == "unregistered"_L1) {
+            // Signed out: the waiting messages are gone.
             clearProblem();
         }
     }
