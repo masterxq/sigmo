@@ -13,12 +13,63 @@
 #include <KSharedConfig>
 #include <QSignalSpy>
 #include <QStandardItemModel>
+#include <QAbstractListModel>
 #include <QIcon>
+#include <QJsonArray>
 #include <QImage>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
+#include <QTimer>
 
 using namespace Qt::StringLiterals;
+
+namespace
+{
+// Stands in for KPeople's PersonsModel and notes which people are read.
+class PeopleModel : public QAbstractListModel
+{
+public:
+    struct Person {
+        QString name;
+        QStringList numbers;
+    };
+    QList<Person> people;
+    mutable QList<int> read;
+    int slowRows = 0;
+
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(people.size()); }
+    QVariant data(const QModelIndex &index, int role) const override
+    {
+        const Person &p = people.at(index.row());
+        switch (role) {
+        case Qt::DisplayRole:
+            return p.name;
+        case Qt::UserRole:
+            return QString(u"test:/"_s + p.name);
+        case Qt::UserRole + 4:
+            read << index.row();
+            if (index.row() < slowRows) {
+                QThread::msleep(1);
+            }
+            return p.numbers;
+        }
+        return {};
+    }
+    void insert(int row, const Person &p)
+    {
+        beginInsertRows({}, row, row);
+        people.insert(row, p);
+        endInsertRows();
+    }
+    void remove(int row)
+    {
+        beginRemoveRows({}, row, row);
+        people.removeAt(row);
+        endRemoveRows();
+    }
+};
+}
 
 class TestPlatformUtils : public QObject
 {
@@ -325,6 +376,142 @@ private Q_SLOTS:
         book.setEnabled(false);
         QCOMPARE(book.size(), 0);
         QVERIFY(book.nameFor(u"+491511111111"_s).isEmpty());
+    }
+
+    // Thousands of people: nothing is read before the first look-up, then in pieces, afterwards only what changed.
+    void addressBookReadsInPieces()
+    {
+        PeopleModel model;
+        for (int i = 0; i < 5000; ++i) {
+            model.people.append({u"Person %1"_s.arg(i, 4, 10, u'0'), {u"0151 %1"_s.arg(1000000 + i), u"+49 30 %1"_s.arg(2000000 + i)}});
+        }
+        AddressBook book;
+        book.setDefaultCallingCode(u"+49"_s);
+        book.setSourceModel(&model);
+        book.setEnabled(true);
+        QTest::qWait(200);
+        QVERIFY(model.read.isEmpty());
+
+        // A person that takes 1 ms: a hundred of them are more than one piece.
+        model.slowRows = 100;
+        QSignalSpy changed(&book, &AddressBook::changed);
+        int turns = 0;
+        QTimer tick;
+        connect(&tick, &QTimer::timeout, this, [&turns] { ++turns; });
+        tick.start(0);
+        QVERIFY(book.nameFor(u"+491511000007"_s).isEmpty());
+        QTRY_COMPARE(changed.size(), 1);
+        QVERIFY2(turns > 20, qPrintable(QString::number(turns)));
+        QCOMPARE(book.size(), 10000);
+        QCOMPARE(model.read.size(), 5000);
+        QCOMPARE(book.nameFor(u"+491511000007"_s), u"Person 0007"_s);
+
+        // One person changes: read alone.
+        model.read.clear();
+        model.people[7] = {u"Aaron"_s, {u"0151 9999999"_s}};
+        Q_EMIT model.dataChanged(model.index(7), model.index(7));
+        QTRY_COMPARE(changed.size(), 2);
+        QCOMPARE(model.read, QList<int>{7});
+        QVERIFY(book.nameFor(u"+491511000007"_s).isEmpty());
+        QCOMPARE(book.nameFor(u"+491519999999"_s), u"Aaron"_s);
+        QCOMPARE(book.entries().first().name, u"Aaron"_s);
+
+        // Somebody new in front, somebody gone: the others keep their names without being read.
+        model.read.clear();
+        model.insert(0, {u"Zoe"_s, {u"0160 1234567"_s}});
+        model.remove(8);
+        QTRY_COMPARE(changed.size(), 3);
+        QCOMPARE(model.read, QList<int>{0});
+        QVERIFY(book.nameFor(u"+491519999999"_s).isEmpty());
+        QCOMPARE(book.nameFor(u"+491601234567"_s), u"Zoe"_s);
+        QCOMPARE(book.nameFor(u"+491511004999"_s), u"Person 4999"_s);
+        QCOMPARE(book.size(), 9999);
+        QCOMPARE(book.entries().size(), 9999);
+        QCOMPARE(book.entries().last().name, u"Zoe"_s);
+    }
+
+    // Two people with the same number: one of them has it, the other one takes over.
+    void addressBookSharedNumber()
+    {
+        PeopleModel model;
+        model.people = {{u"Home"_s, {u"030 1234567"_s}}, {u"Mia"_s, {u"030/1234567"_s, u"0151 1234567"_s, u"+49 151 1234567"_s}}};
+        AddressBook book;
+        book.setDefaultCallingCode(u"+49"_s);
+        book.setSourceModel(&model);
+        book.setEnabled(true);
+        QTRY_COMPARE(book.size(), 2);
+        QCOMPARE(book.nameFor(u"+49301234567"_s), u"Home"_s);
+        QCOMPARE(book.entries().size(), 2);
+        model.remove(0);
+        QTRY_COMPARE(book.nameFor(u"+49301234567"_s), u"Mia"_s);
+        QCOMPARE(book.size(), 2);
+
+        // Another calling code: read anew.
+        book.setDefaultCallingCode(u"+43"_s);
+        QTRY_COMPARE(book.nameFor(u"+43301234567"_s), u"Mia"_s);
+        QVERIFY(book.nameFor(u"+49301234567"_s).isEmpty());
+        QCOMPARE(book.nameFor(u"+491511234567"_s), u"Mia"_s);
+    }
+
+    // Typing narrows the last answer; it has to be the same as searching everything.
+    void addressBookFilter()
+    {
+        PeopleModel model;
+        for (int i = 0; i < 300; ++i) {
+            model.people.append({u"%1 %2"_s.arg(i % 3 ? u"Müller"_s : u"Agent 01"_s).arg(i), {u"0151 %1"_s.arg(1000000 + i * 37)}});
+        }
+        AddressBook book;
+        book.setDefaultCallingCode(u"+49"_s);
+        book.setSourceModel(&model);
+        book.setEnabled(true);
+        QTRY_COMPARE(book.size(), 300);
+        const auto all = book.entries();
+        const QSet<QString> skip{all.at(0).number, all.at(200).number};
+        for (const QString &f : {u""_s, u"m"_s, u"MÜ"_s, u"mü"_s, u"müll"_s, u"müller 1"_s, u"0"_s, u"01"_s, u"015"_s, u"0151"_s, u"0151 10"_s, u"0151 100"_s,
+                                 u"0151 1"_s, u"01"_s, u" 01 "_s, u"+49"_s, u"+4915"_s, u"x"_s, u""_s}) {
+            for (const QSet<QString> &s : {skip, QSet<QString>()}) {
+                QStringList expected;
+                for (const auto &e : all) {
+                    if (!s.contains(e.number)
+                        && (f.trimmed().isEmpty() || e.name.contains(f.trimmed(), Qt::CaseInsensitive) || PhoneNumbers::matchesDigits(e.number, f))) {
+                        expected << e.number;
+                    }
+                }
+                QStringList found;
+                for (const auto &e : book.entries(f, s)) {
+                    found << e.number;
+                }
+                QVERIFY2(found == expected, qPrintable(f));
+            }
+        }
+        // The same with one set, so that each answer builds on the one before.
+        for (const QString &f : {u"0"_s, u"01"_s, u"015"_s, u"0151"_s, u"0151 1"_s, u"0151 10"_s}) {
+            const auto narrowed = book.entries(f, skip).size();
+            (void)book.entries(u"nobody"_s, {});
+            QCOMPARE(narrowed, book.entries(f, skip).size());
+            (void)book.entries(f.chopped(1), skip);
+        }
+    }
+
+    // With an account the phone book is read before anyone asks for a name.
+    void phoneBookReadyForNotifications()
+    {
+        PeopleModel model;
+        model.people = {{u"Mama"_s, {u"0151 1234567"_s}}};
+        AddressBook book;
+        book.setSourceModel(&model);
+        book.setEnabled(true);
+        QStringList log;
+        FakeCore core(&log);
+        core.queryReplies.insert(u"account"_s, QJsonObject{{u"state"_s, u"unregistered"_s}});
+        ContactDirectory contacts(&core, &book);
+        contacts.setConfiguredCallingCode(u"+49"_s);
+        QTest::qWait(200);
+        QVERIFY(model.read.isEmpty());
+        core.queryReplies.insert(u"account"_s, QJsonObject{{u"state"_s, u"registered"_s}});
+        core.emitEvent(u"account_state"_s, QJsonObject{{u"state"_s, u"registered"_s}});
+        QTRY_COMPARE(model.read.size(), 1);
+        QCOMPARE(contacts.phoneBookName(u"+491511234567"_s), u"Mama"_s);
     }
 };
 

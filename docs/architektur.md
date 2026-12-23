@@ -68,7 +68,7 @@ Jede Angabe hat genau eine Quelle; alles andere fragt dort nach.
 | Datum | Quelle | Weg zur Oberfläche |
 |---|---|---|
 | Nachrichten, Threads, Gruppen, Konto, Kernoptionen | Kern (`CoreBackend::query`, Ereignisse) | `SigmoApi`, Modelle |
-| Personen: Namen, Bilder, Telefonbuch, Standard-Vorwahl | `ContactDirectory` (Kontakte des Kerns + `AddressBook`; Vorwahl: Einstellung, sonst eigene Nummer, sonst Locale) | `SigmoApi`, Modelle, `Notifier` |
+| Personen: Namen, Bilder, Telefonbuch, Standard-Vorwahl | `ContactDirectory` (Kontakte des Kerns + `AddressBook`, das in Stücken von 2 ms im Hauptthread liest; Vorwahl: Einstellung, sonst eigene Nummer, sonst Locale) | `SigmoApi`, Modelle, `Notifier` |
 | Einstellungen | `Settings` (`sigmorc`); Optionen, die der Kern speichert (Lesebestätigungen, automatische Downloads), nur im Kern | `UiSettings` (`Sigmo.settings`) |
 | Kernstart | `CoreBoot` | `Sigmo.coreState`/`coreError` (`starting`, `running`, `keyFailed`, `databaseFailed`, `startFailed`) |
 | Verbindung und Abruf | `SyncScheduler` (Zustand, `syncing`, `lastSync`, `nextSync`, `retryAt`) | `Services` -> `Sigmo.syncState` usw. |
@@ -371,7 +371,9 @@ Quellen der Signale:
   Plasma Mobile 6.7 lässt sonst die Benachrichtigung beim Schließen des Popups ablaufen (Aktionen weg, für Sigmo
   geschlossen), sie bliebe tot in der Schublade. Plasma ersetzt Benachrichtigungen nicht mit neuem Popup und lässt
   eine ersetzte nach etwa 3 min ablaufen; stille Änderungen (Zähler der verborgenen Vorschau) gehen daher ohne
-  Zeitgrenze raus. Schließen wird wiederholt, bis der Server es bestätigt (KNotification verwirft `close()`, solange
+  Zeitgrenze raus, mit `x-kde-silent-update`, damit die Shell sie nicht neu meldet. Beim Beenden bleiben Nachrichten,
+  verpasste Anrufe und Probleme stehen (ein Tipp startet Sigmo), ein klingelnder Anruf und "Beitreten" gehen; nach
+  dem Abmelden gehen alle. `x-kde-public-summary` sagt dem Sperrbildschirm nur, dass etwas da ist, ohne Namen. Schließen wird wiederholt, bis der Server es bestätigt (KNotification verwirft `close()`, solange
   der Server auf `Notify` noch nicht geantwortet hat). Probleme (Kernstart, Captcha beim Senden, nicht gesendete
   Nachricht) erscheinen als eigene Meldung, auch wenn Benachrichtigungen aus sind.
 - Ungelesen-Anzeige: StatusNotifierItem (Status `NeedsAttention` bei Ungelesenem, sonst `Passive`) und Launcher-Badge

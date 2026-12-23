@@ -63,9 +63,18 @@ void ContactDirectory::onCoreEvent(const QString &type, const QJsonObject &paylo
     }
 }
 
+// With an account names are needed at any time, also for a notification without a window: read before the first one.
+void ContactDirectory::prepareBook()
+{
+    if (m_book && m_registered) {
+        m_book->prepare();
+    }
+}
+
 void ContactDirectory::onPhoneBookChanged()
 {
     ++m_generation;
+    prepareBook();
     Q_EMIT changed();
 }
 
@@ -76,7 +85,10 @@ void ContactDirectory::reload()
     QHash<QString, int> index;
     if (m_core) {
         // The own number as well: the account may have been registered before this object existed.
-        setOwnNumber(m_core->query(QJsonObject{{u"q"_s, u"account"_s}}).toObject().value(u"number").toString());
+        const QJsonObject account = m_core->query(QJsonObject{{u"q"_s, u"account"_s}}).toObject();
+        setOwnNumber(account.value(u"number").toString());
+        m_registered = account.value(u"state").toString() == "registered"_L1;
+        prepareBook();
         const QJsonArray contacts = m_core->query(QJsonObject{{u"q"_s, u"contacts"_s}}).toArray();
         list.reserve(contacts.size());
         for (const QJsonValue &v : contacts) {
@@ -198,14 +210,9 @@ QList<QVariantMap> ContactDirectory::phoneBookEntries(const QString &filter, boo
     } else if (!m_ownNumber.isEmpty()) {
         skip.insert(m_ownNumber);
     }
-    const QString f = filter.trimmed();
-    for (const AddressBook::Entry &e : m_book->entries()) {
-        if (skip.contains(e.number)) {
-            continue;
-        }
-        if (!f.isEmpty() && !e.name.contains(f, Qt::CaseInsensitive) && !PhoneNumbers::matchesDigits(e.number, f)) {
-            continue;
-        }
+    const QList<AddressBook::Entry> found = m_book->entries(filter, skip);
+    rows.reserve(found.size());
+    for (const AddressBook::Entry &e : found) {
         rows.append(QVariantMap{{u"name"_s, e.name}, {u"number"_s, e.number}, {u"uri"_s, e.personUri}});
     }
     return rows;

@@ -23,6 +23,8 @@ QString format(const QString &e164);
 // Whether the typed text looks like a phone number rather than a name or user name.
 bool looksLikeNumber(const QString &text);
 
+// The digits of a typed filter as they occur in E.164 numbers (without the trunk "0"); empty below three digits.
+QString filterDigits(const QString &filter);
 // Whether number (E.164) contains the digits typed in filter ("0151 23", "+49151"); needs at least three digits.
 bool matchesDigits(const QString &number, const QString &filter);
 

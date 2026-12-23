@@ -135,14 +135,20 @@ bool PhoneNumbers::looksLikeNumber(const QString &text)
     return digitsOnly(t).size() >= 3 && phoneLike.match(t).hasMatch();
 }
 
-bool PhoneNumbers::matchesDigits(const QString &number, const QString &filter)
+QString PhoneNumbers::filterDigits(const QString &filter)
 {
     QString digits = digitsOnly(filter);
     // A typed trunk "0" is not part of the E.164 form.
     if (digits.startsWith(u'0')) {
         digits.remove(0, 1);
     }
-    return digits.size() >= 3 && number.contains(digits);
+    return digits.size() >= 3 ? digits : QString();
+}
+
+bool PhoneNumbers::matchesDigits(const QString &number, const QString &filter)
+{
+    const QString digits = filterDigits(filter);
+    return !digits.isEmpty() && number.contains(digits);
 }
 
 QList<PhoneNumbers::Country> PhoneNumbers::countries()

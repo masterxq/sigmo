@@ -60,3 +60,7 @@ endif()
 # callback, clears it). Not part of ctest; run with SIGMO_POWERDEVIL_PROBE=1.
 add_executable(probe_powerdevil probe_powerdevil.cpp)
 target_link_libraries(probe_powerdevil sigmo_platform sigmo_test_corebackend Qt6::DBus)
+
+# Timing of the phone book with thousands of entries, for a build with optimization. Not part of ctest.
+add_executable(bench_addressbook bench_addressbook.cpp)
+target_link_libraries(bench_addressbook sigmo_models sigmo_platform sigmo_test_corebackend Qt6::Test Qt6::Gui)

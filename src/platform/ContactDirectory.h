@@ -82,6 +82,7 @@ Q_SIGNALS:
 private:
     void onCoreEvent(const QString &type, const QJsonObject &payload);
     void onPhoneBookChanged();
+    void prepareBook();
 
     QPointer<CoreBackend> m_core;
     QPointer<AddressBook> m_book;
@@ -90,5 +91,6 @@ private:
     QString m_configuredCode;
     QString m_ownNumber;
     int m_generation = 0;
+    bool m_registered = false;
     bool m_reloadPending = false;
 };
